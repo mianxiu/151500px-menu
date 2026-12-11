@@ -95,6 +95,33 @@ class ReleaseRedirects(HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, msg, headers, newurl)
 
 
+def _parse_winhttp_proxy(raw_proxy):
+    """Parse WinHTTP lpszProxy value into urllib ProxyHandler mapping."""
+    if not raw_proxy:
+        return None
+    mapping = {}
+    fallback = None
+    for part in str(raw_proxy).replace(' ', ';').split(';'):
+        item = part.strip()
+        if not item or item.upper() in ('PROXY', 'HTTPS', 'HTTP', 'DIRECT'):
+            continue
+        if '=' in item:
+            scheme, host = item.split('=', 1)
+            scheme = scheme.strip().lower()
+            host = host.strip()
+            if scheme in ('http', 'https') and host:
+                mapping[scheme] = host if '://' in host else 'http://' + host
+        elif fallback is None:
+            fallback = item if '://' in item else 'http://' + item
+    if mapping:
+        if 'https' not in mapping and 'http' in mapping:
+            mapping['https'] = mapping['http']
+        if 'http' not in mapping and 'https' in mapping:
+            mapping['http'] = mapping['https']
+        return mapping
+    return {'http': fallback, 'https': fallback} if fallback else None
+
+
 def _resolve_windows_pac_proxy(url):
     """Resolve Windows PAC (AutoConfigURL) proxy via WinHTTP when static proxies are unset."""
     if os.name != 'nt':
@@ -103,19 +130,21 @@ def _resolve_windows_pac_proxy(url):
         import ctypes
         from ctypes import wintypes
 
+        # Use c_void_p for WinHTTP-allocated LPWSTR pointers so GlobalFree receives
+        # the original native pointer without ctypes converting it to Python str.
         class _IEProxyConfig(ctypes.Structure):
             _fields_ = [
                 ('fAutoDetect', wintypes.BOOL),
-                ('lpszAutoConfigUrl', wintypes.LPWSTR),
-                ('lpszProxy', wintypes.LPWSTR),
-                ('lpszProxyBypass', wintypes.LPWSTR),
+                ('lpszAutoConfigUrl', ctypes.c_void_p),
+                ('lpszProxy', ctypes.c_void_p),
+                ('lpszProxyBypass', ctypes.c_void_p),
             ]
 
         class _AutoProxyOptions(ctypes.Structure):
             _fields_ = [
                 ('dwFlags', wintypes.DWORD),
                 ('dwAutoDetectFlags', wintypes.DWORD),
-                ('lpszAutoConfigUrl', wintypes.LPWSTR),
+                ('lpszAutoConfigUrl', wintypes.LPCWSTR),
                 ('lpvReserved', ctypes.c_void_p),
                 ('dwReserved', wintypes.DWORD),
                 ('fAutoLogonIfChallenged', wintypes.BOOL),
@@ -124,18 +153,28 @@ def _resolve_windows_pac_proxy(url):
         class _ProxyInfo(ctypes.Structure):
             _fields_ = [
                 ('dwAccessType', wintypes.DWORD),
-                ('lpszProxy', wintypes.LPWSTR),
-                ('lpszProxyBypass', wintypes.LPWSTR),
+                ('lpszProxy', ctypes.c_void_p),
+                ('lpszProxyBypass', ctypes.c_void_p),
             ]
 
         winhttp = ctypes.windll.winhttp
         kernel32 = ctypes.windll.kernel32
         kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.restype = ctypes.c_void_p
+        winhttp.WinHttpGetIEProxyConfigForCurrentUser.argtypes = [ctypes.POINTER(_IEProxyConfig)]
+        winhttp.WinHttpGetIEProxyConfigForCurrentUser.restype = wintypes.BOOL
+        winhttp.WinHttpOpen.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+        winhttp.WinHttpOpen.restype = ctypes.c_void_p
+        winhttp.WinHttpGetProxyForUrl.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(_AutoProxyOptions), ctypes.POINTER(_ProxyInfo)]
+        winhttp.WinHttpGetProxyForUrl.restype = wintypes.BOOL
+        winhttp.WinHttpCloseHandle.argtypes = [ctypes.c_void_p]
+        winhttp.WinHttpCloseHandle.restype = wintypes.BOOL
+
         cfg = _IEProxyConfig()
         if not winhttp.WinHttpGetIEProxyConfigForCurrentUser(ctypes.byref(cfg)):
             return None
         try:
-            pac_url = cfg.lpszAutoConfigUrl
+            pac_url = ctypes.wstring_at(cfg.lpszAutoConfigUrl) if cfg.lpszAutoConfigUrl else None
             if not pac_url and not cfg.fAutoDetect:
                 return None
             session = winhttp.WinHttpOpen('PhotoshopMenu/1.0', 0, None, None, 0)
@@ -155,23 +194,18 @@ def _resolve_windows_pac_proxy(url):
                 try:
                     if info.dwAccessType != 3 or not info.lpszProxy:
                         return None
-                    raw = info.lpszProxy.split(';')[0].strip()
-                    if '=' in raw:
-                        raw = raw.split('=', 1)[1].strip()
-                    if raw and '://' not in raw:
-                        raw = 'http://' + raw
-                    return {'http': raw, 'https': raw} if raw else None
+                    return _parse_winhttp_proxy(ctypes.wstring_at(info.lpszProxy))
                 finally:
                     if info.lpszProxy:
-                        kernel32.GlobalFree(ctypes.cast(info.lpszProxy, ctypes.c_void_p))
+                        kernel32.GlobalFree(info.lpszProxy)
                     if info.lpszProxyBypass:
-                        kernel32.GlobalFree(ctypes.cast(info.lpszProxyBypass, ctypes.c_void_p))
+                        kernel32.GlobalFree(info.lpszProxyBypass)
             finally:
                 winhttp.WinHttpCloseHandle(session)
         finally:
             for ptr in (cfg.lpszAutoConfigUrl, cfg.lpszProxy, cfg.lpszProxyBypass):
                 if ptr:
-                    kernel32.GlobalFree(ctypes.cast(ptr, ctypes.c_void_p))
+                    kernel32.GlobalFree(ptr)
     except Exception:
         return None
 
@@ -441,7 +475,7 @@ class ApplicationUpdates:
 
     def _open_url(self, req, timeout, extra_hosts=()):
         if not extra_hosts:
-            return opener().open(req, timeout=timeout)
+            return opener(target_url=req.full_url).open(req, timeout=timeout)
         return opener(extra_hosts, req.full_url, bypass_proxy=bool(getproxies())).open(req, timeout=timeout)
 
     def _fetch_manifest_release(self):

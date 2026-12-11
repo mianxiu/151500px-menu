@@ -1,5 +1,12 @@
 # 发行记录
 
+## 0.4.635（UXP 0.3.217，目录版）
+
+合入 PR #4（应用更新下载提速、Windows PAC 代理、国内镜像自动回退与实时速度显示），并修复代码审查发现的 64 位 WinHTTP 指针与 PAC 目标 URL 问题：
+- **Windows PAC 自动代理与 64 位安全修复**：[application_updates.py](backend/application_updates.py) 在未配置静态系统代理时通过 WinHTTP 解析 Windows PAC 自动代理脚本，同时修正 64 位 Windows 下 `WinHttpOpen` 句柄未设 `restype=c_void_p` 截断、`LPWSTR` 指针被 `GlobalFree` 误传 `str` 导致泄漏/失败及直连下载未按目标 URL 解析 PAC 的问题。
+- **GitHub 国内镜像自动回退与慢速切换**：保持优先 GitHub 直连/系统代理；直连失败、超时或大文件持续低于 `150 KB/s`（超过 5 秒）时自动按序回退 `gh-proxy.com → gh-proxy.org → ghfast.top`（系统代理失效时自动绕过直连镜像），全程保留 HTTPS 重定向白名单、版本元数据与官方 SHA-256 严格校验，镜像异常或篡改立即拒绝并切换下一源。
+- **单遍解压校验与实时下载速度**：`unpack_package` 在流式解压时同步计算 `151500px-menu.exe` 与 `_internal` 的 SHA-256（避免二次全盘重读）；[ManagerPanel.h](native/ManagerPanel.h) 更新页在检查/下载阶段将状态刷新缩短至 400 ms 并实时展示下载百分比与速度（`KB/s` / `MB/s`）。
+
 ## 0.4.634（UXP 0.3.217，目录版）
 
 修复调整形状填充、描边、颜色、蒙版或叠加渐变后按 `Tab` 键未应用修改的问题：

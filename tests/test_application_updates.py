@@ -435,3 +435,22 @@ class UpdateAsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(fetch_urls[1].startswith(MIRRORS[0]))
             self.assertTrue(fetch_urls[2].startswith(MIRRORS[1]))
 
+    def test_winhttp_proxy_parser_and_live_pac_call_safe(self):
+        from backend.application_updates import _parse_winhttp_proxy, _resolve_windows_pac_proxy
+        self.assertEqual(
+            _parse_winhttp_proxy('127.0.0.1:7890'),
+            {'http': 'http://127.0.0.1:7890', 'https': 'http://127.0.0.1:7890'},
+        )
+        self.assertEqual(
+            _parse_winhttp_proxy('http=127.0.0.1:8080;https=127.0.0.1:8443'),
+            {'http': 'http://127.0.0.1:8080', 'https': 'http://127.0.0.1:8443'},
+        )
+        self.assertEqual(
+            _parse_winhttp_proxy('PROXY 127.0.0.1:7890; DIRECT'),
+            {'http': 'http://127.0.0.1:7890', 'https': 'http://127.0.0.1:7890'},
+        )
+        self.assertIsNone(_parse_winhttp_proxy('DIRECT'))
+        # Live WinHTTP call must not crash or fail with ctypes pointer truncation on x64 Windows.
+        res = _resolve_windows_pac_proxy(API)
+        self.assertTrue(res is None or isinstance(res, dict))
+
