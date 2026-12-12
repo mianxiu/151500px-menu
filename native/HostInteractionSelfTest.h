@@ -217,6 +217,40 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         pressAt(from.x+(to.x-from.x)*.8f,(from.y+to.y)*.5f);
         if(panel.start!=2048 || panel.draft!=beforePan)throw std::runtime_error("Timeline overview did not pan independently of the gradient");
         panel.zoom(2,.5f);frame();checkOverview();
+        // A magnified overlay must stay in a gap, including after the next timeline frame.
+        panel.overlay=true;
+        panel.track(1).erase(panel.track(1).begin()+1);
+        for(int lane:{0,1}){
+            auto& nodes=panel.track(lane);
+            nodes.front()["location"]=0;nodes.back()["location"]=GradientPanel::end;
+            nodes.back()["midpoint"]=lane?25:65;
+        }
+        for(bool reverse:{false,true}){
+            panel.paint()["options"]["reverse"]=reverse;
+            const auto unchanged=panel.draft;
+            panel.start=1024;panel.span=1024;frame();
+            const float inset=(menuGradientHandleSize+menuPanelGap*2)*scale;
+            const float left=from.x+inset,width=to.x-from.x-2*inset;
+            for(float fraction:{.25f,.65f}){
+                const float x=left+(reverse?1-fraction:fraction)*width;
+                const bool found=std::any_of(overviewVertices.begin(),overviewVertices.end(),[&](const auto& v){
+                    return std::abs(v.pos.x-x)<scale && (fraction<.5f?v.pos.y>trackY:v.pos.y<trackY);
+                });
+                if(!found)throw std::runtime_error("Gradient overview missing full-range midpoint");
+            }
+            io.AddMousePosEvent(left+width*.375f,trackY);frame();
+            io.AddMouseButtonEvent(0,true);frame();
+            io.AddMousePosEvent(left+width*.625f,trackY);frame();
+            io.AddMouseButtonEvent(0,false);frame();
+            part=tracks;frame();part=viewport;frame();
+            if(std::abs(panel.start-2048)>24 || panel.span!=1024 || panel.draft!=unchanged)
+                throw std::runtime_error("Gradient overview snapped after panning into an empty interval");
+            const float anchor=panel.start+panel.span*.5f;
+            io.AddMouseWheelEvent(0,1);frame();part=tracks;frame();part=viewport;frame();
+            if(std::abs(panel.start+panel.span*.5f-anchor)>8 || std::abs(panel.span-1024/1.2f)>1 || panel.draft!=unchanged)
+                throw std::runtime_error("Overview wheel snapped to a stop in an empty interval");
+        }
+        panel.overlay=false;panel.draft=beforePan;
         std::cout<<"Gradient overview color stops passed before and after pan and zoom\n";
         std::cout<<"Gradient type, direction and adaptive timeline passed\n";
         const auto oldSerial=gradientViewSerial;
@@ -706,18 +740,11 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             throw std::runtime_error("Gradient release waited for the drag timer after ACK");
         {
             GradientPanel viewport=closable;
-            const auto originalDraft=viewport.draft;
             viewport.span=256;viewport.start=1700;
-            viewport.keepColorVisible(false);
-            if(viewport.start!=0)throw std::runtime_error("Empty timeline did not reveal nearest color stop");
-            viewport.start=10;viewport.keepColorVisible(false,1);
-            if(viewport.start+viewport.span!=GradientPanel::end || viewport.draft!=originalDraft)
-                throw std::runtime_error("Timeline wheel could not cross a gap without editing the draft");
             viewport.select(1,0,false,false);viewport.remove();
             viewport.select(1,0,false,false);viewport.remove();
-            viewport.start=1200;viewport.keepColorVisible(true);
-            if(viewport.track(1).size()!=1 || viewport.start!=0)
-                throw std::runtime_error("Last reversed color stop was lost");
+            if(viewport.track(1).size()!=1 || viewport.start!=1700)
+                throw std::runtime_error("Deletion must preserve the last color stop without moving the viewport");
         }
         const auto original=closable.draft;
         auto closeFrame=[&]{

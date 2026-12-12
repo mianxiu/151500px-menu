@@ -190,7 +190,6 @@ struct GradientPanel {
     bool dragged=false;
     float panStart=0,overviewOffset=0;
     enum OverviewDrag { viewportPan, viewportLeft, viewportRight } overviewDrag=viewportPan;
-    bool draggingOverview=false;
     std::array<uint32_t,2> boxBase{};
     ULONGLONG lastSent=0,noticeUntil=0;
     std::string noticeText,handleHint;
@@ -532,26 +531,13 @@ struct GradientPanel {
         selection={};selection[d.lane]=bit(d.current);anchorLane=d.lane;anchorIndex=d.current;
         if(d.lane==1){primaryColor=d.current;picker.key.clear();}cursor=position;paintChanged();
     }
-    // Constrain only the viewport. Never insert a stop or mutate the selected draft.
-    void keepColorVisible(bool reverse,int direction=0){
-        if(span>=end)return;
-        float left=-1,right=end+1;
-        for(const auto& stop:track(1)){
-            const int p=stop.at("location").get<int>();
-            const float x=reverse?end-p:p;
-            if(x<start)left=std::max(left,x);
-            else if(x>start+span)right=std::min(right,x);
-            else return;
-        }
-        // A wheel step must still be able to cross a gap wider than the view.
-        const bool useLeft=right>end || (left>=0 && (direction<0 ||
-            (!direction && start-left<=right-start-span)));
-        const float margin=span*.05f;
-        start=std::clamp(useLeft?left-margin:right-span+margin,0.f,end-span);
-    }
+    // A viewport may lie entirely between stops. Only the ramp bounds limit it.
     void zoom(float factor,float anchor){
         const float next=std::clamp(span/factor,minSpan,float(end));
-        start=std::clamp(start+std::clamp(anchor,0.f,1.f)*(span-next),0.f,end-next);span=next;
+        start=std::clamp(start+anchor*(span-next),0.f,end-next);span=next;
+    }
+    static float intervalMidpoint(float a,float b,const Json& right){
+        return a+(b-a)*right.value("midpoint",50)/100.f;
     }
     void resizeOverview(OverviewDrag edge,float at){
         if(edge==viewportLeft){
@@ -620,7 +606,6 @@ struct GradientPanel {
         const auto mouse=io.MousePos;
         auto x=[&](float pos){return left+(pos-start)*trackWidth/span;};
         const bool reverse=paint().contains("options") && paint().at("options").value("reverse",false);
-        const bool wheelPan=hovered && gesture==none && io.MouseWheel!=0 && io.KeyShift;
         auto stopX=[&](float pos){return x(reverse?end-pos:pos);};
         auto location=[&](float px){const int pos=std::clamp(int(std::lround(start+(px-left)*span/trackWidth)),0,end);return reverse?end-pos:pos;};
         auto laneAt=[&](float y){return y>=rows[0] && y<rows[0]+height?0:y>=rows[1] && y<rows[1]+height?1:-1;};
@@ -629,17 +614,15 @@ struct GradientPanel {
             std::abs(mouse.y-laneCenter[pressLane])>height*.5f+menuGradientHandleSize*scale;
         if(hovered && gesture==none && io.MouseWheel!=0){
             if(io.KeyShift)start=std::clamp(start-io.MouseWheel*span*.1f,0.f,end-span);
-            else zoom(std::pow(1.2f,io.MouseWheel),(mouse.x-left)/trackWidth);
+            else zoom(std::pow(1.2f,io.MouseWheel),std::clamp((mouse.x-left)/trackWidth,0.f,1.f));
         }
-        if(overlay && interactive && gesture==none && !draggingOverview)
-            keepColorVisible(reverse,wheelPan?(io.MouseWheel<0?1:-1):0);
         const float diamondRadius=marker*.32f;
         const auto midpointX=[&](int lane,int i,float& px){
             const auto& stops=track(lane);
             if(!interactive || i<0 || i+1>=int(stops.size()))return false;
             if(!overlay && !selected(lane,i) && !selected(lane,i+1))return false;
             const float a=stopX(stops[i].at("location").get<int>()),b=stopX(stops[i+1].at("location").get<int>());
-            px=a+(b-a)*stops[i+1].value("midpoint",50)/100.f;
+            px=intervalMidpoint(a,b,stops[i+1]);
             // Never cover a stop or create a hit outside the visible rail.
             return px>=left && px<=trackRight && std::min(std::abs(px-a),std::abs(px-b))>marker*.55f+diamondRadius+scale;
         };
@@ -680,7 +663,7 @@ struct GradientPanel {
         }
         if(interactive && gesture==pan){
             if(ImGui::IsMouseDown(ImGuiMouseButton_Middle))start=std::clamp(panStart-(mouse.x-press.x)*span/trackWidth,0.f,end-span);
-            else {gesture=none;if(overlay)keepColorVisible(reverse);}
+            else gesture=none;
         }else if(interactive && gesture==dragMidpoint){
             auto& stops=track(pressLane);
             const bool down=ImGui::IsMouseDown(ImGuiMouseButton_Left);
@@ -821,15 +804,11 @@ struct GradientPanel {
         const auto& io=ImGui::GetIO();
         const float point=(io.MousePos.x-left)*end/width;
         const bool reverse=paint().contains("options") && paint().at("options").value("reverse",false);
-        if(ImGui::IsItemHovered() && !ImGui::IsItemActive() && gesture==none && !draggingOverview && io.MouseWheel!=0){
+        if(ImGui::IsItemHovered() && !ImGui::IsItemActive() && gesture==none && io.MouseWheel!=0){
             // The overview spans the full ramp, unlike the zoomed timeline.
             if(io.KeyShift)start=std::clamp(start-io.MouseWheel*span*.1f,0.f,end-span);
-            else{
-                if(io.MouseWheel>0 && (point<start || point>start+span))
-                    start=std::clamp(point-span*.5f,0.f,end-span);
-                zoom(std::pow(1.2f,io.MouseWheel),(point-start)/span);
-            }
-            if(overlay)keepColorVisible(reverse,io.KeyShift?(io.MouseWheel<0?1:-1):0);
+            // Zoom towards a point outside the viewport without jumping to it.
+            else zoom(std::pow(1.2f,io.MouseWheel),(std::clamp(point,0.f,float(end))-start)/span);
         }
         const float grip=std::min(7*scale*end/width,span*.32f);
         const auto hoveredEdge=std::abs(point-start)<=grip?viewportLeft:
@@ -840,12 +819,10 @@ struct GradientPanel {
                 overviewOffset=point>=start && point<=start+span?point-start:span*.5f;
             else overviewOffset=point-(overviewDrag==viewportLeft?start:start+span);
         }
-        const bool wasDragging=draggingOverview;
-        draggingOverview=ImGui::IsItemActive() && ImGui::IsMouseDown(0);
-        if(draggingOverview){
+        if(ImGui::IsItemActive() && ImGui::IsMouseDown(0)){
             if(overviewDrag==viewportPan)start=std::clamp(point-overviewOffset,0.f,std::max(0.f,end-span));
             else resizeOverview(overviewDrag,point-overviewOffset);
-        }else if(wasDragging && overlay)keepColorVisible(reverse);
+        }
         if((ImGui::IsItemHovered() && hoveredEdge!=viewportPan) || (ImGui::IsItemActive() && overviewDrag!=viewportPan))
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         else if(ImGui::IsItemHovered() && span<end)ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
@@ -860,9 +837,25 @@ struct GradientPanel {
         draw->AddRectFilled(visibleA,visibleB,ImGui::GetColorU32(ImGuiCol_CheckMark,.35f),rounding);
         const auto neutral=ImGui::GetColorU32(ImGuiCol_Text),border=ImGui::GetColorU32(ImGuiCol_Border);
         const float half=1.5f*scale,stroke=menuControlBorder*scale;
-        for(const auto& stop:track(1)){
+        // These diamonds are landmarks only. Keep the entire rail available for panning.
+        const auto stopX=[&](const Json& stop){
             const int location=stop.at("location").get<int>();
-            const float x=position(reverse?end-location:location);
+            return position(reverse?end-location:location);
+        };
+        const float radius=railHeight*.5f;
+        const auto ink=ImGui::GetColorU32(ImGuiCol_Text,.8f);
+        for(int lane=0;lane<2;++lane){
+            const auto& nodes=track(lane);
+            const float y=lane?railB.y+stroke*.5f:railA.y-stroke*.5f;
+            for(size_t i=1;i<nodes.size();++i){
+                const float a=stopX(nodes[i-1]),b=stopX(nodes[i]);
+                const float x=intervalMidpoint(a,b,nodes[i]);
+                if(std::min(std::abs(x-a),std::abs(x-b))<half+radius+stroke)continue;
+                draw->AddQuadFilled({x,y-radius},{x+radius,y},{x,y+radius},{x-radius,y},ink);
+            }
+        }
+        for(const auto& stop:track(1)){
+            const float x=stopX(stop);
             const ImVec2 a={x-half,railA.y-stroke},b={x+half,railB.y+stroke};
             draw->AddRectFilled(a,b,swatch(stop,neutral),stroke);
             draw->AddRect(a,b,border,stroke,0,stroke);
