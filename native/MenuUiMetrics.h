@@ -46,6 +46,15 @@ static constexpr ImU32 menuTipBackground=IM_COL32(255,230,137,255);
 static constexpr ImU32 menuTipText=IM_COL32(48,37,14,255);
 static constexpr ImU32 menuTipProgressTrack=IM_COL32(190,148,61,255);
 static int menuTipPaddingPixels(int dpi) {return MulDiv(int(menuControlPadding),dpi,96);}
+static constexpr ULONGLONG menuFeedbackDurationMs=2000;
+static RECT menuFeedbackBounds(POINT anchor,RECT work,int width,int height,int dpi) {
+    const int offset=MulDiv(int(menuCheckSize),dpi,96);
+    width=std::min(width,int(work.right-work.left));
+    height=std::min(height,int(work.bottom-work.top));
+    const LONG x=std::clamp(anchor.x+offset,work.left,work.right-width);
+    const LONG y=std::clamp(anchor.y+offset,work.top,work.bottom-height);
+    return {x,y,x+width,y+height};
+}
 
 static constexpr float menuHueBarWidth=14.f;
 static constexpr float menuHarmonyLaneWidth=24.f;

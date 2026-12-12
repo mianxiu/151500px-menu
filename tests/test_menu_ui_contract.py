@@ -17,6 +17,18 @@ def tools_panel_source():
 
 
 class MenuUiContractTests(unittest.TestCase):
+    def test_move_tips_share_feedback_position_and_menu_hover_timing(self):
+        panel = (NATIVE / 'LayerMovePanel.h').read_text('utf-8')
+        feedback = (NATIVE / 'PreviewPendingHint.h').read_text('utf-8')
+        for shared in ('menuFeedbackBounds(', 'menuFeedbackDurationMs', 'menuTipPaddingPixels(',
+                       'menuTipFontPixels(', 'menuTipBackground', 'menuTipText'):
+            self.assertIn(shared, panel)
+            self.assertIn(shared, feedback)
+        self.assertIn('HoverTipState', panel)
+        self.assertIn('TipVisual', panel)
+        self.assertIn('tip=make(true)', panel)
+        self.assertIn('hwnd==tip)return HTTRANSPARENT', panel)
+
     def test_compact_shortcut_role_and_metrics_are_shared(self):
         typography=(ROOT/'native/MenuTypography.h').read_text('utf-8')
         self.assertIn('MenuTextRole::Shortcut',typography)

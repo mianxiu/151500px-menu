@@ -320,7 +320,7 @@ static bool tipGapAt(int action,POINT cursor) {
 static ImVec4 actionTipBounds(int action) {
     const char* text=actionTipText(action);if(!text)return {};
     auto* font=menuFont(MenuTextRole::Secondary);
-    const float padding=6*scale,gap=6*scale;
+    const float padding=menuControlPadding*scale,gap=padding;
     auto extent=font->CalcTextSizeA(font->LegacySize,FLT_MAX,0,text);
     const float width=extent.x+2*padding,height=extent.y+2*padding;
     const auto pos=ImGui::GetMainViewport()->Pos,size=ImGui::GetMainViewport()->Size;

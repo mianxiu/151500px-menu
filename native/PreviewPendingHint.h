@@ -80,7 +80,7 @@ class PreviewPendingHint {
     static void tick(){
         if(!active || !hint)return;
         const bool feedback=state.value("phase","")=="feedback";
-        if(feedback && now()-renewed>=2000){active=false;hide();return;}
+        if(feedback && now()-renewed>=menuFeedbackDurationMs){active=false;hide();return;}
         // Missing progress is never a terminal result. Keep a truthful waiting
         // indicator until explicit completion, while foreground rules still apply.
         if(menu && IsWindowVisible(menu)){trace("menu-reopened");hide();return;}
@@ -105,9 +105,9 @@ class PreviewPendingHint {
         int pad=menuTipPaddingPixels(dpi),diameter=MulDiv(int(menuCheckSize),dpi,96);
         int w=std::min(MulDiv(300,dpi,96),int(size.cx)+(feedback?2*pad:3*pad+diameter)),h=std::max(MulDiv(int(menuControlHeight),dpi,96),int(size.cy)+2*pad);
         MONITORINFO info{sizeof(info)};GetMonitorInfoW(MonitorFromPoint(anchor,MONITOR_DEFAULTTONEAREST),&info);
-        w=std::min(w,int(info.rcWork.right-info.rcWork.left));h=std::min(h,int(info.rcWork.bottom-info.rcWork.top));
-        int x=std::clamp(int(anchor.x+diameter),int(info.rcWork.left),int(info.rcWork.right-w));
-        int y=std::clamp(int(anchor.y+diameter),int(info.rcWork.top),int(info.rcWork.bottom-h));
+        const auto rect=menuFeedbackBounds(anchor,info.rcWork,w,h,dpi);
+        const int x=rect.left,y=rect.top;
+        w=rect.right-x;h=rect.bottom-y;
         RECT previous{};GetWindowRect(hint,&previous);
         if(previous.right-previous.left!=w || previous.bottom-previous.top!=h){int radius=MulDiv(int(figmaCornerRadius*2),dpi,96);SetWindowRgn(hint,CreateRoundRectRgn(0,0,w+1,h+1,radius,radius),FALSE);}
         // This is the only show path. It must never activate or expose the menu.
