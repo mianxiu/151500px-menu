@@ -62,14 +62,41 @@ console.log('PASS single rollback: history-induced selection restored, document-
  const box={request,progressFrame:4,range:(n,lo,hi)=>n>=lo && n<=hi};
  vm.runInNewContext(source.slice(source.indexOf('    function currentPacket('),source.indexOf('    function apply(p,')),box);
  const terminal={...request,lease_until_ms:Date.now()+3000,seq:5,phase:'commit'};
- for(const patch of [{id:'other'},{token:'other'},{session:'other'},{seq:4},{seq:4.1},{lease_until_ms:0},{phase:'preview'}]){
-   box.readControl=()=>({...terminal,...patch});assert.ok(!box.overlayFinishing('preview'));
+ for(const patch of [{id:'other'},{token:'other'},{session:'other'},{seq:4},{seq:4.1},{lease_until_ms:0},{phase:'unsupported'}]){
+   box.readControl=()=>({...terminal,...patch});assert.ok(!box.deferOverlayRedraw('preview'));
  }
- box.readControl=()=>{throw Error('partial read');};assert.ok(!box.overlayFinishing('preview'));
+ box.readControl=()=>{throw Error('partial read');};assert.ok(!box.deferOverlayRedraw('preview'));
  for(const phase of ['commit','cancel']){
-   box.readControl=()=>({...terminal,phase});assert.equal(box.overlayFinishing('preview'),true);
+   box.readControl=()=>({...terminal,phase});assert.equal(box.deferOverlayRedraw('preview'),true);
  }
- assert.equal(box.overlayFinishing('commit'),true);
- request.gradient_overlay=false;assert.equal(box.overlayFinishing('commit'),false);
+ assert.equal(box.deferOverlayRedraw('commit'),true);
+ request.gradient_overlay=false;assert.equal(box.deferOverlayRedraw('commit'),false);
  console.log('Gradient terminal redraw gating and verified rollback passed');
+}
+
+{
+ // Execute the actual paint loop with a mocked host. A newer preview arrives
+ // while writing, both with a changed and an identical second sample.
+ const code=source.slice(source.indexOf('    function currentPacket('),source.indexOf('    function readControl()'));
+ for(const duplicate of [false,true]){
+   const request={id:'a',token:'b',session:'c',gradient_overlay:true};
+   const events=[],paint=value=>({fill:{value,enabled:true},stroke:{}});
+   const box={request,progressFrame:1,range:(n,lo,hi)=>n>=lo && n<=hi,applied:paint(0),updates:0,redraws:0,
+     readControl:()=>({...request,seq:box.progressFrame+1,phase:'preview',lease_until_ms:Date.now()+3000}),
+     validate(){},target(){},layerDescriptor:()=>({}),raw:()=>1,expectedRaw:1,originalMask:null,
+     originalFill:null,originalFillType:null,vectorMaskChanged:()=>false,prepared:{raw:{vector:false}},
+     same:(a,b)=>JSON.stringify(a)===JSON.stringify(b),build:()=>({}),s:v=>v,c:v=>v,DialogModes:{NO:0},
+     ActionDescriptor:class{putReference(){} putObject(){}},ActionReference:class{putEnumerated(){}},
+     executeAction(){events.push('write');},verifyPaint(){events.push('verify');},
+     app:{refresh(){events.push('refresh');}},progress(stage){if(stage==='ready')events.push('ready');}};
+   vm.runInNewContext(code,box);
+   box.apply(paint(1),'preview');
+   assert.deepEqual(events,['write','verify']);
+   box.progressFrame++;box.apply(paint(duplicate?1:2),'preview');
+   assert.deepEqual(events,['write','verify',...(duplicate?[]:['write']),'refresh','verify','ready']);
+   assert.equal(box.redraws,1);assert.equal(box.updates,2);
+   box.progressFrame++;box.apply(paint(3),'commit');
+   assert.equal(box.redraws,1);assert.equal(box.updates,3);
+ }
+ console.log('Gradient superseded preview, identical final sample, bounded redraw and commit passed');
 }

@@ -138,6 +138,14 @@ static void acceptGradientWindowEvent(const Json& event,const std::string& type)
             gradientPanel.viewWaiting=gradientPassiveView=false;
         }
         invalidateGradientView();
+        // The focus transaction has already finished. No need to simulate
+        // a new pan and block the timeline until two more owner ticks.
+        if(!gradientFocusing && gradientPanel.editable() && !gradientOwner.hidden &&
+           gradientOwner.alive() && gradientOwner.usable() && gradientOwner.foreground(GetForegroundWindow()) &&
+           !gradientGestureHeld() && !gradientPanel.viewWaiting){
+            gradientNavigationUntil=0;
+            requestGradientView(true);
+        }
     }else if(type=="gradient.view" && event.at("serial")==gradientViewSerial){
         gradientPanel.viewWaiting=false;
         const bool passive=std::exchange(gradientPassiveView,false);

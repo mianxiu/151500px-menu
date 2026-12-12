@@ -185,7 +185,7 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
                    GetPropW(hwnd,GradientNavigation::editorIdleProperty)==gradientOwner.hwnd &&
                    GetAncestor(GradientNavigation::keyboardCanvas(hwnd,gradientOwner.hwnd),GA_ROOT)==front){
                     invalidateGradientView();
-                    gradientRefreshAt=GetTickCount64();
+                    startGradientTracking();
                 }
             }else if(localKey && gradientPanel.editable()){
                 switch(msg-GradientNavigation::editKeyFirst){

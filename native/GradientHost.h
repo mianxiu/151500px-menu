@@ -108,6 +108,16 @@ static void requestGradientView(bool refresh,bool tracking=false){
         {"tracking",tracking},{"entering",!gradientPanel.overlay},
         {"focus_return",gradientPassiveView}}.dump()<<std::endl;
 }
+// A verified key-down must release a modal preview before the first mouse
+// gesture. The 80 ms owner tick is only needed for subsequent tracking.
+static void startGradientTracking(){
+    requestGradientView(true,true);
+    gradientRefreshAt=GetTickCount64()+80;
+}
+static bool gradientGestureHeld(){
+    return GradientNavigation::held() ||
+        ((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_MBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000);
+}
 static void hideGradientEditor(){
     gradientLayerTint.hide();
     stopGradientSample();
@@ -336,9 +346,7 @@ static struct GradientOwner {
             }
         }
         if(!hidden && !gradientFocusing && foreground(front) && gradientRefreshAt && now>=gradientRefreshAt && gradientPanel.editable() && !gradientPanel.viewWaiting){
-            const bool tracking=gradientPanel.overlay && (now<gradientNavigationUntil || GradientNavigation::held() ||
-                ((GetAsyncKeyState(VK_LBUTTON)|
-                    GetAsyncKeyState(VK_MBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000));
+            const bool tracking=gradientPanel.overlay && (now<gradientNavigationUntil || gradientGestureHeld());
             if(tracking && gradientPanel.phase!="preview"){
                 gradientRefreshAt=now+80;return;
             }

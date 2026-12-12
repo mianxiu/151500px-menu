@@ -194,6 +194,18 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         panel.zoom(2,.5f);frame();checkOverview();
         std::cout<<"Gradient overview color stops passed before and after pan and zoom\n";
         std::cout<<"Gradient type, direction and adaptive timeline passed\n";
+        const auto oldSerial=gradientViewSerial;
+        const auto oldRefresh=gradientRefreshAt;
+        const bool oldWaiting=gradientPanel.viewWaiting,oldPassive=gradientPassiveView;
+        gradientPanel.viewWaiting=false;
+        startGradientTracking();
+        if(!gradientPanel.viewWaiting || gradientViewSerial!=oldSerial+1 || !gradientRefreshAt || gradientPassiveView)
+            throw std::runtime_error("Gradient navigation waited for the owner tick or lost the follow-up view");
+        startGradientTracking();
+        if(gradientViewSerial!=oldSerial+1)throw std::runtime_error("Duplicate gradient navigation dispatch");
+        gradientViewSerial=oldSerial;gradientRefreshAt=oldRefresh;
+        gradientPanel.viewWaiting=oldWaiting;gradientPassiveView=oldPassive;
+        std::cout<<"Gradient immediate navigation and single in-flight view passed\n";
         std::cout<<"Native gradient shared color picker passed\n";
         std::cout<<"Native gradient click, group movement and zoom passed\n";
         io.AddMousePosEvent(-1000,-1000);

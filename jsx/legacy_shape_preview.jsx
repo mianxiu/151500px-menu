@@ -331,15 +331,18 @@
         return value && value.id===request.id && value.session===request.session && value.token===request.token &&
             range(value.seq,1,2147483647) && Math.floor(value.seq)===value.seq && range(value.lease_until_ms,now,now+5000);
     }
-    function overlayFinishing(phase) {
+    // Skip at most one superseded frame. Even if the next sample quantizes
+    // to the same paint, its verified state still needs a visible redraw.
+    var pendingRedraw=false;
+    function deferOverlayRedraw(phase) {
         if(request.gradient_overlay!==true)return false;
         if(phase==='commit')return true;
-        // A terminal packet can arrive while setd is running. It is only a
-        // redraw hint here. The main loop must still authenticate and apply it.
+        // This peek never authorizes a write. The loop reads and validates
+        // the mailbox again, including the latest target and paint.
         try{
             var next=readControl();
             return currentPacket(next,new Date().getTime()) && next.seq>progressFrame &&
-                (next.phase==='cancel' || next.phase==='commit');
+                (next.phase==='cancel' || next.phase==='commit' || (!pendingRedraw && next.phase==='preview'));
         }catch(_){return false;}
     }
     function apply(p,phase) {
@@ -359,10 +362,11 @@
         }
         if(p.mask){if(Math.abs(p.mask.feather-(applied.mask || originalMask).feather)>.00001){setMaskProperty('vectorMaskFeather','#Pxl',p.mask.feather);changed=true;frameChanged=true;}if(Math.abs(p.mask.density-(applied.mask || originalMask).density)>.00001){setMaskProperty('vectorMaskDensity','#Prc',p.mask.density);changed=true;frameChanged=true;}}
         progress('write',1,1);
-        var finishing=frameChanged && overlayFinishing(phase);
-        if(frameChanged && !finishing){progress('redraw',0,0);stage='redraw';app.refresh();redraws++;}
+        var needsRedraw=frameChanged || pendingRedraw;
+        pendingRedraw=needsRedraw && deferOverlayRedraw(phase);
+        if(needsRedraw && !pendingRedraw){progress('redraw',0,0);stage='redraw';app.refresh();redraws++;}
         progress('verify',0,1);stage='verify-frame';target();d=layerDescriptor();verifyPaint(d,p);expectedRaw=raw(d);applied=p;updates++;
-        if(!finishing)progress('ready',1,1,true);
+        if(!pendingRedraw)progress('ready',1,1,true);
     }
     function readControl() {
         if(!mailbox.exists || mailbox.length>16384)return null;mailbox.encoding='UTF-8';if(!mailbox.open('r'))return null;var text;try{text=mailbox.read();}finally{mailbox.close();}return decode(text.replace(/^\uFEFF/,''));
