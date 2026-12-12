@@ -2837,8 +2837,16 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         const auto point=perceptualPicker.points[i];const auto base=perceptualPicker.base;
         io.AddMousePosEvent(point.x,point.y);numberFrame(ImGuiKey_None,false);
         if(shapeTipCandidate!=225+i)throw std::runtime_error("Wheel point tooltip did not identify its visible role");
+        // Start each pickup outside the previous marker's 30 ms coalescing
+        // window. Its first legitimate update must precede the idle count.
+        maskPreviewSentAt=GetTickCount64()-31;
+        const auto beforePickup=testedMaskEvents.size();
+        const auto previousColor=shapeEditor.draft;
         io.AddMouseButtonEvent(0,true);numberFrame(ImGuiKey_None,false);
         const auto heldDraft=shapeEditor.draft;const auto heldEvents=testedMaskEvents.size();
+        if(heldEvents!=beforePickup+size_t(heldDraft!=previousColor))
+            throw std::runtime_error("Wheel point pickup preview count did not match the draft change");
+        maskPreviewSentAt=GetTickCount64()-31;
         for(int frame=0;frame<30;++frame)numberFrame(ImGuiKey_None,false);
         if(shapeEditor.draft!=heldDraft || testedMaskEvents.size()!=heldEvents)
             throw std::runtime_error("Stationary wheel handle issued repeated previews");

@@ -10,6 +10,9 @@ class LayerMovePanel {
     inline static std::wstring caption, reasons[2];
     inline static HFONT font=nullptr;
     inline static int epoch=0,hover=-1,pressed=-1,pixels=0,height=0;
+    inline static int border=1,iconSize=0,iconGap=0;
+    inline static bool overClose=false;
+    static constexpr const wchar_t* labels[2]={L"移到上方",L"移到下方"};
     struct ChoiceFocus {
         HWND focus;
         HKL layout;
@@ -93,10 +96,16 @@ class LayerMovePanel {
     static void place(HWND hwnd,int x,int y,int w,int h){
         RECT old{};GetWindowRect(hwnd,&old);
         if(IsWindowVisible(hwnd) && old.left==x && old.top==y && old.right-x==w && old.bottom-y==h)return;
+        if(hwnd!=line && (old.right-old.left!=w || old.bottom-old.top!=h)){
+            const int diameter=std::max(2,int(std::lround(2*figmaCornerRadius*ImGui_ImplWin32_GetDpiScaleForHwnd(owner))));
+            HRGN region=CreateRoundRectRgn(0,0,w+1,h+1,diameter,diameter);
+            if(region && !SetWindowRgn(hwnd,region,FALSE))DeleteObject(region);
+        }
         SetWindowPos(hwnd,HWND_TOP,x,y,w,h,SWP_SHOWWINDOW|SWP_NOACTIVATE);
     }
     static void resetInteraction(){
         pressed=hover=-1;
+        overClose=false;
         pressedAt=0;
         choicePress={};
         if(choices)KillTimer(choices,choiceCaptureTimer);
@@ -127,17 +136,33 @@ class LayerMovePanel {
             if(font)DeleteObject(font);
             font=createMenuTipFont(textPx);pixels=textPx;
         }
-        const auto display=hover>=0 && !allowed[hover]?reasons[hover]:caption;
+        border=std::max(1,int(std::lround(menuControlBorder*scale)));
+        iconSize=int(std::lround(figmaBasicIconSize*scale));
+        iconGap=int(std::lround(figmaBasicIconGap*scale));
         HDC dc=GetDC(capsule);auto old=SelectObject(dc,font);
-        SIZE size{},button{};GetTextExtentPoint32W(dc,display.c_str(),int(display.size()),&size);
-        GetTextExtentPoint32W(dc,L"↓ 下方",4,&button);SelectObject(dc,old);ReleaseDC(capsule,dc);
+        SIZE size{},button{};GetTextExtentPoint32W(dc,caption.c_str(),int(caption.size()),&size);
+        for(int i=0;i<2;++i){
+            SIZE measured{};
+            GetTextExtentPoint32W(dc,labels[i],lstrlenW(labels[i]),&measured);
+            button.cx=std::max(button.cx,measured.cx);
+            if(target && !allowed[i] && !reasons[i].empty()){
+                GetTextExtentPoint32W(dc,reasons[i].c_str(),int(reasons[i].size()),&measured);
+                size.cx=std::max(size.cx,measured.cx);
+            }
+        }
+        SelectObject(dc,old);ReleaseDC(capsule,dc);
         height=std::max(int(std::ceil(menuControlHeight*scale)),int(size.cy)+2*gap);
-        const int capWidth=std::min(int(bounds.right-bounds.left),int(size.cx)+3*gap+height);
-        if(capWidth<=0 || bounds.bottom<=bounds.top){hide();return;}
-        place(capsule,bounds.left+gap,bounds.top+height+gap,std::min(capWidth,std::max(1,int(bounds.right-bounds.left)-gap)),height);
-        if(!target){ShowWindow(choices,SW_HIDE);ShowWindow(line,SW_HIDE);return;}
+        const int available=int(bounds.right-bounds.left)-2*gap;
+        const int textLimit=target?int(std::ceil(menuPanelWidth*scale)):available;
+        const int capWidth=std::min(available,std::min(int(size.cx),textLimit)+3*gap+height);
+        if(capWidth<=height || bounds.bottom-bounds.top<2*height+gap){hide();return;}
+        if(!target){
+            place(capsule,bounds.left+gap,bounds.top+height+gap,capWidth,height);
+            ShowWindow(choices,SW_HIDE);ShowWindow(line,SW_HIDE);return;
+        }
         row=targets.size()==1?locator.row(owner,uiTheme,false,panel):RECT{};
-        const int width=button.cx+4*gap;
+        const int width=button.cx+iconSize+iconGap+int(std::ceil((figmaBasicLeftPadding+figmaBasicRightPadding)*scale));
+        if(width>bounds.right-bounds.left || bounds.bottom-bounds.top<3*height+gap){hide();return;}
         int x=fallback.x+2*gap,y=fallback.y+2*gap;
         if(!IsRectEmpty(&row)){
             x=panel.left-width-gap;y=(row.top+row.bottom)/2-height;
@@ -148,28 +173,75 @@ class LayerMovePanel {
         }
         x=std::clamp(x,int(bounds.left),std::max(int(bounds.left),int(bounds.right)-width));
         y=std::clamp(y,int(bounds.top),std::max(int(bounds.top),int(bounds.bottom)-2*height));
+        if(y-height-gap<bounds.top && y+3*height+gap>bounds.bottom)y=bounds.top+height+gap;
         RECT placed{},withinWorkspace{};POINT cursor{};
         const bool visible=IsWindowVisible(choices) && GetWindowRect(choices,&placed) && IntersectRect(&withinWorkspace,&bounds,&placed);
         if(!visible && GetCapture()==choices)resetInteraction();
         const bool overChoices=visible && GetCursorPos(&cursor) && WindowFromPoint(cursor)==choices;
         // A row sample can become available between mouse down and mouse up.
         // Keep the visible hit area in place while drawing the current row cue.
-        if(!preserveChoiceAnchor(reanchor,visible,placed,cursor,overChoices,GetCapture()==choices))
+        const bool hold=GetCapture()==choices || GetCapture()==capsule || overClose;
+        if(!preserveChoiceAnchor(reanchor,visible,placed,cursor,overChoices,hold))
             place(choices,x,y,width,2*height);
+        GetWindowRect(choices,&placed);
+        const bool onRight=!IsRectEmpty(&row) && placed.left>=panel.right;
+        const int capX=std::clamp(onRight?int(placed.left):int(placed.right)-capWidth,int(bounds.left),int(bounds.right)-capWidth);
+        int capY=placed.top-height-gap;
+        if(capY<bounds.top)capY=placed.bottom+gap;
+        if(capY+height>bounds.bottom)capY=bounds.top;
+        place(capsule,capX,capY,capWidth,height);
         if(hover>=0 && allowed[hover] && !IsRectEmpty(&row)){
             const int thick=std::max(1,int(std::lround(2*scale)));
             place(line,row.left,hover?row.bottom-thick:row.top,row.right-row.left,thick);
         }else ShowWindow(line,SW_HIDE);
     }
+    static RECT segment(RECT bounds,int index,int edge){
+        const LONG mid=bounds.bottom/2;
+        InflateRect(&bounds,-edge,-edge);
+        if(index)bounds.top=mid+edge-edge/2;
+        else bounds.bottom=mid-edge/2;
+        return bounds;
+    }
     static int hit(HWND hwnd,POINT point){
         RECT bounds{};GetClientRect(hwnd,&bounds);
         if(!PtInRect(&bounds,point))return -1;
-        if(hwnd==capsule)return point.x>=bounds.right-height?2:-1;
-        return hwnd==choices?(point.y<bounds.bottom/2?0:1):-1;
+        if(hwnd==capsule){
+            InflateRect(&bounds,-border,-border);
+            return PtInRect(&bounds,point) && point.x>=bounds.right-height?2:-1;
+        }
+        if(hwnd==choices)for(int i=0;i<2;++i){
+            const RECT area=segment(bounds,i,border);
+            if(PtInRect(&area,point))return i;
+        }
+        return -1;
     }
     static void hoverAt(int next){
         if(next==hover)return;
         hover=next;layout();InvalidateRect(choices,nullptr,FALSE);InvalidateRect(capsule,nullptr,FALSE);
+    }
+    static void drawChoice(HDC dc,RECT area,int index){
+        const bool active=hover==index && allowed[index];
+        const auto ink=color(!allowed[index]?ImGuiCol_TextDisabled:active?MenuControls::primaryText:ImGuiCol_Text);
+        fill(dc,area,color(active?(pressed==index?MenuControls::primaryActive:MenuControls::primaryFill):ImGuiCol_Button));
+        SIZE size{};GetTextExtentPoint32W(dc,labels[index],lstrlenW(labels[index]),&size);
+        const int x=(area.left+area.right-size.cx-iconSize-iconGap)/2;
+        const int y=(area.top+area.bottom-iconSize)/2;
+        const float unit=iconSize/figmaIconSize;
+        auto pen=CreatePen(PS_SOLID,std::max(1,int(std::lround(menuIconStroke(1.f,unit)))),ink);
+        const auto old=SelectObject(dc,pen);
+        // Use the same two open paths as the Caps layer movement controls.
+        const auto stroke=[&](const auto& path){
+            POINT points[sizeof(path)/sizeof(path[0])]{};
+            for(size_t i=0;i<std::size(path);++i)
+                points[i]={x+std::lround(path[i].x*unit),y+std::lround(path[i].y*unit)};
+            Polyline(dc,points,int(std::size(path)));
+        };
+        if(index){stroke(styledPath10_0);stroke(styledPath10_1);}
+        else {stroke(styledPath9_0);stroke(styledPath9_1);}
+        SelectObject(dc,old);DeleteObject(pen);
+        area.left=x+iconSize+iconGap;
+        SetTextColor(dc,ink);
+        DrawTextW(dc,labels[index],-1,&area,DT_LEFT|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
     }
     static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         const POINT p={short(LOWORD(lp)),short(HIWORD(lp))};
@@ -185,16 +257,31 @@ class LayerMovePanel {
             }else layout();
             return 0;
         case WM_MOUSEMOVE:
-            if(hwnd==choices){TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};TrackMouseEvent(&track);hoverAt(hit(hwnd,p));}
+            if(hwnd==choices || hwnd==capsule){
+                TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};TrackMouseEvent(&track);
+                if(hwnd==choices)hoverAt(hit(hwnd,p));
+                else if(const bool next=hit(hwnd,p)==2;next!=overClose){overClose=next;InvalidateRect(hwnd,nullptr,FALSE);}
+            }
             return 0;
-        case WM_MOUSELEAVE:if(hwnd==choices)hoverAt(-1);return 0;
+        case WM_MOUSELEAVE:
+            if(hwnd==choices)hoverAt(-1);
+            if(hwnd==capsule && overClose){overClose=false;InvalidateRect(hwnd,nullptr,FALSE);}
+            return 0;
+        case WM_RBUTTONUP:
+            if((hwnd==choices || hwnd==capsule) && foreground() && !submitted && pressed<0){
+                submitted=true;hide();
+                std::cout<<Json{{"type","action"},{"action","layer.move.cancel"},{"params",{{"epoch",epoch}}}}.dump()<<std::endl;
+            }
+            return 0;
         case WM_LBUTTONDOWN:
             if(foreground() && !submitted){
                 if(pressed>=0){resetInteraction();return 0;}
                 pressedAt=0;
                 choicePress={};
                 pressed=hit(hwnd,p);
+                if(pressed>=0 && pressed<2 && !allowed[pressed])pressed=-1;
                 if(pressed>=0){
+                    InvalidateRect(hwnd,nullptr,FALSE);
                     HWND capture=nullptr;
                     if(!GetCapture() && choiceMouseMessage(hwnd,true) &&
                             sampleChoiceFocus(hwnd,choicePress.focus,capture) && !capture)
@@ -213,6 +300,7 @@ class LayerMovePanel {
             return 0;
         case WM_CAPTURECHANGED:
             pressed=-1;pressedAt=0;choicePress={};
+            InvalidateRect(hwnd,nullptr,FALSE);
             if(hwnd==choices)KillTimer(hwnd,choiceCaptureTimer);
             return 0;
         case WM_LBUTTONUP:{
@@ -259,23 +347,19 @@ class LayerMovePanel {
             PAINTSTRUCT paint{};HDC dc=BeginPaint(hwnd,&paint);
             RECT r{};GetClientRect(hwnd,&r);
             if(hwnd==line){fill(dc,r,color(ImGuiCol_NavCursor));EndPaint(hwnd,&paint);return 0;}
-            const LONG divider=r.bottom/2;
-            fill(dc,r,color(ImGuiCol_Border));InflateRect(&r,-1,-1);fill(dc,r,color(ImGuiCol_Button));
+            fill(dc,r,color(ImGuiCol_Border));
             auto old=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);
             if(hwnd==capsule){
-                RECT close=r;close.left=close.right-height;r.left+=height/4;r.right=close.left;
-                const auto& label=hover>=0 && !allowed[hover]?reasons[hover]:caption;
-                SetTextColor(dc,color(hover>=0 && !allowed[hover]?MenuControls::warningText:ImGuiCol_Text));
+                InflateRect(&r,-border,-border);fill(dc,r,color(ImGuiCol_WindowBg));
+                RECT close=r;close.left=close.right-height;r.left+=height/4;r.right=close.left-border;
+                const bool warning=hover>=0 && !allowed[hover] && !reasons[hover].empty();
+                const auto& label=warning?reasons[hover]:caption;
+                SetTextColor(dc,color(warning?MenuControls::warningText:ImGuiCol_Text));
                 DrawTextW(dc,label.c_str(),-1,&r,DT_LEFT|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+                if(overClose)fill(dc,close,color(pressed==2?ImGuiCol_ButtonActive:ImGuiCol_ButtonHovered));
                 SetTextColor(dc,color(ImGuiCol_Text));DrawTextW(dc,L"×",-1,&close,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
             }else{
-                for(int i=0;i<2;++i){
-                    RECT part=r;if(i)part.top=divider+1;else part.bottom=divider;
-                    if(i==hover && allowed[i])fill(dc,part,color(ImGuiCol_ButtonHovered));
-                    SetTextColor(dc,color(allowed[i]?ImGuiCol_Text:ImGuiCol_TextDisabled));
-                    DrawTextW(dc,i?L"↓ 下方":L"↑ 上方",-1,&part,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
-                }
-                RECT mid={r.left,divider,r.right,divider+1};fill(dc,mid,color(ImGuiCol_Border));
+                for(int i=0;i<2;++i)drawChoice(dc,segment(r,i,border),i);
             }
             SelectObject(dc,old);EndPaint(hwnd,&paint);return 0;
         }}
@@ -283,6 +367,13 @@ class LayerMovePanel {
     }
 public:
     static bool selfTestChoiceAnchor(){
+        for(int edge:{1,2,3}){
+            const RECT bounds{0,0,96*edge,48*edge};
+            const RECT upper=segment(bounds,0,edge),lower=segment(bounds,1,edge);
+            const POINT mid{48*edge,24*edge};
+            if(PtInRect(&upper,mid) || PtInRect(&lower,mid) || lower.top-upper.bottom!=edge ||
+                !PtInRect(&upper,{mid.x,12*edge}) || !PtInRect(&lower,{mid.x,36*edge}))return false;
+        }
         const RECT fallbackArea{3430,1416,3631,1610};
         const POINT pressedAt{3530,1464},outside{2700,1190};
         return preserveChoiceAnchor(false,true,fallbackArea,pressedAt,true,false) &&
@@ -327,8 +418,9 @@ public:
         reasons[0]=wide(event.value("reason_before",std::string()));
         reasons[1]=wide(event.value("reason_after",std::string()));
         const auto count=std::to_wstring(event.at("count").get<int>());
-        caption=target?L"移动 "+count+L" 层到「"+wide(event.value("target_name",std::string()))+L"」":
-            L"已标记 "+count+L" 层 · 请选择目标图层";
+        const auto destination=targets.size()>1?std::to_wstring(targets.size())+L" 个目标图层":
+            L"「"+wide(event.value("target_name",std::string()))+L"」";
+        caption=target?L"移动 "+count+L" 层到 "+destination:L"已标记 "+count+L" 层 · 选目标层 · Esc 取消";
         layout(reanchor);
         InvalidateRect(capsule,nullptr,FALSE);InvalidateRect(choices,nullptr,FALSE);
     }
