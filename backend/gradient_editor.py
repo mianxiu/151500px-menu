@@ -1310,6 +1310,7 @@ class GradientEditor:
                 value = {**value, 'revision':self.revision or value['revision']}
                 if self.live:
                     preview = self.preview = MaskPreview(self.app.desktop.menu_epoch, value)
+                    preview.gradient_overlay = self.legacy_preview
                     preview.owner_hwnd = self.owner
                     preview.panel_hint = self.panel_hint
                     if commit:

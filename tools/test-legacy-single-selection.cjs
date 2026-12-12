@@ -3,7 +3,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const source=fs.readFileSync('jsx/legacy_shape_preview.jsx','utf8');
 const target=source.slice(source.indexOf('    function target()'),source.indexOf('    function order()'));
 const vectorMask=source.slice(source.indexOf('    function vectorMaskChanged('),source.indexOf('    function maskClose('));
-const rollback=source.slice(source.indexOf('    function restoreSingleSelection()')>=0?source.indexOf('    function restoreSingleSelection()'):source.indexOf('    function rollback()'),source.indexOf('    function batchRun()'));
+const rollback=source.slice(source.indexOf('    function restoreSingleSelection()')>=0?source.indexOf('    function restoreSingleSelection()'):source.indexOf('    function rollback('),source.indexOf('    function batchRun()'));
 function fixture(){
  let active=26,document=59,style='preview';const events=[];
  const doc={id:59,get activeLayer(){return {id:active};},set activeHistoryState(v){
@@ -48,3 +48,28 @@ if(process.argv.includes('--expect-old-failure')){
  assert.throws(f.run,/Selection failed/);assert.deepEqual(f.events,['history']);
 }
 console.log('PASS single rollback: history-induced selection restored, document-qualified no-visibility select, external target change/read/write failures still reject');
+
+{
+ const f=fixture();f.context.request.gradient_overlay=true;
+ f.run(true);assert.deepEqual(f.events,['history','select','verify']);
+ const failed=fixture();failed.context.request.gradient_overlay=true;
+ failed.run();assert.deepEqual(failed.events,['history','select','refresh','verify']);
+ const stale=fixture();stale.context.request.gradient_overlay=true;stale.setActive(24);
+ assert.throws(()=>stale.run(true),/Preview target changed/);assert.deepEqual(stale.events,[]);
+}
+{
+ const request={id:'a',token:'b',session:'c',gradient_overlay:true};
+ const box={request,progressFrame:4,range:(n,lo,hi)=>n>=lo && n<=hi};
+ vm.runInNewContext(source.slice(source.indexOf('    function currentPacket('),source.indexOf('    function apply(p,')),box);
+ const terminal={...request,lease_until_ms:Date.now()+3000,seq:5,phase:'commit'};
+ for(const patch of [{id:'other'},{token:'other'},{session:'other'},{seq:4},{seq:4.1},{lease_until_ms:0},{phase:'preview'}]){
+   box.readControl=()=>({...terminal,...patch});assert.ok(!box.overlayFinishing('preview'));
+ }
+ box.readControl=()=>{throw Error('partial read');};assert.ok(!box.overlayFinishing('preview'));
+ for(const phase of ['commit','cancel']){
+   box.readControl=()=>({...terminal,phase});assert.equal(box.overlayFinishing('preview'),true);
+ }
+ assert.equal(box.overlayFinishing('commit'),true);
+ request.gradient_overlay=false;assert.equal(box.overlayFinishing('commit'),false);
+ console.log('Gradient terminal redraw gating and verified rollback passed');
+}

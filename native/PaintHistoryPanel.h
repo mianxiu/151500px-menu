@@ -8,6 +8,10 @@ static std::filesystem::file_time_type loadedMtime{};
 static ULONGLONG lastCheckMs=0;
 static bool loadedOnce=false;
 static Json items;
+static uint64_t revision=0;
+static void replaceItems(Json next){
+    if(items!=next){items=std::move(next);++revision;}
+}
 static std::string feedback;
 static bool feedbackError=false;
 
@@ -117,7 +121,7 @@ static bool save(const Json& value,bool pinned,bool remove=false){
     const auto key=value.at("kind").get<std::string>()+(pinned?"-saved":"-recent");
     auto& rows=data[key];if(rows.is_null())rows=Json::array();
     auto entry=portable(value);
-    if(!remove && !rows.empty() && rows.front()==entry){items=std::move(data);return true;}
+    if(!remove && !rows.empty() && rows.front()==entry){replaceItems(std::move(data));return true;}
     auto prev=std::find(rows.begin(),rows.end(),entry);
     if(prev!=rows.end())rows.erase(prev);
     if(!remove){
@@ -143,13 +147,13 @@ static bool save(const Json& value,bool pinned,bool remove=false){
         }
         Sleep(5);
     }
-    items=std::move(data);
+    replaceItems(std::move(data));
     loadedPath=path;loadedOnce=true;lastCheckMs=GetTickCount64();
     {std::error_code ec;if(std::filesystem::exists(path,ec))loadedMtime=std::filesystem::last_write_time(path,ec);}
     return true;
 }
 static void ensureLoaded(){
-    if(path.empty()){items=Json::object();loadedOnce=false;loadedPath.clear();return;}
+    if(path.empty()){replaceItems(Json::object());loadedOnce=false;loadedPath.clear();return;}
     const ULONGLONG now=GetTickCount64();
     if(loadedOnce && loadedPath==path && now-lastCheckMs<500)return;
     lastCheckMs=now;
@@ -159,8 +163,8 @@ static void ensureLoaded(){
     const auto mtime=exists?std::filesystem::last_write_time(path,ec):std::filesystem::file_time_type{};
     if(loadedOnce && loadedPath==path && !ec && mtime==loadedMtime)return;
     Json next;
-    if(load(next)){items=std::move(next);loadedPath=path;loadedMtime=mtime;loadedOnce=true;}
-    else if(!loadedOnce){items=Json::object();loadedPath=path;loadedOnce=true;}
+    if(load(next)){replaceItems(std::move(next));loadedPath=path;loadedMtime=mtime;loadedOnce=true;}
+    else if(!loadedOnce){replaceItems(Json::object());loadedPath=path;loadedOnce=true;}
 }
 static const char* gradientType(const std::string& style){
     if(style=="linear")return "线性";
@@ -174,8 +178,53 @@ static float inlineHeight(int rows,float tileHeight,float scale){
     const float gap=3.f*scale;
     return rows*tileHeight*scale+std::max(0,rows-1)*gap;
 }
-static bool drawInlineStrip(Json& paint,float scale,ImU32(*sampleRamp)(const Json&,const Json&,float,const std::string&),
-                            int columns,int maxRows,float tileLogicalHeight,const ImRect* surface=nullptr){
+using RampSampler=ImU32(*)(const Json&,const Json&,float,const std::string&);
+static constexpr int samples=20;
+struct StripEntry {
+    Json row;
+    bool pinned;
+    std::array<ImU32,samples+1> colors{};
+};
+// Samples depend on the stored paint, not on cursor motion, tile size or DPI.
+static const std::vector<StripEntry>& stripEntries(const Json& paint,RampSampler sampleRamp){
+    static uint64_t cachedRevision=0;
+    static std::string cachedKind,cachedModel;
+    static RampSampler cachedSampler=nullptr;
+    static std::vector<StripEntry> entries;
+    const auto& kind=paint.at("kind").get_ref<const std::string&>();
+    static const std::vector<StripEntry> emptyEntries;
+    if(kind!="solid" && (kind!="gradient" || !paint.contains("stops") ||
+       !paint.at("stops").is_array() || paint.at("stops").empty()))return emptyEntries;
+    const auto space=model(paint);
+    if(cachedRevision==revision && cachedKind==kind && cachedModel==space && cachedSampler==sampleRamp)
+        return entries;
+    entries.clear();
+    entries.reserve(maxRecent);
+    for(bool pinned:{true,false}){
+        const auto key=kind+(pinned?"-saved":"-recent");
+        if(!items.is_object() || !items.contains(key))continue;
+        for(const auto& row:items.at(key)){
+            if(entries.size()>=maxRecent)break;
+            if(!compatible(row,paint) || std::any_of(entries.begin(),entries.end(),
+                [&](const StripEntry& e){return e.row==row;}))continue;
+            entries.push_back({row,pinned});
+            if(space!="rgb" || kind!="gradient")continue;
+            const auto& stops=row.at("stops");
+            const Json empty=Json::array();
+            const auto& opacity=row.contains("opacity_stops")?row.at("opacity_stops"):empty;
+            const auto method=row.at("method").get<std::string>();
+            const bool reverse=row.contains("options") && row.at("options").value("reverse",false);
+            for(int i=0;i<=samples;++i){
+                const float pos=i*4096.f/samples;
+                entries.back().colors[i]=sampleRamp(stops,opacity,reverse?4096.f-pos:pos,method);
+            }
+        }
+    }
+    cachedRevision=revision;cachedKind=kind;cachedModel=space;cachedSampler=sampleRamp;
+    return entries;
+}
+static bool drawInlineStrip(Json& paint,float scale,RampSampler sampleRamp,
+                            int columns,int maxRows,float tileLogicalHeight,const ImRect* surface=nullptr,bool docked=false){
     ensureLoaded();
     const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
     const float gap=3.f*scale,tileH=tileLogicalHeight*scale;
@@ -185,21 +234,9 @@ static bool drawInlineStrip(Json& paint,float scale,ImU32(*sampleRamp)(const Jso
     const float totalHeight=inlineHeight(rows,tileLogicalHeight,scale);
     const float tileW=std::max(4.f,std::floor((width-(cols-1)*gap)/cols));
     const auto origin=ImGui::GetCursorScreenPos();
-    const auto kind=paint.at("kind").get<std::string>(),savedKey=kind+"-saved",recentKey=kind+"-recent";
-    struct Entry { Json row; bool pinned; };
-    std::vector<Entry> entries;
-    entries.reserve(capacity);
-    auto appendKey=[&](const std::string& key,bool pinned){
-        if(!items.is_object() || !items.contains(key))return;
-        for(const auto& row:items.at(key)){
-            if(int(entries.size())>=capacity)break;
-            if(!compatible(row,paint))continue;
-            const bool dup=std::any_of(entries.begin(),entries.end(),[&](const Entry& e){return e.row==row;});
-            if(!dup)entries.push_back({row,pinned});
-        }
-    };
-    appendKey(savedKey,true);
-    appendKey(recentKey,false);
+    const auto& kind=paint.at("kind").get_ref<const std::string&>();
+    const auto& entries=stripEntries(paint,sampleRamp);
+    const int count=std::min(capacity,int(entries.size()));
 
     bool picked=false;
     Json pinAdd,pinRemove,recentRemove;
@@ -211,6 +248,7 @@ static bool drawInlineStrip(Json& paint,float scale,ImU32(*sampleRamp)(const Jso
     if(surface)tipBounds.ClipWith(*surface);
 
     ImGui::PushID("##paint-history-inline");
+    ImGui::PushID(int(revision));
     if(entries.empty()){
         const ImVec2 end={origin.x+width,origin.y+totalHeight};
         draw->AddRectFilled(origin,end,ImGui::GetColorU32(ImGuiCol_FrameBg,.35f),rounding);
@@ -221,7 +259,7 @@ static bool drawInlineStrip(Json& paint,float scale,ImU32(*sampleRamp)(const Jso
         draw->AddText({origin.x+std::max(4.f*scale,(width-ts.x)*.5f),origin.y+(totalHeight-ts.y)*.5f},
             ImGui::GetColorU32(ImGuiCol_TextDisabled),emptyMsg);
     }else{
-        for(int idx=0;idx<int(entries.size());++idx){
+        for(int idx=0;idx<count;++idx){
             const int r=idx/cols,c=idx%cols;
             const ImVec2 at={origin.x+c*(tileW+gap),origin.y+r*(tileH+gap)};
             const ImVec2 end={at.x+tileW,at.y+tileH};
@@ -238,20 +276,13 @@ static bool drawInlineStrip(Json& paint,float scale,ImU32(*sampleRamp)(const Jso
                     const auto col=ImGui::ColorConvertFloat4ToU32({v[0].get<float>()/255.f,v[1].get<float>()/255.f,v[2].get<float>()/255.f,1.f});
                     draw->AddRectFilled(at,end,col,rounding);
                 }else{
-                    const auto& stops=row.at("stops");
-                    const auto opacity=row.value("opacity_stops",Json::array());
                     const float inset=menuControlBorder*scale;
                     const ImVec2 lo={at.x+inset,at.y+inset},hi={end.x-inset,end.y-inset};
                     ImGui::RenderColorRectWithAlphaCheckerboard(draw,lo,hi,0,std::max(3.f*scale,tileH*.35f),{0,0});
-                    constexpr int samples=20;
-                    const auto method=row.value("method",std::string("classic"));
-                    const bool reverse=row.value("options",Json::object()).value("reverse",false);
-                    auto left=sampleRamp(stops,opacity,reverse?4096.f:0.f,method);
                     for(int s=0;s<samples;++s){
-                        const float pos=(s+1)*4096.f/samples;
-                        const auto right=sampleRamp(stops,opacity,reverse?4096.f-pos:pos,method);
+                        const auto left=entry.colors[s],right=entry.colors[s+1];
                         const float x0=lo.x+(hi.x-lo.x)*s/samples,x1=lo.x+(hi.x-lo.x)*(s+1)/samples;
-                        draw->AddRectFilledMultiColor({x0,lo.y},{x1,hi.y},left,right,right,left);left=right;
+                        draw->AddRectFilledMultiColor({x0,lo.y},{x1,hi.y},left,right,right,left);
                     }
                 }
             }else{
@@ -270,7 +301,9 @@ static bool drawInlineStrip(Json& paint,float scale,ImU32(*sampleRamp)(const Jso
                 draw->AddCircleFilled(dc,dot+.8f*scale,ImGui::GetColorU32(ImGuiCol_WindowBg,.85f),12);
                 draw->AddCircleFilled(dc,dot,ImGui::GetColorU32(ImGuiCol_CheckMark),12);
             }
-            if(hovered && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId)){
+            if(hovered &&
+               !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+               !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)){
                 char label[96];
                 if(solid && model(row)=="rgb"){
                     const auto& c=row.at("rgb");
@@ -279,30 +312,37 @@ static bool drawInlineStrip(Json& paint,float scale,ImU32(*sampleRamp)(const Jso
                     std::snprintf(label,sizeof(label),"%s · %d 色标",
                         gradientType(row.value("options",Json::object()).value("style",std::string())),int(row.at("stops").size()));
                 }else std::snprintf(label,sizeof(label),"纯色");
-                auto help=std::string(label)+(entry.pinned?" (已收藏)\n右键取消收藏":"\n右键收藏或移除");
-                MenuControls::tip(help.c_str(),scale,&tipBounds);
+                auto help=std::string(label)+(docked?" · ":"\n")+(entry.pinned?"右键取消收藏":"右键收藏或移除");
+                if(docked){
+                    const float used=inlineHeight((count+cols-1)/cols,tileLogicalHeight,scale);
+                    tipBounds.Max.y-=menuShortcutHeight*scale;
+                    MenuControls::anchoredTip(help.c_str(),scale,&tipBounds,{origin,{origin.x+width,origin.y+used}});
+                }else MenuControls::tip(help.c_str(),scale,&tipBounds);
             }
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup) && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
                 ImGui::OpenPopup("##inline-swatch-menu");
             if(ImGui::BeginPopup("##inline-swatch-menu")){
-                MenuControls::PanelStyle popup(scale,true);
-                if(MenuControls::button(entry.pinned?"取消收藏":"收藏",scale,true)){
-                    if(entry.pinned)pinRemove=row;else pinAdd=row;
-                    ImGui::CloseCurrentPopup();
-                }
-                if(!entry.pinned && MenuControls::button("移除记录",scale,true)){
-                    recentRemove=row;
-                    ImGui::CloseCurrentPopup();
+                {
+                    MenuControls::PanelStyle popup(scale,true);
+                    if(MenuControls::button(entry.pinned?"取消收藏":"收藏",scale,true)){
+                        if(entry.pinned)pinRemove=row;else pinAdd=row;
+                        ImGui::CloseCurrentPopup();
+                    }
+                    if(!entry.pinned && MenuControls::button("移除记录",scale,true)){
+                        recentRemove=row;
+                        ImGui::CloseCurrentPopup();
+                    }
                 }
                 ImGui::EndPopup();
             }
-            if(click){paint=adapt(row,paint);picked=true;}
+            if(click){auto next=adapt(row,paint);if(next!=paint){paint=std::move(next);picked=true;}}
             ImGui::PopID();
         }
     }
     if(!pinRemove.is_null())save(pinRemove,true,true);
     if(!pinAdd.is_null())save(pinAdd,true);
     if(!recentRemove.is_null())save(recentRemove,false,true);
+    ImGui::PopID();
     ImGui::PopID();
     ImGui::SetCursorScreenPos(origin);
     ImGui::Dummy({width,totalHeight});
@@ -311,8 +351,10 @@ static bool drawInlineStrip(Json& paint,float scale,ImU32(*sampleRamp)(const Jso
 static bool button(Json& paint,float scale,ImU32(*sampleRamp)(const Json&,const Json&,float,const std::string&),const ImRect* surface=nullptr){
     if(MenuControls::button("历史",scale,true)){
         feedback.clear();
-        feedbackError=!load(items);
-        if(feedbackError){items=Json::object();feedback="历史记录读取失败";}
+        Json next;
+        feedbackError=!load(next);
+        if(feedbackError){next=Json::object();feedback="历史记录读取失败";}
+        replaceItems(std::move(next));
         ImGui::OpenPopup("##paint-history");
     }
     if(!ImGui::IsPopupOpen("##paint-history"))return false;

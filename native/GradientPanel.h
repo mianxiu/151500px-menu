@@ -6,7 +6,7 @@
 
 struct GradientPanel {
     static constexpr int end=4096;
-    static constexpr int minWidth=560,maxWidth=900,overlayHeight=188;
+    static constexpr int minWidth=560,maxWidth=900,overlayHeight=212;
     static constexpr int pickerBodyWidth=216;
     static constexpr int pickerWidth=int(pickerBodyWidth+2*menuDenseGap);
     static constexpr int pickerHeight=247;
@@ -588,9 +588,11 @@ struct GradientPanel {
     }
     void timeline(float scale,bool interactive=true){
         auto* draw=ImGui::GetWindowDrawList();const auto& io=ImGui::GetIO();
-        const ImVec2 at=ImGui::GetCursorScreenPos();const float height=(overlay || !interactive?13.f:18.f)*scale;
-        const float marker=menuGradientHandleSize*scale,width=std::max(marker*3,ImGui::GetContentRegionAvail().x),left=at.x+marker;
-        const float trackWidth=width-marker*2,trackRight=left+trackWidth;
+        const ImVec2 at=ImGui::GetCursorScreenPos();const float height=(interactive?18.f:13.f)*scale;
+        const float marker=menuGradientHandleSize*scale;
+        const float inset=marker+(overlay && interactive?menuPanelGap*2*scale:0);
+        const float width=std::max(inset*3,ImGui::GetContentRegionAvail().x),left=at.x+inset;
+        const float trackWidth=width-inset*2,trackRight=left+trackWidth;
         const float rows[]={at.y+height,at.y+height*3};
         const float laneCenter[]={rows[0]+height*.5f,rows[1]+height*.5f};
         const ImVec2 bottom={at.x+width,at.y+height*4};
@@ -598,16 +600,18 @@ struct GradientPanel {
             ImGui::InvisibleButton("##gradient-timeline",{width,height*4},ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonMiddle);
             ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
             if(ImGui::BeginPopupContextItem("##gradient-timeline-actions")){
-                MenuControls::PanelStyle popup(scale,true);
-                ImGui::BeginDisabled(!canDistributeStops());
-                if(MenuControls::button("等距分布",scale,true)){distributeStops();ImGui::CloseCurrentPopup();}
-                ImGui::EndDisabled();
-                if(MenuControls::button("反转色标",scale,true)){reverseStops();ImGui::CloseCurrentPopup();}
-                if(MenuControls::button("透明淡出",scale,true)){fadeOpacity();ImGui::CloseCurrentPopup();}
-                ImGui::BeginDisabled(!hasCustomMidpoint());
-                if(MenuControls::button("重置中点",scale,true)){resetMidpoints();ImGui::CloseCurrentPopup();}
-                ImGui::EndDisabled();
-                if(canSwapChannels() && MenuControls::button("互换填充与描边",scale,true)){swapChannels();ImGui::CloseCurrentPopup();}
+                {
+                    MenuControls::PanelStyle popup(scale,true);
+                    ImGui::BeginDisabled(!canDistributeStops());
+                    if(MenuControls::button("等距分布",scale,true)){distributeStops();ImGui::CloseCurrentPopup();}
+                    ImGui::EndDisabled();
+                    if(MenuControls::button("反转色标",scale,true)){reverseStops();ImGui::CloseCurrentPopup();}
+                    if(MenuControls::button("透明淡出",scale,true)){fadeOpacity();ImGui::CloseCurrentPopup();}
+                    ImGui::BeginDisabled(!hasCustomMidpoint());
+                    if(MenuControls::button("重置中点",scale,true)){resetMidpoints();ImGui::CloseCurrentPopup();}
+                    ImGui::EndDisabled();
+                    if(canSwapChannels() && MenuControls::button("互换填充与描边",scale,true)){swapChannels();ImGui::CloseCurrentPopup();}
+                }
                 ImGui::EndPopup();
             }
         }else ImGui::Dummy({width,height*4});
@@ -701,9 +705,10 @@ struct GradientPanel {
         const bool rgb=colors.front().contains("rgb");
         if(rgb){
             if(refreshBar || start!=barStart || span!=barSpan){
+                const auto method=paint().value("method",std::string("classic"));
                 for(int i=0;i<129;++i){
                     const float pos=start+i*span/128;
-                    barColors[i]=rampColor(colors,alpha,reverse?end-pos:pos,paint().value("method",std::string("classic")));
+                    barColors[i]=rampColor(colors,alpha,reverse?end-pos:pos,method);
                 }
                 barStart=start;barSpan=span;refreshBar=false;
             }
@@ -750,7 +755,7 @@ struct GradientPanel {
 
     void overview(float reserve=0){
         const auto at=ImGui::GetCursorScreenPos();
-        const float inset=menuGradientHandleSize*scale,height=menuShortcutHeight*.6f*scale;
+        const float inset=(menuGradientHandleSize+(overlay?menuPanelGap*2:0))*scale,height=menuShortcutHeight*.6f*scale;
         const float fullWidth=std::max(inset*3,ImGui::GetContentRegionAvail().x-reserve),width=fullWidth-inset*2,left=at.x+inset;
         ImGui::InvisibleButton("##gradient-viewport",{fullWidth,height});
         const float point=(ImGui::GetIO().MousePos.x-left)*end/width;
@@ -1246,6 +1251,7 @@ struct GradientPanel {
                 }
                 if(checkLayout && ImGui::GetItemRectMax().x>closeX+side+1.f)
                     throw std::runtime_error("Gradient dock toolbar overlaps its close button");
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY()+menuCompactGap*scale);
                 timeline(scale);
                 overview();
             }
@@ -1267,7 +1273,7 @@ struct GradientPanel {
             {
                 const ImRect dockArea{at,{at.x+size.x,at.y+size.y}};
                 ImGui::BeginDisabled(!canEdit);
-                if(PaintHistory::drawInlineStrip(paint(),scale,rampColor,10,2,16.f,&dockArea)){
+                if(PaintHistory::drawInlineStrip(paint(),scale,rampColor,10,2,16.f,&dockArea,true)){
                     selection={};primaryColor=anchorLane=anchorIndex=-1;gesture=none;picker.key.clear();
                     released=true;paintChanged();checkpoint();flush(true);
                 }

@@ -116,6 +116,24 @@ static RECT gradientWindowBounds(RECT work,UINT dpi) {
     const LONG x=work.left+std::max(0L,(work.right-work.left-width)/2),y=work.top+std::max(0L,(work.bottom-work.top-height)/2);
     return {x,y,x+width,y+height};
 }
+// A type click can still own capture when the first key-down is delivered.
+// Once the preview acknowledges it, yield to a still-held canvas gesture.
+// Never synthesize a key or change focus from the timer.
+static bool heldGradientCanvasNavigation(HWND hwnd,HWND front){
+    if(!gradientCanvas.legacyPreview || gradientPanel.phase!="preview" || gradientFocusing ||
+       gradientViewDirty || gradientPanel.viewWaiting || !gradientPanel.overlay ||
+       GetPropW(hwnd,GradientNavigation::editorIdleProperty)!=gradientOwner.hwnd ||
+       !GradientNavigation::held() || (GetAsyncKeyState(VK_SHIFT)&0x8000) ||
+       ((GetAsyncKeyState(VK_MENU)|GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_LWIN)|
+         GetAsyncKeyState(VK_RWIN)|GetAsyncKeyState(VK_CAPITAL))&0x8000))return false;
+    const auto canvas=GradientNavigation::keyboardCanvas(hwnd,gradientOwner.hwnd);
+    if(!canvas || GetAncestor(canvas,GA_ROOT)!=front)return false;
+    GUITHREADINFO info{};info.cbSize=sizeof(info);
+    return GetGUIThreadInfo(GetWindowThreadProcessId(front,nullptr),&info) &&
+        info.hwndActive==front && !(info.flags&0x1e) && !info.hwndCaret && !info.hwndMenuOwner &&
+        !info.hwndCapture && !info.hwndMoveSize &&
+        (info.hwndFocus==canvas || info.hwndFocus==gradientCanvas.view.image);
+}
 static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if(msg==WM_LBUTTONDOWN || msg==WM_RBUTTONDOWN || msg==WM_KILLFOCUS ||
        (msg==WM_KEYDOWN && wp==VK_TAB))RemovePropW(hwnd,GradientNavigation::editorIdleProperty);
@@ -162,7 +180,8 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
            ImGui::GetCurrentContext() && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput &&
            !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId)){
             if(navigation){
-                if(gradientCanvas.legacyPreview && gradientPanel.phase=="preview" && !gradientFocusing &&
+                if(gradientCanvas.legacyPreview && (gradientPanel.phase=="preview" ||
+                   (gradientPanel.phase=="editing" && gradientPanel.pending)) && !gradientFocusing &&
                    GetPropW(hwnd,GradientNavigation::editorIdleProperty)==gradientOwner.hwnd &&
                    GetAncestor(GradientNavigation::keyboardCanvas(hwnd,gradientOwner.hwnd),GA_ROOT)==front){
                     invalidateGradientView();
@@ -210,7 +229,15 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
         DestroyWindow(hwnd);return 0;
     }
     if(msg==WM_TIMER && wp==gradientOwnerTimer){
-        if(!gradientPanel.dismissRequested && (!gradientLoadingEpoch || gradientPanel.ready()))gradientOwner.update(hwnd);
+        if(!gradientPanel.dismissRequested && (!gradientLoadingEpoch || gradientPanel.ready())){
+            if(gradientPanel.phase=="preview"){
+                const auto front=GetForegroundWindow();
+                if(heldGradientCanvasNavigation(hwnd,front))
+                    gradientWindowMessage(hwnd,GradientNavigation::navigationDown,
+                        reinterpret_cast<WPARAM>(gradientOwner.hwnd),reinterpret_cast<LPARAM>(front));
+            }
+            gradientOwner.update(hwnd);
+        }
         return 0;
     }
     if(msg==WM_CLOSE && gradientPanel.ready()){cancelGradientEditor();return 0;}

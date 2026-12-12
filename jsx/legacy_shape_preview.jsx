@@ -327,7 +327,22 @@
         if(wanted.mask && !maskClose(mask(d),wanted.mask))throw Error('Mask readback mismatch');
     }
     function setMaskProperty(key, unitID, value) { stage='write-'+key;target();var d=new ActionDescriptor(),r=new ActionReference(),v=new ActionDescriptor();r.putIdentifier(c('Lyr '),anchor.id);d.putReference(c('null'),r);v.putUnitDouble(s(key),c(unitID),value);d.putObject(c('T   '),c('Lyr '),v);executeAction(c('setd'),d,DialogModes.NO); }
-    function apply(p) {
+    function currentPacket(value,now) {
+        return value && value.id===request.id && value.session===request.session && value.token===request.token &&
+            range(value.seq,1,2147483647) && Math.floor(value.seq)===value.seq && range(value.lease_until_ms,now,now+5000);
+    }
+    function overlayFinishing(phase) {
+        if(request.gradient_overlay!==true)return false;
+        if(phase==='commit')return true;
+        // A terminal packet can arrive while setd is running. It is only a
+        // redraw hint here. The main loop must still authenticate and apply it.
+        try{
+            var next=readControl();
+            return currentPacket(next,new Date().getTime()) && next.seq>progressFrame &&
+                (next.phase==='cancel' || next.phase==='commit');
+        }catch(_){return false;}
+    }
+    function apply(p,phase) {
         progress('read',0,1);stage='read-before-frame';validate(p);target();var d=layerDescriptor();
         if(!same(raw(d),expectedRaw) || vectorMaskChanged(d,applied.mask || originalMask))throw Error('Style changed outside preview');
         progress('read',1,1);progress('write',0,1);
@@ -344,9 +359,10 @@
         }
         if(p.mask){if(Math.abs(p.mask.feather-(applied.mask || originalMask).feather)>.00001){setMaskProperty('vectorMaskFeather','#Pxl',p.mask.feather);changed=true;frameChanged=true;}if(Math.abs(p.mask.density-(applied.mask || originalMask).density)>.00001){setMaskProperty('vectorMaskDensity','#Prc',p.mask.density);changed=true;frameChanged=true;}}
         progress('write',1,1);
-        if(frameChanged){progress('redraw',0,0);stage='redraw';app.refresh();redraws++;}
+        var finishing=frameChanged && overlayFinishing(phase);
+        if(frameChanged && !finishing){progress('redraw',0,0);stage='redraw';app.refresh();redraws++;}
         progress('verify',0,1);stage='verify-frame';target();d=layerDescriptor();verifyPaint(d,p);expectedRaw=raw(d);applied=p;updates++;
-        progress('ready',1,1,true);
+        if(!finishing)progress('ready',1,1,true);
     }
     function readControl() {
         if(!mailbox.exists || mailbox.length>16384)return null;mailbox.encoding='UTF-8';if(!mailbox.open('r'))return null;var text;try{text=mailbox.read();}finally{mailbox.close();}return decode(text.replace(/^\uFEFF/,''));
@@ -354,12 +370,17 @@
     function loop() {
         while(true){
             var value=null,now=new Date().getTime();try{value=readControl();}catch(_){}
-            if(value && value.id===request.id && value.session===request.session && value.token===request.token && range(value.seq,1,2147483647) && Math.floor(value.seq)===value.seq && range(value.lease_until_ms,now,now+5000)){
+            if(currentPacket(value,now)){
                 if(value.seq<lastSeq)throw Error('Preview sequence regressed');
                 leaseUntil=value.lease_until_ms;
                 if(value.phase==='cancel')return;
                 if(value.phase!=='preview' && value.phase!=='commit')throw Error('Invalid preview phase');
-                if(value.seq>lastSeq){progressFrame=value.seq;apply(value.paint);latest=value.paint;lastSeq=value.seq;}
+                if(value.seq>lastSeq){
+                    progressFrame=value.seq;apply(value.paint,value.phase);latest=value.paint;lastSeq=value.seq;
+                    // The next sample or a navigation cancel may already be waiting
+                    // after a slow host redraw. Never sleep with a stale frame.
+                    if(request.gradient_overlay===true && value.phase==='preview')continue;
+                }
                 if(value.phase==='commit'){commit=true;return;}
             }
             if(now>leaseUntil)return;$.sleep(20);
@@ -378,11 +399,15 @@
         r.putIdentifier(c('Lyr '),request.target.active_layer_id);r.putIdentifier(s('document'),request.target.document_id);
         d.putReference(c('null'),r);d.putBoolean(c('MkVs'),false);executeAction(c('slct'),d,DialogModes.NO);target();
     }
-    function rollback() {
+    function rollback(normalExit) {
         restoring=true;progress('restore',0,0,true);target();
         var current=layerDescriptor(),dirty=changed || !same(raw(current),baselineRaw) || vectorMaskChanged(current,originalMask);
         stage='restore-history';doc.activeHistoryState=originalHistory;restoreSingleSelection();
-        if(dirty){progress('redraw',0,0,true);stage='restore-redraw';app.refresh();redraws++;}
+        // History has already left suspendHistory. For a normal dock cancel,
+        // Photoshop repaints on script exit. Keep explicit redraw on errors.
+        if(dirty && !(request.gradient_overlay===true && normalExit===true)){
+            progress('redraw',0,0,true);stage='restore-redraw';app.refresh();redraws++;
+        }
         progress('verify',0,1,true);stage='restore-verify';
         var d=invariants(),restored=raw(d);
         if(vectorMaskChanged(d,originalMask))throw Error('Legacy rollback mask readback mismatch');
@@ -625,7 +650,7 @@
         if(originalParent!==prepared.parent_id || originalOrder.join(',')!==prepared.order.join(','))throw Error('Prepared parent or order changed');
         var key='__psMenuLegacy_'+request.id;if($.global[key])throw Error('Native request already active');$.global[key]=loop;historyStarted=true;
         stage='history-preview';try{doc.suspendHistory('Menu shape paint','$.global['+encode(key)+']()');}finally{delete $.global[key];}
-        if(!commit){rollback();result={cancelled:true,rollback_verified:true,verified:true,paint:prepared.before};}
+        if(!commit){rollback(true);result={cancelled:true,rollback_verified:true,verified:true,paint:prepared.before};}
         else {progress('commit',0,0,true);var finalDescriptor=invariants();verifyPaint(finalDescriptor,latest);result={verified:true,count:changed?1:0,placement_moves:0,fill_kind:latest.fill.kind,stroke_kind:latest.stroke.kind,paint:latest};if(latest.mask)result.mask=latest.mask;}
         result.preview={updates:updates,redraws:redraws,last_seq:lastSeq,engine:'standalone-extendscript'};
         result={schema:1,id:request.id,session:request.session,operation:request.operation,token:request.token,phase:'completed',result:result};

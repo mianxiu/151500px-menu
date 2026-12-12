@@ -1349,7 +1349,11 @@ class UxpBridge(PhotoshopBridge):
                         else:
                             application=running_application(self._application)
                         from .legacy_preview import invoke
-                        native=lambda folder,request,ready:invoke(application,folder,request,ready)
+                        # Only the dedicated gradient dock can rely on Photoshop's
+                        # normal end-of-script repaint. Never change the UXP envelope.
+                        overlay = getattr(preview, 'gradient_overlay', False) is True
+                        native=lambda folder,request,ready:invoke(application,folder,
+                            {**request, 'gradient_overlay': True} if overlay else request,ready)
                         command='shape.legacy.preview'
                 # Versioned handshake: UXP may reuse the observed expectation
                 # only when this executor performs an exact fresh native

@@ -418,6 +418,54 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                    loaded["solid-recent"][19].at("rgb")!=Json::array({20,10,235}))
                     throw std::runtime_error("Recent paint history did not retain the newest 20 items");
                 {
+                    static int samples=0;
+                    samples=0;
+                    auto countRamp=[](const Json& c,const Json& a,float at,const std::string& method){
+                        ++samples;return GradientPanel::rampColor(c,a,at,method);
+                    };
+                    if(!PaintHistory::stripEntries(Json{{"kind","pattern"}},countRamp).empty() ||
+                       !PaintHistory::stripEntries(Json{{"kind","gradient"}},countRamp).empty())
+                        throw std::runtime_error("Unexpected presets for unsupported paint");
+                    const auto& tiles=PaintHistory::stripEntries(paint,countRamp);
+                    if(tiles.size()!=5 || samples!=105)throw std::runtime_error("Gradient presets not sampled once");
+                    for(int i=0;i<100;++i)PaintHistory::stripEntries(paint,countRamp);
+                    if(samples!=105)throw std::runtime_error("Unchanged gradient presets were resampled");
+                    const auto saved=tiles.front().row;
+                    if(!PaintHistory::save(saved,true,true) || PaintHistory::stripEntries(paint,countRamp).size()!=4 ||
+                       !PaintHistory::save(saved,true) || PaintHistory::stripEntries(paint,countRamp).size()!=5)
+                        throw std::runtime_error("Gradient preset cache did not follow pin changes");
+                    auto testPaint=paint;
+                    GradientPanel testPanel;testPanel.embeddedPaint=&testPaint;
+                    ImVec2 item{};
+                    const auto drawPopupTest=[&](bool timeline){
+                        ImGui::NewFrame();
+                        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->Pos);
+                        ImGui::SetNextWindowSize({480*scale,220*scale});
+                        ImGui::Begin("##gradient-history-popup-test",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings);
+                        {
+                            MenuControls::PanelStyle style(scale,true);
+                            item=ImGui::GetCursorScreenPos();
+                            if(timeline)testPanel.timeline(scale);
+                            else PaintHistory::drawInlineStrip(testPaint,scale,countRamp,10,2,16.f,nullptr,true);
+                        }
+                        ImGui::End();ImGui::Render();finishPlatformFrame();
+                    };
+                    for(bool timeline:{false,true}){
+                        drawPopupTest(timeline);
+                        for(int attempt=0;attempt<3;++attempt){
+                            io.AddMouseViewportEvent(ImGui::GetMainViewport()->ID);
+                            io.AddMousePosEvent(item.x+20*scale,item.y+8*scale);drawPopupTest(timeline);
+                            io.AddMouseButtonEvent(1,true);drawPopupTest(timeline);
+                            io.AddMouseButtonEvent(1,false);drawPopupTest(timeline);
+                            if(GImGui->OpenPopupStack.empty() || testPaint!=paint)
+                                throw std::runtime_error("Gradient context menu failed to open without changing the draft");
+                            ImGui::ClosePopupToLevel(0,true);
+                        }
+                    }
+                    io.AddMousePosEvent(-1000,-1000);
+                    std::cout<<"Gradient right-click menus passed: six opens, 100 cached passes, 105 samples\n";
+                }
+                {
                     GradientPanel midTest;
                     auto midPaint=paint;
                     midPaint["stops"][0]["midpoint"]=28;
@@ -448,7 +496,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                         throw std::runtime_error("fadeOpacity did not toggle back to 100% opaque");
                     midTest.embeddedPaint=nullptr;
                 }
-                PaintHistory::path=previous;PaintHistory::items=nullptr;PaintHistory::loadedOnce=false;
+                PaintHistory::path=previous;PaintHistory::replaceItems(nullptr);PaintHistory::loadedOnce=false;
                 std::filesystem::remove(file);std::filesystem::remove(file.wstring()+L".lock");
             }
             Canvas overlay;overlay.handles={{{30,30},Canvas::center,0,0,6},{{90,30},Canvas::color,1,0,5}};

@@ -447,15 +447,17 @@ inline ImVec2 popupPosition(const ImRect& bounds,const ImRect& anchor,ImVec2 siz
     return {std::clamp(anchor.Min.x,bounds.Min.x,std::max(bounds.Min.x,bounds.Max.x-size.x)),
         std::clamp(y,bounds.Min.y,std::max(bounds.Min.y,bounds.Max.y-size.y))};
 }
-inline void tip(const char* text,float scale,const ImRect* bounds) {
+inline void anchoredTip(const char* text,float scale,const ImRect* bounds,const ImRect& anchor) {
     TipStyle style(scale);
     if(bounds){
-        const ImRect anchor(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
         const auto pad=ImGui::GetStyle().WindowPadding;
         const auto textSize=ImGui::CalcTextSize(text);
         ImGui::SetNextWindowPos(popupPosition(*bounds,anchor,{textSize.x+2*pad.x,textSize.y+2*pad.y},menuCompactGap*scale));
     }
     ImGui::BeginTooltip();ImGui::TextUnformatted(text);ImGui::EndTooltip();
+}
+inline void tip(const char* text,float scale,const ImRect* bounds) {
+    anchoredTip(text,scale,bounds,{ImGui::GetItemRectMin(),ImGui::GetItemRectMax()});
 }
 struct FieldScrub {float value,low,high,step,quantum;bool firstChange=false;};
 inline bool fieldIcon(const char* label,int icon,float scale,float gap=-1,FieldScrub* scrub=nullptr) {
