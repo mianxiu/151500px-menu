@@ -443,6 +443,3 @@ class LayerMoveManager:
             result = await self.app.bridge.execute_layer_move(destination, params, guard)
             value = json.loads(result['result'])
             if value.get('verified') is not True:raise RuntimeError('移动结果未核验')
-        message = ('图层已在目标位置' if value.get('unchanged') else
-            f"已将 {value['count']} 个图层移到目标{'上方' if placement == 'before' else '下方'}")
-        await asyncio.to_thread(self.app.desktop.clipboard_feedback, owner, message)

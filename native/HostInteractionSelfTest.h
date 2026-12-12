@@ -50,6 +50,42 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             if(GradientPanel::rampColor(colors,opacity,p)!=expected)
                 throw std::runtime_error("Allocation-free gradient preview changed the sampled colors");
         }
+        {
+            auto ramp=colors,alpha=opacity;
+            ramp[0]["location"]=128;ramp[1]["location"]=4000;
+            ramp[1]["midpoint"]=82;alpha[1]["midpoint"]=23;
+            auto hard=ramp[0];hard["location"]=2048;
+            ramp.insert(ramp.begin()+1,hard);hard["rgb"]={192,10,200};
+            ramp.insert(ramp.begin()+2,hard);
+            std::array<ImU32,129> samples{};
+            for(const std::string method:{"classic","perceptual","linear"})for(bool reverse:{false,true}){
+                for(float span:{4096.f,897.5f}){
+                    const float start=span==4096.f?0:1743.25f;
+                    GradientPanel::sampleRamp(samples,ramp,alpha,method,start,span,reverse);
+                    for(int i=0;i<=128;++i){
+                        const float pos=start+i*span/128;
+                        if(samples[i]!=GradientPanel::rampColor(ramp,alpha,reverse?4096-pos:pos,method))
+                            throw std::runtime_error("Gradient sweep changed an interpolated color or hard stop");
+                    }
+                }
+            }
+            LARGE_INTEGER frequency,begin,middle,finish;
+            QueryPerformanceFrequency(&frequency);
+            uint64_t referenceSum=0,sweptSum=0;
+            QueryPerformanceCounter(&begin);
+            for(int trial=0;trial<256;++trial)for(int i=0;i<=128;++i)
+                referenceSum+=GradientPanel::rampColor(ramp,alpha,trial+i*28.f);
+            QueryPerformanceCounter(&middle);
+            for(int trial=0;trial<256;++trial){
+                GradientPanel::sampleRamp(samples,ramp,alpha,"classic",float(trial),3584,false);
+                for(auto color:samples)sweptSum+=color;
+            }
+            QueryPerformanceCounter(&finish);
+            if(referenceSum!=sweptSum)throw std::runtime_error("Gradient sweep checksum mismatch");
+            std::cout<<"Gradient ramp 256x129 reference/sweep us: "
+                <<(middle.QuadPart-begin.QuadPart)*1000000/frequency.QuadPart<<"/"
+                <<(finish.QuadPart-middle.QuadPart)*1000000/frequency.QuadPart<<"\n";
+        }
         if(GradientPanel::rulerStep(4096,560,48)!=10 || GradientPanel::rulerStep(4096,220,48)!=25 ||
            GradientPanel::rulerStep(1024,560,48)!=5 || GradientPanel::angleAt({0,0},{5,-3},true)!=30)
             throw std::runtime_error("Gradient ruler spacing or direction snapping was invalid");

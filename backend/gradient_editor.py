@@ -774,6 +774,8 @@ class GradientEditor:
             await self.compare_original(event.get('active'))
             return view_task
         if action == 'gradient.flush':
+            if self.preview and self.legacy_preview:
+                self.preview.release_drag()
             await self.flush_draft()
             return view_task
         if action in ('gradient.cancel', 'gradient.unavailable'):
@@ -1294,6 +1296,8 @@ class GradientEditor:
                     raise RuntimeError('上次渐变预览正在结束，草稿已保留')
                 if commit:
                     self.phase = 'applying'
+                elif self.legacy_preview and args.get('pointerReleased') is True:
+                    self.preview.release_drag()
             elif value != self.base and (commit or self.live and (changed or not self.legacy_preview)):
                 require_available(self.app)
                 if self.live and self.view is None:
@@ -1311,6 +1315,8 @@ class GradientEditor:
                 if self.live:
                     preview = self.preview = MaskPreview(self.app.desktop.menu_epoch, value)
                     preview.gradient_overlay = self.legacy_preview
+                    if self.legacy_preview and args.get('pointerReleased') is True:
+                        preview.release_drag()
                     preview.owner_hwnd = self.owner
                     preview.panel_hint = self.panel_hint
                     if commit:

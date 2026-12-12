@@ -93,6 +93,7 @@ class LayerMoveTests(unittest.IsolatedAsyncioTestCase):
         self.desktop.layer_context={**self.targetView['target'],'plugin_time_ms':time.time()*1000}
         await self.manager.execute(dict(epoch=self.manager.epoch,target_ids=[4],placement='before'))
         self.app.bridge.execute_layer_move.assert_awaited_once()
+        self.desktop.clipboard_feedback.assert_not_called()
         self.assertFalse(self.desktop.layer_move_active)
         self.assertEqual(self.desktop.layer_move_binding,(0,0))
         self.assertIsNone(self.desktop.layer_move_wake)

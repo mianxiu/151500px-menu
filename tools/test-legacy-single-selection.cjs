@@ -122,3 +122,41 @@ console.log('PASS single rollback: history-induced selection restored, document-
  assert.equal(box.readControl().phase,'cancel');
  console.log('Overlay rechecks file contents, identity and lease with one decode per unchanged packet');
 }
+
+{
+ // Exercise the real mailbox loop on a virtual clock. Drag notifications
+ // cannot authorize a write after expiry or suppress a terminal packet.
+ const code=source.slice(source.indexOf('    function currentPacket('),source.indexOf('    var commit=false,leaseUntil'));
+ function run(schedule,overlay=true) {
+   let now=1000;
+   const request={id:'a',token:'b',session:'c',gradient_overlay:overlay};
+   const writes=[];
+   const ctx={request,range:(n,lo,hi)=>n>=lo && n<=hi,lastSeq:0,leaseUntil:1500,
+     applied:{fill:{options:{style:'linear'}}},
+     Date:class {getTime(){return now;}},$:{sleep:n=>{if((now+=n)>5500)throw Error('unbounded wait');}}};
+   vm.runInNewContext(code,ctx);
+   ctx.readControl=()=>({id:'a',token:'b',session:'c',lease_until_ms:4500,phase:'preview',dragging:true,...schedule(now-1000)});
+   ctx.apply=(_,phase)=>writes.push([ctx.progressFrame,phase,now-1000]);
+   ctx.loop();
+   return writes;
+ }
+ const burst=t=>t<400?{seq:1+Math.floor(t/40)}:t<550?{seq:10,dragging:false}:{seq:11,phase:'cancel'};
+ assert.deepEqual(run(burst),[[10,'preview',400]]);
+ assert.equal(run(burst,false).length,10);
+ assert.deepEqual(run(t=>t<56?{seq:1}:{seq:2,phase:'cancel'}),[]);
+ assert.deepEqual(run(t=>t<56?{seq:1}:{seq:2,phase:'commit'}),[[2,'commit',56]]);
+ assert.deepEqual(run(t=>t<480?{seq:1}:{seq:2,phase:'cancel'}),[[1,'preview',360]]);
+ const click={seq:1,paint:{fill:{options:{style:'radial'}}},dragging:false};
+ assert.deepEqual(run(t=>t<128?click:{seq:2,phase:'cancel'}),[]);
+ assert.deepEqual(run(t=>t<128?click:{seq:2,phase:'commit'}),[[2,'commit',128]]);
+ assert.deepEqual(run(t=>t<208?click:{seq:2,phase:'cancel'}),[]);
+ assert.deepEqual(run(t=>t<280?click:{seq:2,phase:'cancel'}),[[1,'preview',240]]);
+ assert.deepEqual(run(t=>t<80?click:t<240?{...click,seq:2}:{seq:3,phase:'cancel'}),[[2,'preview',80]]);
+ assert.deepEqual(run(t=>t<80?click:{seq:2,phase:'cancel'},false),[[1,'preview',0]]);
+ const paused=t=>t<264?{seq:1}:t<320?{seq:2,dragging:false}:{seq:3,phase:'cancel'};
+ assert.deepEqual(run(paused),[[2,'preview',264]]);
+ assert.deepEqual(run(t=>t<1480?{seq:1+Math.floor(t/40)}:{seq:40,phase:'cancel'}),[[36,'preview',1400]]);
+ assert.deepEqual(run(t=>t<40?{seq:1,lease_until_ms:1050}:{seq:2,token:'bad'}),[]);
+ assert.throws(()=>run(t=>({seq:t<40?4:3})),/regressed/);
+ console.log('Overlay bounded drag merge, release, terminal priority and lease checks passed');
+}

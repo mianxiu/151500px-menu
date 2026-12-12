@@ -198,6 +198,7 @@ struct GradientPanel {
     uint64_t paintRevision=1;
     void paintChanged(bool ramp=true){++paintRevision;dirty=true;refreshBar|=ramp;historyDirty=true;}
     float barStart=-1,barSpan=0;
+    bool barReverse=false;
     std::array<ImU32,129> barColors{};
 
     Json& paint(){return embeddedPaint?*embeddedPaint:draft[channel==0?"fill":"stroke"];}
@@ -402,7 +403,7 @@ struct GradientPanel {
             unflushed=false;
             std::cout<<Json{{"type","gradient.flush"}}.dump()<<std::endl;
         }
-        if(editable() && dirty && !pending && (released || GetTickCount64()-lastSent>=33))emit("gradient.update");
+        if(editable() && dirty && !pending && (released || GetTickCount64()-lastSent>=(overlay && !mapMode()?16:33)))emit("gradient.update");
     }
 
     void select(int lane,int index,bool ctrl,bool shift){
@@ -417,11 +418,13 @@ struct GradientPanel {
         }
         if(lane==1)primaryColor=index;
     }
-    static float mixAmount(const Json& a,const Json& b,float at){
-        const int lo=a.at("location"),hi=b.at("location");
+    static float mixAmount(int lo,int hi,int midpoint,float at){
         const float t=hi>lo?std::clamp((at-lo)/(hi-lo),0.f,1.f):1.f;
-        const float middle=std::clamp(b.value("midpoint",50)/100.f,.0001f,.9999f);
+        const float middle=std::clamp(midpoint/100.f,.0001f,.9999f);
         return t<=middle?.5f*t/middle:.5f+.5f*(t-middle)/(1-middle);
+    }
+    static float mixAmount(const Json& a,const Json& b,float at){
+        return mixAmount(a.at("location"),b.at("location"),b.value("midpoint",50),at);
     }
     static std::pair<const Json&,const Json&> sampleNeighbors(const Json& stops,float at){
         const auto right=std::upper_bound(stops.begin(),stops.end(),at,[](float x,const Json& stop){return x<stop.at("location").get<int>();});
@@ -569,9 +572,46 @@ struct GradientPanel {
             const auto [low,high]=sampleNeighbors(opacity,at);
             alpha=std::lround(float(interpolate(low.at("opacity"),high.at("opacity"),mixAmount(low,high,at)))*2.55f);
         }
-        const auto mixed=perceptual::mix(a.get<perceptual::Color>(),b.get<perceptual::Color>(),t,method);
+        return rampSample(a.get<perceptual::Color>(),b.get<perceptual::Color>(),t,method,alpha);
+    }
+    static ImU32 rampSample(const perceptual::Color& a,const perceptual::Color& b,float t,const std::string& method,int alpha){
+        const auto mixed=perceptual::mix(a,b,t,method);
         return ImGui::ColorConvertFloat4ToU32({float(std::round(mixed[0])/255.),float(std::round(mixed[1])/255.),
             float(std::round(mixed[2])/255.),alpha/255.f});
+    }
+    // Samples are monotone. Decode each interval once instead of looking up JSON
+    // fields and binary-searching both tracks for every pixel of the ramp.
+    static void sampleRamp(std::array<ImU32,129>& output,const Json& colors,const Json& opacity,
+                           const std::string& method,float start,float span,bool reverse){
+        struct Interval {
+            size_t next=0;
+            int lo=0,hi=-1,midpoint=50;
+            bool advance(const Json& nodes,float pos){
+                if(next==nodes.size() || pos<hi)return false;
+                while(next<nodes.size() && nodes[next].at("location").get<int>()<=pos)++next;
+                const auto& right=nodes[std::min(next,nodes.size()-1)];
+                hi=right.at("location");lo=next?nodes[next-1].at("location").get<int>():hi;
+                midpoint=right.value("midpoint",50);
+                return true;
+            }
+            float amount(float pos)const{return mixAmount(lo,hi,midpoint,pos);}
+        } rgb,alpha;
+        perceptual::Color a{},b{};
+        double x=100,y=100;
+        for(int i=0;i<=128;++i){
+            const int index=reverse?128-i:i;
+            const float point=start+index*span/128,at=reverse?end-point:point;
+            if(rgb.advance(colors,at)){
+                a=colors[rgb.next?rgb.next-1:0].at("rgb").get<perceptual::Color>();
+                b=colors[std::min(rgb.next,colors.size()-1)].at("rgb").get<perceptual::Color>();
+            }
+            if(!opacity.empty() && alpha.advance(opacity,at)){
+                x=opacity[alpha.next?alpha.next-1:0].at("opacity");
+                y=opacity[std::min(alpha.next,opacity.size()-1)].at("opacity");
+            }
+            const int opacityByte=std::lround(float(interpolate(x,y,alpha.amount(at)))*2.55f);
+            output[index]=rampSample(a,b,rgb.amount(at),method,opacityByte);
+        }
     }
     void timeline(float scale,bool interactive=true){
         auto* draw=ImGui::GetWindowDrawList();const auto& io=ImGui::GetIO();
@@ -731,13 +771,9 @@ struct GradientPanel {
         auto& colors=track(1);auto& alpha=track(0);
         const bool rgb=colors.front().contains("rgb");
         if(rgb){
-            if(refreshBar || start!=barStart || span!=barSpan){
-                const auto method=paint().value("method",std::string("classic"));
-                for(int i=0;i<129;++i){
-                    const float pos=start+i*span/128;
-                    barColors[i]=rampColor(colors,alpha,reverse?end-pos:pos,method);
-                }
-                barStart=start;barSpan=span;refreshBar=false;
+            if(refreshBar || start!=barStart || span!=barSpan || barReverse!=reverse){
+                sampleRamp(barColors,colors,alpha,paint().value("method",std::string("classic")),start,span,reverse);
+                barStart=start;barSpan=span;barReverse=reverse;refreshBar=false;
             }
             for(int i=0;i<128;++i){
                 const float lo=left+i*trackWidth/128,hi=left+(i+1)*trackWidth/128;

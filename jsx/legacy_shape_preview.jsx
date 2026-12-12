@@ -382,16 +382,42 @@
         if(request.gradient_overlay===true){controlValue=value;controlText=text;}
         return value;
     }
+    // app.refresh() blocks Photoshop 24 for over a second on a busy canvas.
+    // Collapse a burst BEFORE writing, including the first frame. The loop
+    // rechecks identity and lease on every poll; never retain an old paint.
+    function changedGradientType(before,after) {
+        return before && after && before.options && after.options && before.options.style!==after.options.style;
+    }
+    function waitForOverlaySample(drag,value,now) {
+        if(request.gradient_overlay!==true || value.phase!=='preview')return false;
+        // Only the opening type click can race a navigation cancel during
+        // native preparation. Never extend this window for a later sample.
+        if(!lastSeq && value.seq===1 && value.paint && applied &&
+           (changedGradientType(applied.fill,value.paint.fill) || changedGradientType(applied.stroke,value.paint.stroke))){
+            if(!drag.typeUntil)drag.typeUntil=now+240;
+            if(now<drag.typeUntil)return true;
+        }
+        if(value.dragging!==true){drag.first=0;return false;}
+        if(!drag.first)drag.first=now;
+        if(value.seq!==drag.seq){drag.seq=value.seq;drag.last=now;}
+        // Allow for a stalled UI sample. A real release bypasses both timers.
+        if(now-drag.last<360 && now-drag.first<1400)return true;
+        drag.first=0;return false;
+    }
     function loop() {
-        var fastUntil=0;
+        var fastUntil=0,drag={seq:0,first:0,last:0};
         while(true){
             var value=null,now=new Date().getTime();try{value=readControl();}catch(_){}
             if(currentPacket(value,now)){
-                if(value.seq<lastSeq)throw Error('Preview sequence regressed');
+                if(value.seq<lastSeq || value.seq<drag.seq)throw Error('Preview sequence regressed');
                 leaseUntil=value.lease_until_ms;
                 if(value.phase==='cancel')return;
                 if(value.phase!=='preview' && value.phase!=='commit')throw Error('Invalid preview phase');
                 if(value.seq>lastSeq){
+                    if(waitForOverlaySample(drag,value,now)){
+                        $.sleep(8);
+                        continue;
+                    }
                     progressFrame=value.seq;apply(value.paint,value.phase);latest=value.paint;lastSeq=value.seq;
                     // The next sample or a navigation cancel may already be waiting
                     // after a slow host redraw. Never sleep with a stale frame.

@@ -20,6 +20,8 @@ class MaskPreview:
         self.phase = 'preview'
         self.return_to_menu = False
         self.seq = 1
+        self.gradient_overlay = False
+        self.released_seq = 0
         self.binding = None
         self.lock = threading.Lock()
         self.publish_lock = threading.Lock()
@@ -74,6 +76,17 @@ class MaskPreview:
         self.notify_publisher(notifier)
         return True
 
+    def release_drag(self):
+        # No new paint or sequence. A release just lets the legacy dock draw
+        # its most recent validated sample without waiting for a quiet period.
+        with self.lock:
+            if (not self.gradient_overlay or self.phase!='preview' or self.closed
+                    or self.execution_exited or self.released_seq==self.seq):
+                return
+            self.released_seq=self.seq
+            notifier=self.publish_notifier
+        self.notify_publisher(notifier)
+
     def cancel(self):
         notifier = None
         with self.lock:
@@ -98,11 +111,17 @@ class MaskPreview:
             with self.lock:
                 if not self.binding or self.closed:return
                 folder, identity = self.binding
-                key=(identity['id'],self.seq)
+                dragging=self.gradient_overlay and self.phase=='preview' and self.released_seq!=self.seq
+                key=(identity['id'],self.seq,dragging)
                 if key==self.published and time.monotonic()-self.published_at<.5:return
                 value = {**identity, 'seq': self.seq, 'phase': self.phase,
                          'lease_until_ms': int(time.time()*1000)+4000, 'paint': self.paint}
+                if dragging:value['dragging']=True
             data = json.dumps(value, separators=(',', ':'))
+            # The optional hint must never reduce the maximum accepted paint size.
+            if dragging and len(data)>16384:
+                del value['dragging']
+                data=json.dumps(value,separators=(',', ':'))
             if len(data.encode('utf-8')) > 16384:
                 raise ValueError('预览草稿超出协议长度')
             temporary = folder/(identity['id']+'.preview.tmp')

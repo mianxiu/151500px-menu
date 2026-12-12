@@ -790,6 +790,10 @@ struct InvocationGate {
     HookEvent reveal(){shown=true;return begin;}
     DWORD wait() const {return due()?0:250;}
 };
+static ULONGLONG eventIdentity(Action action,ULONGLONG pressId,ULONGLONG frame,ULONGLONG moveEpoch) {
+    // Esc cancels the current move. A previous F press can outlive its frame.
+    return action==CancelLayerMove?moveEpoch:(pressId?pressId:frame);
+}
 static void emit(Action action,HWND hwnd=nullptr,HWND root=nullptr,bool nativeFrame=false,ULONGLONG pressId=0,ULONGLONG configSequence=0) {
     if (action==None) return;
     POINT cursor{};
@@ -797,7 +801,8 @@ static void emit(Action action,HWND hwnd=nullptr,HWND root=nullptr,bool nativeFr
     HookEvent ev{};
     ev.action=action;ev.hwnd=hwnd;ev.root=root;ev.cursor=cursor;
     ev.inputEpoch=inputEpoch.load(std::memory_order_acquire);
-    ev.frameId=pressId?pressId:activeFrameId.load(std::memory_order_relaxed);
+    ev.frameId=eventIdentity(action,pressId,activeFrameId.load(std::memory_order_relaxed),
+                             action==CancelLayerMove?config.layerMoveEpoch:0);
     ev.frameSolo=(GetCurrentThreadId()==hookThread)?keys.frameSolo:false;
     ev.guardAllowed=nativeFrame;
     if(action==FrameLayers && frameEndpoint){
@@ -2331,6 +2336,8 @@ static int selfTest() {
         check(move.event('X',true,true,moveCfg,false,action,1020) && action==CutMove);
         KeyMachine cancel;
         check(cancel.event(VK_ESCAPE,true,true,moveCfg,false,action) && action==CancelLayerMove);
+        check(eventIdentity(action,0,1700,3)==3);
+        check(eventIdentity(FrameCommit,0,1700,3)==1700 && eventIdentity(FrameRestore,42,1700,3)==42);
         KeyMachine editing;moveCfg.editorInput=true;
         check(!editing.event(VK_ESCAPE,true,true,moveCfg,false,action));
         for(int side=0;side<6;++side) {

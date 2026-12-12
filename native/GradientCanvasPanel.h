@@ -791,8 +791,10 @@ struct GradientCanvasPanel {
             const auto method=panel->paint().value("method",std::string("classic"));
             if(!axis.angular && rgb && (rampTracks.size()!=3 || rampTracks[0]!=colors || rampTracks[1]!=opacity || rampTracks[2]!=method)){
                 rampTracks=Json::array({colors,opacity,method});
-                for(int i=0;i<=128;++i)
-                    rampSamples[i]=GradientPanel::rampColor(colors,opacity,i*(GradientPanel::end/128.f),method);
+                if(!panel->refreshBar && panel->barStart==0 && panel->barSpan==GradientPanel::end){
+                    if(panel->barReverse)std::reverse_copy(panel->barColors.begin(),panel->barColors.end(),rampSamples.begin());
+                    else rampSamples=panel->barColors;
+                }else GradientPanel::sampleRamp(rampSamples,colors,opacity,method,0,GradientPanel::end,false);
             }
             Pen edge(ink(text),float(2*halfWidth+view.dpi));
             GraphicsPath outline;

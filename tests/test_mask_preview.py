@@ -36,6 +36,33 @@ class MaskPreviewTests(unittest.TestCase):
         self.assertEqual({k:value[k] for k in self.request},self.request)
         self.assertEqual([p.name for p in self.folder.iterdir()],[self.path.name])
 
+    def test_overlay_release_wakes_without_new_sequence_and_is_scoped_to_one_sample(self):
+        preview=MaskPreview(8,paint())
+        preview.gradient_overlay=True
+        preview.bind(self.folder,self.request)
+        def packet():
+            preview.publish()
+            return json.loads(self.path.read_text('utf-8'))
+        self.assertTrue(packet()['dragging'])
+        events=[]
+        preview.set_publish_notifier(lambda:events.append(preview.seq))
+        preview.release_drag()
+        preview.release_drag()
+        self.assertEqual(events,[1])
+        self.assertNotIn('dragging',packet())
+        self.assertEqual(packet()['seq'],1)
+        preview.update(paint(2))
+        self.assertTrue(packet()['dragging'])
+        self.assertEqual(packet()['seq'],2)
+        preview.cancel()
+        preview.release_drag()
+        self.assertNotIn('dragging',packet())
+        self.assertEqual(events,[1,2,3])
+        regular=MaskPreview(9,paint())
+        regular.bind(self.folder,self.request)
+        regular.release_drag()
+        self.assertNotIn('dragging',json.loads(self.path.read_text('utf-8')))
+
     def test_identical_drag_does_not_wake_writer_but_same_commit_does(self):
         preview=MaskPreview(8,paint());preview.bind(self.folder,self.request)
         wakes=[];preview.set_publish_notifier(lambda:wakes.append(preview.seq))
