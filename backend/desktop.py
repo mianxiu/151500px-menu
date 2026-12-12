@@ -369,7 +369,6 @@ class Desktop:
             "remote_compatibility": self.settings.get("remote_compatibility",False),
             "ime_hook": self.settings.get("ime_hook",True),
             "shortcut_corner_tip": bool(self.settings.get("shortcut_corner_tip",True)),
-            "layer_move_active": getattr(self,"layer_move_active",False),
             "right_click_open": False,
             "hwnd": self.hwnd or 0, "visible": self.visible,
             "preview_guard_owner":guard['owner'] if guarded else 0,
@@ -385,6 +384,9 @@ class Desktop:
             guard=self.preview_input_guard
             guarded=guard and not guard.get('release')
             gradient_window,gradient_owner=self.gradient_window
+            move_owner,move_epoch=getattr(self,'layer_move_binding',(0,0))
+            value.update(layer_move_active=getattr(self,'layer_move_active',False),
+                         layer_move_owner=move_owner,layer_move_epoch=move_epoch)
             value.update(preview_guard_owner=guard['owner'] if guarded else 0,
                          preview_guard_panel=guard['panel'] if guarded else 0,
                          gradient_window=gradient_window,gradient_owner=gradient_owner,
@@ -592,6 +594,8 @@ class Desktop:
                             self.frame_grants[event.get('frame_id')]=dict(event.get('input_guard') or {})
                             while len(self.frame_grants)>8:self.frame_grants.pop(next(iter(self.frame_grants)))
                     args={key:event[key] for key in ('action','cursor','input_guard','frame_id','frame_solo') if key in event}
+                    if event['action']=='layer.move.cancel' and 'move_epoch' in event:
+                        args['params']={'epoch':event['move_epoch']}
                     self.notify(args if len(args)>1 else event['action'])
                 elif event.get('type') == 'trigger.trace':
                     from collections import deque
@@ -1628,11 +1632,14 @@ class Desktop:
                 self.layer_wake.clear()
                 delay=.04
                 try:
+                    previous_context=self.layer_context
                     if self.visible or self._is_photoshop(self.gui.GetForegroundWindow()):
                         self.layer_context=self.layer_context_provider()
                     else:
                         self.layer_context=unavailable()
                         delay=2
+                    wake=getattr(self,'layer_move_wake',None)
+                    if wake and self.layer_context!=previous_context:wake()
                     self._observe_text_thumbnail()
                     isolation=self.layer_context.get('isolation_id')
                     owner=self._workspace_root(self.gui.GetForegroundWindow()) if isolation else 0
@@ -2385,7 +2392,7 @@ class Desktop:
 
     def dismiss(self):
         with self.window_lock:
-            if self.keep_typeset():return {'message':'画布排版草稿已保留'}
+            if self.keep_typeset():return {'message':'文字排版草稿已保留'}
             inspection=getattr(self,'_stability_inspection',None)
             if inspection and not self._is_photoshop(self.gui.GetForegroundWindow()):
                 try:

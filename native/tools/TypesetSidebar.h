@@ -671,7 +671,7 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
     if(mode!="typeset"){
         if(canvasAvailable){
             ImGui::BeginDisabled(pending || draft!=sourceDisplay || hasStyles() || draftListChanged);
-            if(MenuControls::button("打开画布排版",scale)){open("typeset");ImGui::EndDisabled();return;}
+            if(MenuControls::button("打开文字排版",scale)){open("typeset");ImGui::EndDisabled();return;}
             ImGui::EndDisabled();
         }
         if(tableObject)return;

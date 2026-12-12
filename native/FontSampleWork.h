@@ -98,7 +98,9 @@ private:
                 running.erase(runKey);
                 result.frame=std::max(job.frame,frame);
                 HWND wake=nullptr;
-                if(job.scope==scope && job.frame+16>=frame && ready.size()<maxReady){
+                // A slow first font can span many frames. Never throw its
+                // result away just because the same row kept requesting it.
+                if(job.scope==scope && ready.size()<maxReady){
                     ready.emplace(std::move(job.id),std::move(result));
                     if(notifyWindow && !notifyPosted){notifyPosted=true;wake=notifyWindow;}
                 }
@@ -137,7 +139,7 @@ public:
     bool hasPending(uint64_t ticket){
         std::lock_guard guard(lock);
         if(ticket!=scope)return false;
-        if(!queued.empty() || !ready.empty())return true;
+        if(!queued.empty() || notifyPosted)return true;
         for(const auto& item:running)if(item.first==scope)return true;
         return false;
     }

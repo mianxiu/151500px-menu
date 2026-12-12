@@ -26,7 +26,7 @@ enum Action { None, Toggle, Hide, Select, Color, Top, Bottom, Context, Dismiss, 
 static const char* names[] = {"", "toggle", "hide", "select", "color", "moveToTop", "moveToBottom", "context", "dismiss", "hooks", "configuration", "settings", "panel.click", "hold_begin", "hold_release", "hold_cancel", "hold_pin", "caps.trace", "hook.health", "caps.state", "activation.trace", "selectAbove", "selectBelow", "moveUp", "moveDown", "copyShapeFill", "copyStyle", "copyFillStyle", "pasteStyle", "editStyle", "trigger.trace", "extendAbove", "extendBelow", "convertSmartObject", "hold_reveal", "tools.search", "input.language.protect", "input.language.activity", "input.language.edit_end", "search.trace", "layer.frame", "layer.frame.commit", "layer.frame.restore", "view.screenMode", "text.thumbnail", "text.thumbnail.trace", "cutMove", "layer.move.cancel", "caps.tip.show", "caps.tip.hide", "hook.reconciled", "hook.deaf", "hook.missed_in_ps", "renameLayer"};
 static_assert(std::size(names) == static_cast<size_t>(RenameLayer) + 1, "Action enum and names[] must stay aligned");
 struct Binding { Action action=None; std::array<int,6> keys{}; int count=0; };
-struct Config { bool enabled=false, textInput=false,colorEditor=false,menuTools=false,diagnostic=false,remoteCompatibility=false,searchAllowed=false,editorInput=false,typesetOpen=false,imeHook=true,shortcutCornerTip=true; HWND overlay=nullptr,gradient=nullptr,gradientOwner=nullptr,textToolOwner=nullptr,guardOwner=nullptr,guardPanel=nullptr,searchRoot=nullptr,searchFocus=nullptr; ULONGLONG sequence=0,searchEpoch=0; std::array<Binding,19> bindings{}; bool layerMoveActive=false; bool evidenceFresh=true,frameThread=false,capsMenuKeys=false; TextThumbnailObserver::Request thumbnail{}; };
+struct Config { bool enabled=false, textInput=false,colorEditor=false,menuTools=false,diagnostic=false,remoteCompatibility=false,searchAllowed=false,editorInput=false,typesetOpen=false,imeHook=true,shortcutCornerTip=true; HWND overlay=nullptr,gradient=nullptr,gradientOwner=nullptr,textToolOwner=nullptr,guardOwner=nullptr,guardPanel=nullptr,searchRoot=nullptr,searchFocus=nullptr; ULONGLONG sequence=0,searchEpoch=0; std::array<Binding,19> bindings{}; bool layerMoveActive=false; HWND layerMoveOwner=nullptr; ULONGLONG layerMoveEpoch=0; bool evidenceFresh=true,frameThread=false,capsMenuKeys=false; TextThumbnailObserver::Request thumbnail{}; };
 static TextThumbnailGesture::Clicks thumbnailClicks;
 static TextThumbnailObserver::Observer thumbnailObserver;
 // Opt-in remote clicks qualify only on a matching release in the same verified
@@ -1849,6 +1849,17 @@ static LRESULT CALLBACK pointer(int code,WPARAM message,LPARAM data) {
                 emit(Hide);mouseConsumed[index]=true;return 1;
             }
             const bool hostClick=config.enabled && photoshop(root) && photoshopProcessWindowFast(root);
+            // Own the pair even if the backend clears the mode before button-up.
+            // Keep native context menus in other workspaces, edits and dialogs.
+            if(index==1 && config.layerMoveActive && config.layerMoveOwner && config.layerMoveEpoch &&
+               !visible && !config.typesetOpen && !IsWindowVisible(config.gradient) &&
+               hostClick && photoshop(foreground) && photoshopProcessWindowFast(foreground) &&
+               GetAncestor(root,GA_ROOTOWNER)==config.layerMoveOwner &&
+               GetAncestor(foreground,GA_ROOTOWNER)==config.layerMoveOwner &&
+               !tabInputBlocked(config,foreground)){
+                HookEvent cancel{};cancel.action=CancelLayerMove;cancel.frameId=config.layerMoveEpoch;
+                if(pushEvent(cancel)){mouseConsumed[index]=true;return 1;}
+            }
             if (hostClick){advanceInput();emit(PanelClick,clicked,root);}
             const bool keepText=visible && (config.typesetOpen || hostClick) &&
                 textToolAllowsClick(config,index,hostClick?remoteWorkspace(clicked):nullptr);
@@ -1896,6 +1907,8 @@ static Config parse(const std::string& line) {
     };
     next.overlay = reinterpret_cast<HWND>(number(data.at("hwnd")));
     next.layerMoveActive=data.value("layer_move_active",false);
+    next.layerMoveOwner=handle("layer_move_owner");
+    if(data.contains("layer_move_epoch"))next.layerMoveEpoch=number(data.at("layer_move_epoch"));
     next.imeHook = data.value("ime_hook",next.imeHook);
     next.shortcutCornerTip = data.value("shortcut_corner_tip",next.shortcutCornerTip);
     next.textInput = data.value("text_input",false);
@@ -2135,6 +2148,7 @@ static void writeActions() {
                 if(action==SearchLayers || action==FrameLayers || action==CycleScreenMode)line+=",\"input_guard\":{\"epoch\":"+std::to_string(event.inputEpoch)+",\"root\":"+std::to_string(reinterpret_cast<uintptr_t>(event.root))+",\"focus\":"+std::to_string(reinterpret_cast<uintptr_t>(event.hwnd))+"}";
                 if(action==FrameLayers || action==CycleScreenMode)line+=",\"native_non_input\":"+std::string(event.guardAllowed?"true":"false");
                 if(action==FrameLayers && event.frameSolo)line+=",\"frame_solo\":true";
+                if(action==CancelLayerMove && event.frameId)line+=",\"move_epoch\":"+std::to_string(event.frameId);
                 if(action==FrameLayers || action==FrameCommit || action==FrameRestore || (action==CycleScreenMode && event.guardAllowed))line+=",\"frame_id\":"+std::to_string(event.frameId);
                 if (action==HoldRelease || action==HoldBegin) line+=",\"cursor\":["+std::to_string(event.cursor.x)+","+std::to_string(event.cursor.y)+"]";
                 if (action==HoldBegin || action==Toggle) line+=",\"event_tick_ms\":"+std::to_string(GetTickCount64());

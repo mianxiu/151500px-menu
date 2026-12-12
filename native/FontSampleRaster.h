@@ -27,10 +27,9 @@ class FontSampleRaster {
         static UINT32 cachedCount=0;
         static std::shared_ptr<const std::unordered_map<std::wstring,UINT32>> cached;
         const UINT32 total=fontSet->GetFontCount();
-        {
-            std::lock_guard guard(cacheLock);
-            if(cached && cachedCount==total)return cached;
-        }
+        // Warmup starts multiple workers together. Build the index only once.
+        std::lock_guard guard(cacheLock);
+        if(cached && cachedCount==total)return cached;
         auto built=std::make_shared<std::unordered_map<std::wstring,UINT32>>();
         built->reserve(total);
         for(UINT32 i=0;i<total;++i){
@@ -49,8 +48,7 @@ class FontSampleRaster {
                 }
             }
         }
-        std::lock_guard guard(cacheLock);
-        if(!cached || cachedCount!=total){cached=built;cachedCount=total;}
+        cached=built;cachedCount=total;
         return cached;
     }
     Ptr<ID2D1Factory> draw;

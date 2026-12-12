@@ -78,6 +78,8 @@ class LayerMoveManager:
         self.target_context = None
         self.end_context_gap()
         self.app.desktop.layer_move_active = False
+        self.app.desktop.layer_move_binding = (0,0)
+        self.app.desktop.layer_move_wake = None
         self.app.desktop._native_config()
 
     def end_context_gap(self):
@@ -212,9 +214,13 @@ class LayerMoveManager:
             self.sources = ids(view['source_ids'])
             self.owner, self.original = ticket[0], target
             self.emit('waiting')
+            wake = asyncio.Event()
+            loop = asyncio.get_running_loop()
+            self.app.desktop.layer_move_wake = lambda: loop.call_soon_threadsafe(wake.set)
+            self.app.desktop.layer_move_binding = (self.owner,epoch)
             self.app.desktop.layer_move_active = True
             self.app.desktop._native_config()
-            self.monitor = asyncio.create_task(self.watch(epoch))
+            self.monitor = asyncio.create_task(self.watch(epoch,wake))
 
     def publish_target(self, view):
         target = view['target']
@@ -234,7 +240,7 @@ class LayerMoveManager:
                 can_before=view['can_before'], can_after=view['can_after'],
                 reason_before=view['reason_before'], reason_after=view['reason_after'])
 
-    async def watch(self, epoch):
+    async def watch(self, epoch, wake=None):
         previous = None
         raced_snapshot = None
         missing_since = last_background_check = None
@@ -242,7 +248,16 @@ class LayerMoveManager:
             delay=.12
             if self.context_gap_deadline:
                 delay=min(delay,max(0.,self.context_gap_deadline-time.monotonic()))
-            await asyncio.sleep(delay)
+            if wake is None:
+                await asyncio.sleep(delay)
+            else:
+                # The desktop monitor publishes on filesystem changes. Keep a
+                # timer for expiry, foreground changes and absent publications.
+                try:
+                    await asyncio.wait_for(wake.wait(),delay)
+                except asyncio.TimeoutError:
+                    pass
+                wake.clear()
             if self.epoch != epoch:return
             desk = self.app.desktop
             if not desk.settings['enabled'] or desk.photoshop_absent:

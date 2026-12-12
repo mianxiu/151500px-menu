@@ -250,6 +250,10 @@ inline int listChoice(const char* id,const char* current,const std::vector<std::
                       const char* emptyText="正在读取字体…",const char* filterHint="搜索字体",const char* selectedKey=nullptr,
                       const std::function<void(int,ImVec2)>& prefetch={},float itemWidth=-1.f) {
     ImGui::SetNextItemWidth(itemWidth);
+    // Font rows and their async previews must share the same width from the
+    // first frame, even before ImGui knows whether the list needs a scrollbar.
+    const float popupWidth=ImGui::CalcItemWidth();
+    if(sample)ImGui::SetNextWindowSize({popupWidth,0});
     if(!ImGui::BeginCombo(id,current,ImGuiComboFlags_HeightLarge)){
         if(scale>0 && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) &&
             ImGui::CalcTextSize(current).x>ImGui::GetItemRectSize().x-ImGui::GetFrameHeight()-2*ImGui::GetStyle().FramePadding.x)
@@ -290,7 +294,8 @@ inline int listChoice(const char* id,const char* current,const std::vector<std::
         if(ImGui::Selectable("##sample-row",i==selected,0,{0,rowHeight}))chosen=index;
         if(appearing && i==selected)ImGui::SetScrollHereY(.5f);
         if(hovered && ImGui::IsItemHovered())*hovered=index;
-        const auto itemEnd=ImGui::GetItemRectMax();
+        auto itemEnd=ImGui::GetItemRectMax();
+        if(sample)itemEnd.x=ImGui::GetWindowPos().x+popupWidth-ImGui::GetStyle().ScrollbarSize;
         const float split=sample?std::round(at.x+(itemEnd.x-at.x)*.57f):itemEnd.x;
         auto* list=ImGui::GetWindowDrawList();
         list->PushClipRect(at,{split-ImGui::GetStyle().ItemSpacing.x,itemEnd.y},true);

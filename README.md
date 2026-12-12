@@ -12,7 +12,7 @@
 | 图层搜索与聚焦 | Ctrl+F 搜索并定位，F 聚焦所选内容；候选版还支持[隔离图层并继续编辑](docs/LAYER-FOCUS.md) |
 | 智能对象 | 上“单层智能对象”合成一个；下“多层智能对象”各自转换，单选仅上项 |
 | 外观复制粘贴 | Caps+C 选择填充、描边或图层样式，Caps+V 直接粘贴上一次成功复制的项目 |
-| 画布排版 | 编辑文字、制作列表和独立表格，或拆成多个可编辑文字层。本机候选还可在原画布上[从零新建文字](docs/TEXT-TOOLS.md#从画布新建文字) |
+| 文字排版 | 编辑文字、制作列表和独立表格，或拆成多个可编辑文字层。本机候选还可在原画布上[从零新建文字](docs/TEXT-TOOLS.md#从画布新建文字) |
 | 颜色、渐变与蒙版 | 编辑填充、描边和羽化／密度。渐变可选经典模式或画布叠加模式，支持节点多选、取色和保存草稿 |
 | 后台管理 | 配置快捷键、管理执行插件、选择 Photoshop COM 默认版本、更新和诊断 |
 
@@ -37,7 +37,7 @@
 
 ## 查找说明
 
-[菜单与默认按键](https://github.com/mianxiu/151500px-menu/wiki/Menu-guide) · [画布排版与表格](docs/TEXT-TOOLS.md) · [外观复制粘贴](docs/SHAPE-PAINT-CLIPBOARD.md) · [颜色与蒙版](https://github.com/mianxiu/151500px-menu/wiki/Mask-preview) · [画布渐变编辑](https://github.com/mianxiu/151500px-menu/wiki/Gradient-editor) · [更新方法](https://github.com/mianxiu/151500px-menu/wiki/Updates) · [故障排查](https://github.com/mianxiu/151500px-menu/wiki/Troubleshooting)
+[菜单与默认按键](https://github.com/mianxiu/151500px-menu/wiki/Menu-guide) · [文字排版与表格](docs/TEXT-TOOLS.md) · [外观复制粘贴](docs/SHAPE-PAINT-CLIPBOARD.md) · [颜色与蒙版](https://github.com/mianxiu/151500px-menu/wiki/Mask-preview) · [画布渐变编辑](https://github.com/mianxiu/151500px-menu/wiki/Gradient-editor) · [更新方法](https://github.com/mianxiu/151500px-menu/wiki/Updates) · [故障排查](https://github.com/mianxiu/151500px-menu/wiki/Troubleshooting)
 
 正式下载与开发候选分开说明，见[版本状态](https://github.com/mianxiu/151500px-menu/wiki/Versions)。源码中可能包含尚未发布的改动。
 

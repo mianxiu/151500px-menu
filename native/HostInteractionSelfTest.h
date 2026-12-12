@@ -802,9 +802,10 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             if(editor.chosenFontSample()!=L"Font sample")throw std::runtime_error("Font menu preview did not use the selected draft text");
             const std::vector<std::pair<std::string,std::string>> faces={{"Regular","ArialMT"},{"Bold","Arial-BoldMT"}};
             std::array<ImVec2,2> centers{};bool first=true;int hovered=-1,picked=-1;
+            float sampleWindowWidth=280*scale;
             auto faceFrame=[&](){
                 io.DeltaTime=1.f/60.f;ImGui::NewFrame();ImGui::SetNextWindowViewport(ImGui::GetMainViewport()->ID);
-                ImGui::SetNextWindowPos(ImGui::GetMainViewport()->Pos);ImGui::SetNextWindowSize({280*scale,150*scale});
+                ImGui::SetNextWindowPos(ImGui::GetMainViewport()->Pos);ImGui::SetNextWindowSize({sampleWindowWidth,150*scale});
                 ImGui::Begin("##font-sample-test",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings);
                 {MenuControls::PanelStyle controls(scale);
                 if(first){ImGui::OpenPopupEx(ImHashStr("##ComboPopup",0,ImGui::GetID("##font-choices")));first=false;}
@@ -821,6 +822,9 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             const auto regularUsed=editor.fontSamples.at("ArialMT").lastUse;
             const auto scope=editor.fontSampleScope;
             const auto regularTexture=editor.fontSamples.at("ArialMT").image.Get();
+            sampleWindowWidth-=ImGui::GetStyle().ScrollbarSize;
+            faceFrame();
+            sampleWindowWidth=280*scale;
             faceFrame();
             const auto& cached=editor.fontSamples.at("ArialMT");
             if(!regularUsed || cached.lastUse<=regularUsed || cached.lastDrawFrame!=editor.fontSampleFrame ||

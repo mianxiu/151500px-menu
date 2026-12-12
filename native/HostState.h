@@ -300,7 +300,7 @@ static bool canExecute() {return !menuToolsVisible() && !maskPreviewStarted && (
 static bool hasTextToolTarget(){return layerAware && (layerKind==4 || (layerKind==5 && textSourceLayer)) && layerCount==1;}
 static bool gradientMapMenuTarget(){return gradientMapMenuEpoch!=0 && gradientMapMenuEpoch==menuEpoch &&
     panelKind==2 && capsReady && layerAware && layerKind==7 && layerCount==1 && !layerLocked && !layerBackground && canExecute();}
-static const char* textToolLabel(){return layerKind==5?(tableSourceLayer?"编辑表格":"文字源"):"画布排版";}
+static const char* textToolLabel(){return layerKind==5?(tableSourceLayer?"编辑表格":"文字源"):"文字排版";}
 static bool toolEnabled(int i) {return canExecute() && panelKind!=4 && (i==0?layerSearchReady:textSplitReady && hasTextToolTarget() && !layerLocked);}
 static bool shapeToolsEnabled() {return panelKind==1 && shapeToolsReady && layerAware && layerCount && layerKind && canExecute();}
 static bool capsEnabled(int i) {

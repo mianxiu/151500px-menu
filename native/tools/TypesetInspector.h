@@ -483,9 +483,12 @@ inline auto MenuToolsPanel::leastRecentlyUsedFontSample(int frame) -> decltype(f
 }
 
 inline void MenuToolsPanel::drawFontSample(const std::string& id,const std::wstring& sample,ImVec2 at,ImVec2 end){
-    const int width=int(std::round(end.x-at.x)),height=int(std::round(end.y-at.y));
+    const int visibleWidth=int(std::round(end.x-at.x)),height=int(std::round(end.y-at.y));
     const float em=ImGui::GetFontSize();
-    if(width<8 || height<8 || !device)return;
+    if(visibleWidth<8 || visibleWidth>2048 || height<8 || !device)return;
+    // Keep a little horizontal overscan. Crop the texture at 1:1, so a
+    // narrower weight picker or a small resize never stretches the glyphs.
+    const int width=std::max(fontSampleWidth,((visibleWidth+63)/64)*64);
     const auto frame=ImGui::GetFrameCount();
     if(frame!=fontSampleFrame){
         fontSampleFrame=frame;fontSampleDrawn=0;
@@ -515,7 +518,7 @@ inline void MenuToolsPanel::drawFontSample(const std::string& id,const std::wstr
     found->second.lastUse=++fontSampleUseSerial;
     found->second.lastDrawFrame=frame;
     auto* draw=ImGui::GetWindowDrawList();
-    if(found->second.image)draw->AddImage((ImTextureID)(intptr_t)found->second.image.Get(),at,end,{0,0},{1,1},ImGui::GetColorU32(ImGuiCol_Text));
+    if(found->second.image)draw->AddImage((ImTextureID)(intptr_t)found->second.image.Get(),at,end,{0,0},{(end.x-at.x)/width,1},ImGui::GetColorU32(ImGuiCol_Text));
     else {
         draw->PushClipRect(at,end,true);
         draw->AddText(at,ImGui::GetColorU32(ImGuiCol_TextDisabled),found->second.status==FontSampleRaster::Result::missingGlyph?"部分缺字":"仅画布预览");
@@ -527,11 +530,11 @@ inline void MenuToolsPanel::prefetchFontSample(const std::string& id,const std::
     const int width=int(std::round(size.x)),height=int(std::round(size.y));
     const float em=ImGui::GetFontSize();
     if(width<8 || height<8 || !device || fontSamples.find(id)!=fontSamples.end())return;
-    if(fontSampleText!=sample || fontSampleWidth!=width || fontSampleHeight!=height ||
+    if(fontSampleText!=sample || fontSampleWidth<width || fontSampleHeight!=height ||
        fontSampleEm!=em || fontSampleDevice!=device)return;
     const auto frame=ImGui::GetFrameCount();
     if(!fontSampleScope)fontSampleScope=fontSampleWork().begin(GetWindow(window,GW_OWNER),window);
-    fontSampleWork().prefetch(fontSampleScope,frame,id,wideText(id),sample,width,height,em);
+    fontSampleWork().prefetch(fontSampleScope,frame,id,wideText(id),sample,fontSampleWidth,height,em);
 }
 
 inline void MenuToolsPanel::setFont(const std::string& id){

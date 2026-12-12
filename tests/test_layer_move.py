@@ -75,6 +75,7 @@ class LayerMoveTests(unittest.IsolatedAsyncioTestCase):
         await self.mark()
         epoch=self.manager.epoch
         self.assertTrue(self.desktop.layer_move_active)
+        self.assertEqual(self.desktop.layer_move_binding,(123,epoch))
         self.assertEqual(self.manager.sources,[1])
         self.manager.publish_target(self.targetView)
         await self.manager.execute(dict(epoch=epoch-1,target_ids=[4],placement='before'))
@@ -91,6 +92,20 @@ class LayerMoveTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.execute(dict(epoch=self.manager.epoch,target_ids=[4],placement='before'))
         self.app.bridge.execute_layer_move.assert_awaited_once()
         self.assertFalse(self.desktop.layer_move_active)
+        self.assertEqual(self.desktop.layer_move_binding,(0,0))
+        self.assertIsNone(self.desktop.layer_move_wake)
+
+    async def test_layer_publication_wakes_current_mark_without_poll_timeout(self):
+        await self.mark()
+        stale=self.desktop.layer_move_wake
+        await self.mark()
+        self.app.bridge.transport.call.return_value={'layer_move':self.targetView}
+        self.desktop.layer_context={**self.targetView['target'],'plugin_time_ms':time.time()*1000}
+        stale()
+        await asyncio.sleep(0)
+        self.assertIsNone(self.manager.target)
+        self.desktop.layer_move_wake()
+        await asyncio.wait_for(self.wait_for(lambda:self.manager.target==self.targetView['target']),.1)
 
     async def wait_for(self,predicate):
         async def ready():

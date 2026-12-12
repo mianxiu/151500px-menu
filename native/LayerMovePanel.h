@@ -2,7 +2,7 @@
 
 // Owned tool windows stay outside the Layers row and never activate the menu.
 class LayerMovePanel {
-    inline static HWND owner=nullptr, cancelButton=nullptr, tip=nullptr, choices=nullptr, line=nullptr;
+    inline static HWND owner=nullptr, modeTip=nullptr, tip=nullptr, choices=nullptr, line=nullptr;
     inline static GradientLayerTint locator;
     inline static RECT row{};
     inline static POINT fallback{};
@@ -17,7 +17,8 @@ class LayerMovePanel {
     inline static HFONT font=nullptr;
     inline static int epoch=0,hover=-1,pressed=-1,pixels=0,height=0;
     inline static int border=1,iconSize=0,iconGap=0;
-    inline static bool overClose=false;
+    inline static std::wstring modeLabel;
+    inline static ULONGLONG lastModeLayout=0;
     static constexpr const wchar_t* labels[2]={L"移到上方",L"移到下方"};
     struct ChoiceFocus {
         HWND focus;
@@ -99,13 +100,70 @@ class LayerMovePanel {
         return CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|(transparent?WS_EX_TRANSPARENT|WS_EX_LAYERED:0),
             name,L"",WS_POPUP,0,0,1,1,owner,nullptr,GetModuleHandleW(nullptr),nullptr);
     }
+    static RECT placement(RECT bounds,POINT anchor,int width,int height,int gap) {
+        // The centre is a real hole in the window region. Reserve a full button
+        // height on either side of the pointer for the selected layer.
+        const int space=int(bounds.bottom-bounds.top);
+        if(width>bounds.right-bounds.left || space<2*height+2*gap)return {};
+        const int half=std::min(height,(space-2*height)/2);
+        const int extent=height+half;
+        const LONG y=std::clamp(anchor.y,bounds.top+extent,bounds.bottom-extent);
+        LONG x=std::clamp(anchor.x-width/2,bounds.left,bounds.right-width);
+        // At a screen corner the stack can no longer straddle the cursor.
+        // Move it sideways rather than put an action under the initial click.
+        if(std::abs(y-anchor.y)>=half && anchor.x>=x && anchor.x<x+width){
+            if(anchor.x+gap+width<=bounds.right)x=anchor.x+gap;
+            else if(anchor.x-gap-width>=bounds.left)x=anchor.x-gap-width;
+            else return {};
+        }
+        return {x,y-extent,x+width,y+extent};
+    }
+    static RECT segment(RECT bounds,int index,int edge,int itemHeight){
+        if(index)bounds.top=bounds.bottom-itemHeight;
+        else bounds.bottom=bounds.top+itemHeight;
+        InflateRect(&bounds,-edge,-edge);
+        return bounds;
+    }
+    static HRGN buttonRegion(int w,int h,int itemHeight,int diameter){
+        HRGN upper=CreateRoundRectRgn(0,0,w+1,itemHeight+1,diameter,diameter);
+        HRGN lower=CreateRoundRectRgn(0,h-itemHeight,w+1,h+1,diameter,diameter);
+        const bool ok=upper && lower && CombineRgn(upper,upper,lower,RGN_OR)!=ERROR;
+        if(lower)DeleteObject(lower);
+        if(!ok && upper)DeleteObject(upper);
+        return ok?upper:nullptr;
+    }
+    static void showMode(){
+        RECT canvas{};
+        EnumChildWindows(owner,[](HWND child,LPARAM data)->BOOL{
+            RECT surface{};
+            if(IsWindowVisible(child) && GradientNavigation::windowClass(child,L"PSViewC") && GetWindowRect(child,&surface) &&
+               GradientNavigation::findImage(child,surface,*reinterpret_cast<RECT*>(data)))return FALSE;
+            return TRUE;
+        },reinterpret_cast<LPARAM>(&canvas));
+        if(IsRectEmpty(&canvas))GetWindowRect(owner,&canvas);
+        MONITORINFO monitor{sizeof(monitor)};
+        if(GetMonitorInfoW(MonitorFromRect(&canvas,MONITOR_DEFAULTTONEAREST),&monitor)){
+            RECT clipped{};
+            if(IntersectRect(&clipped,&canvas,&monitor.rcWork))canvas=clipped;
+        }
+        HDC dc=GetDC(modeTip);auto old=SelectObject(dc,tipFont);SIZE size{};
+        GetTextExtentPoint32W(dc,modeLabel.c_str(),int(modeLabel.size()),&size);
+        SelectObject(dc,old);ReleaseDC(modeTip,dc);
+        const int w=std::min(int(canvas.right-canvas.left)-2*pad,int(size.cx)+2*pad);
+        const int h=std::max(int(size.cy)+2*pad,MulDiv(int(menuControlHeight),dpi,96));
+        if(w<=2*pad || h+2*pad>canvas.bottom-canvas.top){ShowWindow(modeTip,SW_HIDE);return;}
+        place(modeTip,(canvas.left+canvas.right-w)/2,canvas.bottom-h-pad,w,h);
+    }
     static void place(HWND hwnd,int x,int y,int w,int h){
         RECT old{};GetWindowRect(hwnd,&old);
         if(IsWindowVisible(hwnd) && old.left==x && old.top==y && old.right-x==w && old.bottom-y==h)return;
         if(hwnd!=line && (old.right-old.left!=w || old.bottom-old.top!=h)){
             const int diameter=std::max(2,int(std::lround(2*figmaCornerRadius*ImGui_ImplWin32_GetDpiScaleForHwnd(owner))));
-            HRGN region=CreateRoundRectRgn(0,0,w+1,h+1,diameter,diameter);
-            if(region && !SetWindowRgn(hwnd,region,FALSE))DeleteObject(region);
+            HRGN region=hwnd==choices?buttonRegion(w,h,height,diameter):CreateRoundRectRgn(0,0,w+1,h+1,diameter,diameter);
+            if(!region || !SetWindowRgn(hwnd,region,FALSE)){
+                if(region)DeleteObject(region);
+                ShowWindow(hwnd,SW_HIDE);return;
+            }
         }
         SetWindowPos(hwnd,HWND_TOP,x,y,w,h,SWP_SHOWWINDOW|SWP_NOACTIVATE);
     }
@@ -152,11 +210,8 @@ class LayerMovePanel {
             if(!IsWindowVisible(choices) || !GetCursorPos(&cursor) || WindowFromPoint(cursor)!=choices ||
                !sampleChoiceFocus(choices,current,capture) || capture){resetTip();return;}
             ScreenToClient(choices,&cursor);
-            RECT client{};GetClientRect(choices,&client);
             const int index=hit(choices,cursor);
-            const bool divider=index<0 && cursor.x>=border && cursor.x<client.right-border &&
-                cursor.y>=segment(client,0,border).bottom && cursor.y<segment(client,1,border).top;
-            part=timing.update(index,1,now,divider,true);
+            part=timing.update(index,1,now,false,true);
             if(part<0){
                 visual.reset();ShowWindow(tip,SW_HIDE);
                 if(index<0)KillTimer(tip,1);
@@ -205,16 +260,15 @@ class LayerMovePanel {
     static void resetInteraction(){
         resetTip();
         pressed=hover=-1;
-        overClose=false;
         pressedAt=0;
         choicePress={};
         if(choices)KillTimer(choices,choiceCaptureTimer);
         const HWND capture=GetCapture();
-        if(capture && (capture==choices || capture==cancelButton))ReleaseCapture();
+        if(capture && capture==choices)ReleaseCapture();
     }
     static void hide(){
         resetInteraction();
-        for(auto hwnd:{cancelButton,choices,line})if(hwnd)ShowWindow(hwnd,SW_HIDE);
+        for(auto hwnd:{modeTip,choices,line})if(hwnd)ShowWindow(hwnd,SW_HIDE);
     }
     static bool preserveChoiceAnchor(bool reanchor,bool visible,RECT placed,POINT cursor,bool overChoices,bool captured){
         return !reanchor && visible && (captured || (overChoices && PtInRect(&placed,cursor)));
@@ -246,8 +300,12 @@ class LayerMovePanel {
         border=std::max(1,int(std::lround(menuControlBorder*scale)));
         iconSize=int(std::lround(figmaBasicIconSize*scale));
         iconGap=int(std::lround(figmaBasicIconGap*scale));
+        const auto now=GetTickCount64();
+        if(!IsWindowVisible(modeTip) || now-lastModeLayout>=600){
+            showMode();lastModeLayout=now;
+        }
         if(!target){
-            ShowWindow(cancelButton,SW_HIDE);ShowWindow(choices,SW_HIDE);ShowWindow(line,SW_HIDE);
+            ShowWindow(choices,SW_HIDE);ShowWindow(line,SW_HIDE);
             updateTip();return;
         }
         HDC dc=GetDC(choices);auto old=SelectObject(dc,font);
@@ -260,74 +318,46 @@ class LayerMovePanel {
         }
         SelectObject(dc,old);ReleaseDC(choices,dc);
         height=std::max(int(std::ceil(menuControlHeight*scale)),int(button.cy)+2*gap);
-        row=targets.size()==1?locator.row(owner,uiTheme,false,panel):RECT{};
+        row=hover>=0 && targets.size()==1?locator.row(owner,uiTheme,false,panel):RECT{};
         const int width=button.cx+iconSize+iconGap+int(std::ceil((figmaBasicLeftPadding+figmaBasicRightPadding)*scale));
-        if(width>bounds.right-bounds.left || bounds.bottom-bounds.top<2*height){hide();return;}
-        int x=fallback.x+2*gap,y=fallback.y+2*gap;
-        if(!IsRectEmpty(&row)){
-            x=panel.left-width-gap;y=(row.top+row.bottom)/2-height;
-            if(x<bounds.left)x=panel.right+gap;
-            if(x+width>bounds.right && panel.left-width-gap<bounds.left){
-                row={};x=fallback.x+2*gap;y=fallback.y+2*gap;
-            }
-        }
-        x=std::clamp(x,int(bounds.left),std::max(int(bounds.left),int(bounds.right)-width));
-        y=std::clamp(y,int(bounds.top),std::max(int(bounds.top),int(bounds.bottom)-2*height));
+        const auto stack=placement(bounds,fallback,width,height,gap);
+        if(IsRectEmpty(&stack)){ShowWindow(choices,SW_HIDE);ShowWindow(line,SW_HIDE);resetTip();return;}
         RECT placed{},withinWorkspace{};POINT cursor{};
         const bool visible=IsWindowVisible(choices) && GetWindowRect(choices,&placed) && IntersectRect(&withinWorkspace,&bounds,&placed);
         if(!visible && GetCapture()==choices)resetInteraction();
         const bool overChoices=visible && GetCursorPos(&cursor) && WindowFromPoint(cursor)==choices;
-        // A row sample can become available between mouse down and mouse up.
-        // Keep the visible hit area in place while drawing the current row cue.
-        const bool hold=GetCapture()==choices || GetCapture()==cancelButton || overClose;
-        if(!preserveChoiceAnchor(reanchor,visible,placed,cursor,overChoices,hold))
-            place(choices,x,y,width,2*height);
-        GetWindowRect(choices,&placed);
-        const bool onRight=!IsRectEmpty(&row) && placed.left>=panel.right;
-        // Only the independent close button accepts clicks. The tip is always transparent to input.
-        const int side=MulDiv(int(menuShortcutHeight),dpi,96);
-        const int closeX=onRight?placed.right+gap:placed.left-gap-side;
-        group=placed;
+        if(!preserveChoiceAnchor(reanchor,visible,placed,cursor,overChoices,GetCapture()==choices))
+            place(choices,stack.left,stack.top,width,stack.bottom-stack.top);
+        GetWindowRect(choices,&group);
         avoid=IsRectEmpty(&row)?RECT{}:panel;
-        if(closeX>=bounds.left && closeX+side<=bounds.right){
-            place(cancelButton,closeX,placed.top,side,side);
-            group.left=std::min(group.left,LONG(closeX));
-            group.right=std::max(group.right,LONG(closeX+side));
-        }else ShowWindow(cancelButton,SW_HIDE);
         updateTip();
         if(hover>=0 && allowed[hover] && !IsRectEmpty(&row)){
             const int thick=std::max(1,int(std::lround(2*scale)));
             place(line,row.left,hover?row.bottom-thick:row.top,row.right-row.left,thick);
         }else ShowWindow(line,SW_HIDE);
     }
-    static RECT segment(RECT bounds,int index,int edge){
-        const LONG mid=bounds.bottom/2;
-        InflateRect(&bounds,-edge,-edge);
-        if(index)bounds.top=mid+edge-edge/2;
-        else bounds.bottom=mid-edge/2;
-        return bounds;
-    }
     static int hit(HWND hwnd,POINT point){
         RECT bounds{};GetClientRect(hwnd,&bounds);
         if(!PtInRect(&bounds,point))return -1;
-        if(hwnd==cancelButton){
-            InflateRect(&bounds,-border,-border);
-            return PtInRect(&bounds,point)?2:-1;
-        }
         if(hwnd==choices)for(int i=0;i<2;++i){
-            const RECT area=segment(bounds,i,border);
+            const RECT area=segment(bounds,i,border,height);
             if(PtInRect(&area,point))return i;
         }
         return -1;
     }
     static void hoverAt(int next){
         if(next==hover){if(next<0)updateTip();return;}
-        hover=next;layout();InvalidateRect(choices,nullptr,FALSE);InvalidateRect(cancelButton,nullptr,FALSE);
+        hover=next;layout();InvalidateRect(choices,nullptr,FALSE);
     }
     static void drawChoice(HDC dc,RECT area,int index){
         const bool active=hover==index && allowed[index];
         const auto ink=color(!allowed[index]?ImGuiCol_TextDisabled:active?MenuControls::primaryText:ImGuiCol_Text);
-        fill(dc,area,color(active?(pressed==index?MenuControls::primaryActive:MenuControls::primaryFill):ImGuiCol_Button));
+        const auto surface=color(active?(pressed==index?MenuControls::primaryActive:MenuControls::primaryFill):ImGuiCol_Button);
+        const int diameter=std::max(2,MulDiv(int(figmaCornerRadius*2),dpi,96)-2*border);
+        SetDCBrushColor(dc,surface);
+        auto oldBrush=SelectObject(dc,GetStockObject(DC_BRUSH)),oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
+        RoundRect(dc,area.left,area.top,area.right,area.bottom,diameter,diameter);
+        SelectObject(dc,oldPen);SelectObject(dc,oldBrush);
         SIZE size{};GetTextExtentPoint32W(dc,labels[index],lstrlenW(labels[index]),&size);
         const int x=(area.left+area.right-size.cx-iconSize-iconGap)/2;
         const int y=(area.top+area.bottom-iconSize)/2;
@@ -352,7 +382,7 @@ class LayerMovePanel {
         const POINT p={short(LOWORD(lp)),short(HIWORD(lp))};
         switch(msg){
         case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
-        case WM_NCHITTEST:if(hwnd==line || hwnd==tip)return HTTRANSPARENT;break;
+        case WM_NCHITTEST:if(hwnd==modeTip || hwnd==line || hwnd==tip)return HTTRANSPARENT;break;
         case WM_TIMER:
             if(hwnd==tip){updateTip();return 0;}
             if(hwnd==choices && wp==choiceCaptureTimer){
@@ -363,18 +393,16 @@ class LayerMovePanel {
             }else layout();
             return 0;
         case WM_MOUSEMOVE:
-            if(hwnd==choices || hwnd==cancelButton){
+            if(hwnd==choices){
                 TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};TrackMouseEvent(&track);
-                if(hwnd==choices)hoverAt(hit(hwnd,p));
-                else if(const bool next=hit(hwnd,p)==2;next!=overClose){overClose=next;InvalidateRect(hwnd,nullptr,FALSE);}
+                hoverAt(hit(hwnd,p));
             }
             return 0;
         case WM_MOUSELEAVE:
             if(hwnd==choices){hoverAt(-1);resetTip();}
-            if(hwnd==cancelButton && overClose){overClose=false;InvalidateRect(hwnd,nullptr,FALSE);}
             return 0;
         case WM_RBUTTONUP:
-            if((hwnd==choices || hwnd==cancelButton) && foreground() && !submitted && pressed<0){
+            if((hwnd==choices) && foreground() && !submitted && pressed<0){
                 submitted=true;hide();
                 std::cout<<Json{{"type","action"},{"action","layer.move.cancel"},{"params",{{"epoch",epoch}}}}.dump()<<std::endl;
             }
@@ -412,7 +440,7 @@ class LayerMovePanel {
             return 0;
         case WM_LBUTTONUP:{
             const int part=hit(hwnd,p);
-            const bool fire=part>=0 && part==pressed && !submitted && foreground() && (part==2 || allowed[part]);
+            const bool fire=part>=0 && part==pressed && !submitted && foreground() && allowed[part];
             const auto pressedTick=pressedAt;
             ULONGLONG up=0;
             if(fire && choicePress.captured && choiceMouseMessage(hwnd,false)){
@@ -429,7 +457,7 @@ class LayerMovePanel {
             if(fire){
                 submitted=true;layout();
                 Json params={{"epoch",epoch}};
-                if(part!=2){
+                {
                     params["placement"]=part?"after":"before";params["target_ids"]=targets;
                     if(pressedTick && releasedTick){
                         auto& choice=params["choice"]={{"hwnd",reinterpret_cast<uintptr_t>(hwnd)},
@@ -445,7 +473,7 @@ class LayerMovePanel {
                         }
                     }
                 }
-                std::cout<<Json{{"type","action"},{"action",part==2?"layer.move.cancel":"layer.move.execute"},{"params",params}}.dump()<<std::endl;
+                std::cout<<Json{{"type","action"},{"action","layer.move.execute"},{"params",params}}.dump()<<std::endl;
             }else if(hwnd==choices)layout();
             return 0;
         }
@@ -457,13 +485,11 @@ class LayerMovePanel {
             if(hwnd==line){fill(dc,r,color(ImGuiCol_NavCursor));EndPaint(hwnd,&paint);return 0;}
             fill(dc,r,color(ImGuiCol_Border));
             auto old=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);
-            if(hwnd==cancelButton){
-                InflateRect(&r,-border,-border);
-                fill(dc,r,color(overClose?(pressed==2?ImGuiCol_ButtonActive:ImGuiCol_ButtonHovered):ImGuiCol_Button));
-                SetTextColor(dc,color(ImGuiCol_Text));DrawTextW(dc,L"×",-1,&r,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
-            }else{
-                for(int i=0;i<2;++i)drawChoice(dc,segment(r,i,border),i);
-            }
+            if(hwnd==modeTip){
+                fill(dc,r,menuTipBackground&0xffffff);
+                SelectObject(dc,tipFont);SetTextColor(dc,menuTipText&0xffffff);InflateRect(&r,-pad,0);
+                DrawTextW(dc,modeLabel.c_str(),-1,&r,DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+            }else for(int i=0;i<2;++i)drawChoice(dc,segment(r,i,border,height),i);
             SelectObject(dc,old);EndPaint(hwnd,&paint);return 0;
         }}
         return DefWindowProcW(hwnd,msg,wp,lp);
@@ -471,11 +497,25 @@ class LayerMovePanel {
 public:
     static bool selfTestChoiceAnchor(){
         for(int edge:{1,2,3}){
-            const RECT bounds{0,0,96*edge,48*edge};
-            const RECT upper=segment(bounds,0,edge),lower=segment(bounds,1,edge);
-            const POINT mid{48*edge,24*edge};
-            if(PtInRect(&upper,mid) || PtInRect(&lower,mid) || lower.top-upper.bottom!=edge ||
-                !PtInRect(&upper,{mid.x,12*edge}) || !PtInRect(&lower,{mid.x,36*edge}))return false;
+            const int h=24*edge,w=96*edge;
+            const RECT bounds{0,0,w,4*h};
+            const RECT upper=segment(bounds,0,edge,h),lower=segment(bounds,1,edge,h);
+            const POINT mid{w/2,h*2};
+            HRGN region=buttonRegion(w,4*h,h,8*edge);
+            if(!region)return false;
+            const bool good=!PtInRegion(region,mid.x,mid.y) && !PtInRegion(region,0,0) &&
+                PtInRegion(region,w/2,h/2) && PtInRegion(region,w/2,h*3+h/2);
+            DeleteObject(region);
+            if(!good || PtInRect(&upper,mid) || PtInRect(&lower,mid) ||
+               !PtInRect(&upper,{w/2,h/2}) || !PtInRect(&lower,{w/2,h*3+h/2}))return false;
+            const RECT work{-1920,0,0,1080};
+            const RECT centred=placement(work,{-450,515},w,h,6*edge);
+            if(centred.left+w/2!=-450 || centred.top+2*h!=515)return false;
+            for(POINT corner:{POINT{-1,0},POINT{-1920,1079}}){
+                const auto box=placement(work,corner,w,h,6*edge);
+                if(IsRectEmpty(&box) || PtInRect(&box,corner) || box.left<work.left || box.right>0 ||
+                   box.top<0 || box.bottom>work.bottom)return false;
+            }
         }
         const RECT desktop{-1920,0,0,1080},buttons{-500,300,-300,420},panel{-280,0,0,1080};
         const auto above=hoverBounds(buttons,desktop,panel,160,40,6);
@@ -499,8 +539,8 @@ public:
     }
     static void clear(){
         resetInteraction();submitted=target=false;
-        for(auto hwnd:{tip,line,choices,cancelButton})if(hwnd)DestroyWindow(hwnd);
-        tip=line=choices=cancelButton=owner=nullptr;
+        for(auto hwnd:{tip,line,choices,modeTip})if(hwnd)DestroyWindow(hwnd);
+        tip=line=choices=modeTip=owner=nullptr;
         markedAt=0;
         if(tipFont){DeleteObject(tipFont);tipFont=nullptr;}
         if(font){DeleteObject(font);font=nullptr;}
@@ -513,14 +553,16 @@ public:
         const auto phase=event.at("phase").get<std::string>();
         if(phase=="idle"){clear();return;}
         const auto nextOwner=reinterpret_cast<HWND>(event.at("owner").get<uintptr_t>());
-        if(nextOwner!=owner || !cancelButton){
+        if(nextOwner!=owner || !modeTip){
             clear();
             if(!IsWindow(nextOwner))return;
             owner=nextOwner;
             WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=GetModuleHandleW(nullptr);
             wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpszClassName=name;RegisterClassW(&wc);
-            cancelButton=make(false);choices=make(false);line=make(true);tip=make(true);
-            if(!cancelButton || !choices || !line || !tip){clear();return;}
+            modeTip=make(true);choices=make(false);line=make(true);tip=make(true);
+            if(!modeTip || !choices || !line || !tip){clear();return;}
+            SetWindowTextW(modeTip,L"PhotoshopMenu.LayerMove.Mode");
+            SetLayeredWindowAttributes(modeTip,0,BYTE(menuTipBackground>>IM_COL32_A_SHIFT),LWA_ALPHA);
             SetLayeredWindowAttributes(tip,0,BYTE(menuTipBackground>>IM_COL32_A_SHIFT),LWA_ALPHA);
             SetLayeredWindowAttributes(line,0,255,LWA_ALPHA);
         }
@@ -536,16 +578,16 @@ public:
                 fallback={(rect.left+rect.right)/2,(rect.top+rect.bottom)/2};
         }
         submitted=false;epoch=nextEpoch;target=nextTarget;targets=nextTargets;
-        if(target)SetTimer(cancelButton,1,300,nullptr);
-        else KillTimer(cancelButton,1);
+        SetTimer(modeTip,1,300,nullptr);
         allowed[0]=before;allowed[1]=after;
         reasons[0]=event.value("reason_before",std::string());
         reasons[1]=event.value("reason_after",std::string());
         const auto count=std::to_string(event.at("count").get<int>());
         const auto destination=targets.size()>1?std::to_string(targets.size())+" 个目标图层":
             "「"+event.value("target_name",std::string())+"」";
+        modeLabel=L"移动模式 · 已标记 "+wide(count)+L" 层 · 右键取消";
         caption=target?"移动 "+count+" 层到 "+destination:"已标记 "+count+" 层 · 请选择目标图层";
         layout(reanchor);
-        InvalidateRect(cancelButton,nullptr,FALSE);InvalidateRect(choices,nullptr,FALSE);
+        InvalidateRect(modeTip,nullptr,FALSE);InvalidateRect(choices,nullptr,FALSE);
     }
 };
