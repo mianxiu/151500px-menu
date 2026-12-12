@@ -118,6 +118,28 @@ function fixture(large=false) {
 }
 
 async function main(){
+  {
+    const doc={id:7,activeHistoryState:{id:9}},tool={classId:'moveTool',isModal:false};
+    const guard=require('../uxp/offline-probe/src/labels-sort.js').createMoveGuard({app:{activeDocument:doc},core:{getActiveTool:async()=>tool}});
+    const mark=()=>guard.inspect({id:'m',layer_move:{mode:'mark'}},async()=>({source_ids:[1]}));
+    const move={move_marker:'m',move:{source_ids:[1]}};
+    const write=async request=>{request.consumeMove();return true;};
+    await mark();guard.event('select',{_target:[{_ref:'layer'}]});
+    assert.equal(guard.current(),'m');
+    assert.equal(await guard.execute(move,write),true);
+    await assert.rejects(guard.execute(move,write),/取消/);
+    for(const event of ['make','delete','set','undo','redo','open','close','toolModalStateChanged',
+      'copyEvent','copyMerged','cut','paste','save','print','placeEvent','transform','move','duplicate',
+      'show','hide','zoomIn','zoomOut','fitOnScreen','actualPixels']){
+      await mark();guard.event(event);assert.equal(guard.current(),null);
+    }
+    await mark();guard.tool('brushTool',false);assert.equal(guard.current(),null);
+    await mark();tool.classId='brushTool';await assert.rejects(guard.execute(move,write),/工具/);
+    await mark();doc.activeHistoryState.id++;assert.equal(guard.current(),null);
+    await mark();doc.id++;assert.equal(guard.current(),null);
+    await mark();await assert.rejects(guard.execute(move,async req=>{doc.activeHistoryState.id++;req.consumeMove();}),/取消/);
+    assert.equal(guard.current(),null);
+  }
   for(const change of ['selection','document']){
     const f=fixture();
     f.select([4]);

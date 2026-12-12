@@ -2,7 +2,8 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.217';
+const probeVersion = '0.3.218';
+let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
 const clipboardPasteCommands = new Set(['pasteStyle','shape.pasteFill','shape.pasteFillStyle',
@@ -64,6 +65,7 @@ async function publishInputToolState(tool,observedAt=Date.now(),observation=++in
   // A host read may finish after a newer read has already published its tool.
   if(observation<lastInputToolObservation)return;
   lastInputToolObservation=observation;
+  moveGuard?.tool(classID,value.isModal);
   const key=classID+'|'+value.isModal;
   if(!force && key===lastInputToolStateKey && !inputToolStatePending && observedAt-lastInputToolWrite<400)return;
   inputToolStatePending={schema:1,session,token,sequence:++inputToolStateSequence,tool:classID,
@@ -427,7 +429,7 @@ let completionScheduled=false,completionRunning=false;
 const retainCompletedReceipts=64,receiptCleanupBatch=4;
 
 function layerContextSnapshot(value,now) {
-  return {...value,isolation_id:labels.isolationID(value.document_id),shape_editor:{available:false},
+  return {...value,move_marker:moveGuard?.current(),isolation_id:labels.isolationID(value.document_id),shape_editor:{available:false},
     schema:1,plugin_time_ms:now};
 }
 function rememberCompletion(response,request) {
@@ -803,6 +805,8 @@ async function probe(reason) {
     }
     let smartPasteOptions=null,smartPasteStarted=false,knownStylePaste=false;
     try {
+      if(modifying && !['layer.moveToTarget','selectAbove','selectBelow','extendAbove','extendBelow'].includes(request.command))
+        moveGuard?.clear();
       if(request.stability_run && request.command!=='stability.internal')labels.stability.guard(request.stability_run);
       if(request.capture_current!==undefined) {
         if(request.capture_current!==true || request.capture_session!==session || request.operation!=='set_label' || request.target!==undefined ||
@@ -846,8 +850,10 @@ async function probe(reason) {
         request={...request,text:input.params};
       }
       if(request.operation==='inspect'&&request.layer_view_inspect===true)response.layer_view=await labels.inspectLayerView();
-      else if(request.operation==='inspect'&&request.layer_move!==undefined)
-        response.layer_move=await labels.inspectLayerMove(request.layer_move);
+      else if(request.operation==='inspect'&&request.layer_move!==undefined){
+        if(!moveGuard)moveGuard=require('./src/labels-sort.js').createMoveGuard(require('photoshop'));
+        response.layer_move=await moveGuard.inspect(request,labels.inspectLayerMove);
+      }
       else if(request.operation==='inspect'&&request.clipboard_smart_copy!==undefined)
         response.clipboard_result=await labels.clipboardSmartCopy(request.clipboard_smart_copy,request);
       else if(request.operation==='inspect'&&request.clipboard_options!==undefined)
@@ -962,6 +968,9 @@ async function probe(reason) {
         if(response.result.mode==='rolled-back'){
           response.phase='failed';response.error='Gradient Map diagnostic Set rejected; rollback verified';response.result_unknown=false;
         }
+      }else if(request.operation==='set_label' && request.command==='layer.moveToTarget'){
+        if(!moveGuard)throw Error('剪切标记已失效');
+        response.result=await moveGuard.execute(request,labels.setLabel);
       }else if(request.operation==='set_label' && request.command==='gradient.effect'){
         response.result=await labels.setLabel(request,{
           reportEffectWriteMismatch:diagnostic=>{response.effect_write_diagnostic=diagnostic;}
@@ -1031,11 +1040,21 @@ async function probe(reason) {
 }
 module.exports = {commands: {probe: () => probe('command')}};
 probe('startup');
+// These commands can leave both the active tool and history unchanged.
+// Keep optional notifications separate from the selection/IME listener.
+const moveInterruptions=['copyEvent','copyMerged','cut','paste','save','print','placeEvent','transform',
+  'move','duplicate','show','hide','zoomIn','zoomOut','fitOnScreen','actualPixels'];
+Promise.resolve().then(()=>require('photoshop').action.addNotificationListener(moveInterruptions,event=>{
+  if(!moveGuard)return;
+  moveGuard.event(event);
+  contextGeneration++;contextReadAt=0;
+})).catch(error=>console.log('Layer move notifications unavailable',String(error)));
 // Notifications make selection/type/lock changes visible on the next poll;
 // the bounded DOM poll also covers changes made by external COM scripts.
 observation.notifications={state:'pending',received:0};
 Promise.resolve().then(()=>require('photoshop').action.addNotificationListener(
   ['select','make','delete','set','undo','redo','open','close','toolModalStateChanged','modalStateChanged'],(event,descriptor)=>{
+    moveGuard?.event(event,descriptor);
     if(event==='toolModalStateChanged' || event==='modalStateChanged') {
       publishInputToolState(undefined,Date.now(),++inputToolObservationSequence,true).catch(error=>console.log('Modal tool observation unavailable',String(error)));
       inputToolEvent(event,descriptor).catch(error=>console.log('Input tool event unavailable',String(error)));

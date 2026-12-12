@@ -267,6 +267,9 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             std::fill_n(bands.begin()+15,9,blue);
             if(GradientLayerTint::selected(bands.data(),10,3,5,gray,blue).bottom)
                 throw std::runtime_error("Ambiguous native layer selection bands were accepted");
+            const auto span=GradientLayerTint::selected(bands.data(),10,3,5,gray,blue,2);
+            if(span.top!=1 || span.bottom!=8 || GradientLayerTint::selected(bands.data(),10,3,5,gray,blue,3).bottom)
+                throw std::runtime_error("Move buttons require both outer edges of the complete selection");
             GradientLayerTint tint;
             tint.paintedAt=1000;tint.paintedPanel={50,60,250,500};
             if(!tint.retainsRow(tint.paintedPanel,1160) || tint.retainsRow(tint.paintedPanel,1240) ||

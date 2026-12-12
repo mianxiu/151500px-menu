@@ -1,5 +1,74 @@
 const {sameDescriptor,documentLayerCount,readLayerEffects}=require('./core.js');
 
+// One mark per Photoshop session. Only selecting destination layers can
+// change the selection without invalidating the original move.
+function createMoveGuard(ps) {
+  let mark=null;
+  const clear=()=>{mark=null;};
+  function event(name,descriptor) {
+    if(!mark)return;
+    // Photoshop also announces our own executeAsModal and selection commands.
+    if(name==='modalStateChanged')return;
+    if(name==='select'){
+      const ref=descriptor?._target?.[0]?._ref;
+      if(!ref || ref==='layer')return;
+    }
+    clear();
+  }
+  function tool(name,modal) {
+    if(mark && ((modal && !mark.committing) || (mark.tool && mark.tool!==name)))clear();
+  }
+  function current() {
+    if(!mark)return null;
+    try {
+      const doc=ps.app.activeDocument;
+      if(doc?.id===mark.doc && doc.activeHistoryState?.id===mark.history)return mark.id;
+    } catch(_) {}
+    clear();return null;
+  }
+  async function check(id) {
+    if(!id || current()!==id)throw Error('剪切标记已取消');
+    const active=await ps.core.getActiveTool();
+    const name=active?.classID ?? active?.classId;
+    if(current()!==id || typeof name!=='string' || !name || active.isModal!==false || mark.tool && name!==mark.tool){
+      clear();throw Error('工具或文档已改变，剪切标记已取消');
+    }
+    mark.tool=name;
+  }
+  async function inspect(request,read) {
+    const query=request.layer_move;
+    if(query.mode==='mark'){
+      clear();
+      const doc=ps.app.activeDocument,history=doc.activeHistoryState?.id;
+      if(!Number.isSafeInteger(history))throw Error('无法确认剪切时的文档历史');
+      mark={id:request.id,doc:doc.id,history,tool:null};
+    }
+    const id=query.mode==='mark'?request.id:query.marker;
+    if(!id || current()!==id)return {cancelled:true};
+    try {
+      if(query.mode==='mark')await check(id);
+      const result=await read(query);
+      if(current()!==id)return {cancelled:true};
+      if(query.mode==='mark')mark.sources=result.source_ids.slice();
+      return {...result,marker:id,marked_at_ms:Date.now()};
+    } catch(error){clear();throw error;}
+  }
+  async function execute(request,write) {
+    const id=request.move_marker;
+    await check(id);
+    if(!mark || !mark.sources || JSON.stringify(mark.sources)!==JSON.stringify(request.move?.source_ids))
+      throw Error('剪切来源已改变');
+    mark.committing=true;
+    try {
+      return await write({...request,consumeMove:()=>{
+        if(current()!==id)throw Error('执行前已取消剪切移动');
+        clear();
+      }});
+    } finally {clear();}
+  }
+  return {inspect,execute,current,event,tool,clear};
+}
+
 function createLayerMove(ps,session,capture,readNativeTree) {
   const valid=ids=>Array.isArray(ids) && ids.length>0 && ids.length<=512 &&
     ids.every(id=>Number.isSafeInteger(id) && id>0) && new Set(ids).size===ids.length;
@@ -126,6 +195,7 @@ function createLayerMove(ps,session,capture,readNativeTree) {
       // Inside the modal transaction the batched descriptors contain current
       // locks, topology and clipping flags. Older hosts use a complete DOM tree.
       const before=await snapshot(doc,{clipping:true,moveInfo:true});
+      if(request.consumeMove)request.consumeMove();
       const {roots,parent,top,bottom,resolve,info}=plan(doc,before,p.source_ids,current);
       const above=p.placement==='before',reason=above?info.reason_before:info.reason_after;
       if(reason)throw Error(reason);
@@ -960,4 +1030,4 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
   }
 }
 
-module.exports={createLayerMove,createCapsActions,createLayerCommand};
+module.exports={createMoveGuard,createLayerMove,createCapsActions,createLayerCommand};

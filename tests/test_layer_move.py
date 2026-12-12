@@ -234,6 +234,12 @@ class LayerMoveTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(task,.6)
         self.app.bridge.execute_layer_move.assert_not_awaited()
         self.desktop.photoshop_foreground=True
+        await self.wait_for(lambda:not self.desktop.layer_move_active)
+        self.manager.publish_target(self.targetView)
+        self.assertIsNone(self.manager.target)
+        # Losing foreground ends the old gesture. Verify stale data separately
+        # against a newly armed gesture and its own click identity.
+        click,proved=await self.published_choice()
         self.desktop.layer_move_click_workspace.reset_mock()
         self.desktop.layer_context={**proved,'plugin_time_ms':time.time()*1000-2001}
         self.manager.publish_target(self.targetView)
@@ -361,6 +367,14 @@ class LayerMoveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.bridge.transport.call.call_count,2)
         self.assertFalse(self.desktop.layer_move_active)
 
+    async def test_initial_mark_cancelled_before_selection_is_published(self):
+        self.desktop.layer_context=None
+        self.app.bridge.transport.call.side_effect=lambda *a,**kw:{'layer_move':{'cancelled':True}}
+        await self.manager.mark()
+        self.app.bridge.transport.call.assert_called_once()
+        self.assertFalse(self.manager.arming)
+        self.assertFalse(self.desktop.layer_move_active)
+
     async def test_changed_document_and_stale_session_clear_mark(self):
         await self.mark()
         self.manager.publish_target(view(selection(8,4),[1]))
@@ -368,6 +382,37 @@ class LayerMoveTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.desktop.layer_move_active)
         await self.mark()
         self.manager.publish_target(view(selection(7,4,session='other'),[1]))
+        self.assertFalse(self.desktop.layer_move_active)
+
+    async def test_only_destination_selection_survives_the_next_action(self):
+        await self.mark()
+        for action in ('hold_cancel','hold_release','selectAbove','extendBelow','layer.move.execute'):
+            self.manager.before_action(action)
+            self.assertTrue(self.desktop.layer_move_active)
+        for action in ('hold_begin','toggle','tools.search','copyStyle','moveUp','text.thumbnail','panel.open'):
+            await self.mark()
+            self.manager.before_action(action)
+            self.assertFalse(self.desktop.layer_move_active)
+
+    async def test_other_command_while_arming_cannot_revive_old_mark(self):
+        async def interrupted(query):
+            self.manager.before_action('hold_begin')
+            return self.markView
+        self.manager.inspect=interrupted
+        await self.mark()
+        self.assertFalse(self.desktop.layer_move_active)
+        self.assertFalse(self.manager.arming)
+
+    async def test_cancelled_marker_blocks_even_a_matching_destination(self):
+        await self.mark()
+        self.manager.marker='ticket'
+        self.manager.marked_at=time.time()*1000-10
+        click=self.ready_click(self.targetView['target'])
+        self.assertFalse(self.manager.interrupted(dict(self.desktop.layer_context,move_marker=None,
+                                                       plugin_time_ms=self.manager.marked_at-1)))
+        self.desktop.layer_context['move_marker']=None
+        await self.manager.execute(click)
+        self.app.bridge.execute_layer_move.assert_not_awaited()
         self.assertFalse(self.desktop.layer_move_active)
 
     async def test_rejects_busy_and_does_not_retry_unknown(self):

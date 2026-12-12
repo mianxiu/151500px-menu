@@ -207,8 +207,8 @@ class UxpTransport:
                     heartbeat=self._publication_heartbeat(folder,session)
                 identity=secrets.token_hex(16)
                 modifying=operation in ('set_label','new_document')
-                if ('layer_move' in payload or payload.get('command')=='layer.moveToTarget') and version(heartbeat.get('probe_version'))<(0,3,169):
-                    raise RuntimeError('剪切移动需要加载 UXP 0.3.169 或更新版本')
+                if ('layer_move' in payload or payload.get('command')=='layer.moveToTarget') and version(heartbeat.get('probe_version'))<(0,3,218):
+                    raise RuntimeError('一次性剪切移动需要加载 UXP 0.3.218 或更新版本')
                 if 'gradient_view_target' in payload and not UxpCapabilities.from_heartbeat(heartbeat).gradient_view:
                     raise RuntimeError('读取渐变画布需要正常重启PS加载UXP0.3.110')
                 if payload.get('table_only') and version(heartbeat.get('probe_version'))<(0,3,161):
@@ -1028,7 +1028,8 @@ class UxpBridge(PhotoshopBridge):
             self.transport.task_id=self._active_task_id
             self._uxp_worker_active=True
             try:
-                response=self.transport.call('set_label',command=action,target=frozen,move=params)
+                response=self.transport.call('set_label',command=action,target=frozen,move=params,
+                                             move_marker=target.get('move_marker'))
                 return json.dumps(response['result'])
             finally:self._uxp_worker_active=False
 

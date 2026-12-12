@@ -55,6 +55,9 @@ class LayerMoveManager:
     def __init__(self, app):
         self.app = app
         self.epoch = 0
+        self.arming = False
+        self.marker = None
+        self.marked_at = 0
         self.owner = 0
         self.sources = []
         self.original = self.target = self.view = None
@@ -71,6 +74,8 @@ class LayerMoveManager:
 
     def clear(self):
         self.epoch += 1
+        self.arming = False
+        self.marker = None
         self.emit('idle')
         self.owner = 0
         self.sources = []
@@ -81,6 +86,19 @@ class LayerMoveManager:
         self.app.desktop.layer_move_binding = (0,0)
         self.app.desktop.layer_move_wake = None
         self.app.desktop._native_config()
+
+    def before_action(self, action):
+        # A key release from the original chord is not a second operation.
+        if action in ('cutMove','layer.move.execute','layer.move.cancel','hold_release','hold_cancel',
+                      'hold_pin','hide','dismiss','selectAbove','selectBelow','extendAbove','extendBelow'):
+            return
+        if self.owner or self.arming:
+            self.clear()
+
+    def interrupted(self, snapshot):
+        return (self.marker is not None and isinstance(snapshot,dict) and
+                snapshot.get('session')==self.original['session'] and 'move_marker' in snapshot and
+                snapshot.get('plugin_time_ms',0)>=self.marked_at and snapshot['move_marker']!=self.marker)
 
     def end_context_gap(self):
         if self.context_gap_deadline:
@@ -187,6 +205,13 @@ class LayerMoveManager:
         # being inspected. Let that read exit before binding the new selection.
         self.clear()
         epoch = self.epoch
+        self.arming = True
+        try:
+            await self._arm(epoch,expected)
+        finally:
+            if self.epoch==epoch:self.arming=False
+
+    async def _arm(self,epoch,expected):
         async with self.observation_lock:
             if epoch != self.epoch:return
             self.ensure_idle()
@@ -198,12 +223,13 @@ class LayerMoveManager:
                 ticket = await asyncio.to_thread(self.app.desktop.layer_move_mark_workspace)
             if epoch != self.epoch:return
             if expected is None:
-                first = (await self.inspect({'mode':'mark'}))['target']
-                if epoch != self.epoch:return
+                initial = await self.inspect({'mode':'mark'})
+                if epoch != self.epoch or initial.get('cancelled'):return
+                first = initial['target']
                 validate_target(first)
                 expected = (first['session'],first['document_id'],tuple(first['layer_ids']))
             view = await self.inspect({'mode': 'mark'})
-            if epoch != self.epoch:return
+            if epoch != self.epoch or view.get('cancelled'):return
             await asyncio.to_thread(self.app.desktop.layer_move_mark_workspace, ticket)
             if epoch != self.epoch:return
             self.ensure_idle()
@@ -212,6 +238,8 @@ class LayerMoveManager:
             if expected != (target['session'], target['document_id'], tuple(target['layer_ids'])):
                 raise RuntimeError('标记期间选区已改变，请重新按快捷键')
             self.sources = ids(view['source_ids'])
+            self.marker=view.get('marker')
+            self.marked_at=view.get('marked_at_ms',0)
             self.owner, self.original = ticket[0], target
             self.emit('waiting')
             wake = asyncio.Event()
@@ -223,6 +251,7 @@ class LayerMoveManager:
             self.monitor = asyncio.create_task(self.watch(epoch,wake))
 
     def publish_target(self, view):
+        if self.original is None:return
         target = view['target']
         validate_target(target)
         if (target['session'], target['document_id']) != (self.original['session'], self.original['document_id']):
@@ -243,7 +272,7 @@ class LayerMoveManager:
     async def watch(self, epoch, wake=None):
         previous = None
         raced_snapshot = None
-        missing_since = last_background_check = None
+        missing_since = None
         while self.epoch == epoch and not self.app.closing:
             delay=.12
             if self.context_gap_deadline:
@@ -260,30 +289,10 @@ class LayerMoveManager:
                 wake.clear()
             if self.epoch != epoch:return
             desk = self.app.desktop
-            if not desk.settings['enabled'] or desk.photoshop_absent:
+            if (not desk.settings['enabled'] or desk.photoshop_absent or not desk.photoshop_foreground or
+                    desk.visible is True or self.interrupted(desk.layer_context)):
                 self.clear()
                 return
-            if not desk.photoshop_foreground:
-                # A hidden gesture must not survive a plugin disconnect or reload.
-                missing_since = None
-                if self.context_gap_deadline:
-                    self.retire_target()
-                    previous = None
-                if last_background_check is None or time.monotonic()-last_background_check >= 2:
-                    last_background_check=time.monotonic()
-                    try:
-                        session=self.original['session']
-                        _, heartbeat=await asyncio.to_thread(self.app.bridge._observe_transport)
-                        live=(heartbeat.get('session')==session and
-                              0<=time.time()*1000-heartbeat['plugin_time_ms']<15000)
-                    except (ValueError,OSError,RuntimeError,KeyError,TypeError):
-                        live=False
-                    if self.epoch!=epoch:return
-                    if not live:
-                        self.clear()
-                        return
-                continue
-            last_background_check = None
             snapshot = desk.layer_context
             session = snapshot.get('session') if isinstance(snapshot, dict) and fresh(snapshot) else None
             document = snapshot.get('document_id') if session else None
@@ -327,9 +336,11 @@ class LayerMoveManager:
                 async with self.observation_lock:
                     if self.epoch != epoch:return
                     view = await self.inspect({'mode': 'target', 'session': self.original['session'],
-                        'document_id': self.original['document_id'], 'source_ids': self.sources})
+                        'document_id': self.original['document_id'], 'source_ids': self.sources,
+                        **({'marker':self.marker} if self.marker else {})})
                 if self.epoch != epoch:return
-                if view.get('changed_document'):
+                if (view.get('changed_document') or view.get('cancelled') or
+                        self.marker and view.get('marker')!=self.marker or self.interrupted(desk.layer_context)):
                     self.clear()
                     return
                 if view.get('changed_selection') is True:
@@ -361,6 +372,9 @@ class LayerMoveManager:
         self.ensure_idle()
         if self.observation_lock.locked():raise RuntimeError('正在核对图层移动目标，请稍后再试')
         desk = self.app.desktop
+        if desk.visible or not desk.photoshop_foreground or self.interrupted(desk.layer_context):
+            self.clear()
+            return
         owner, epoch, visible = self.owner, self.epoch, desk.visible
         shown, sources = self.target_revision, tuple(self.sources)
         if menu_epoch is None:menu_epoch=desk.menu_epoch
@@ -408,6 +422,10 @@ class LayerMoveManager:
                     raise RuntimeError('移动前 Photoshop 窗口已改变')
             await require_workspace()
             if not current():return
+            if self.interrupted(desk.layer_context):
+                self.clear()
+                return
+            destination={**target,'move_marker':self.marker} if self.marker else target
             self.clear()
             dispatch_epoch=self.epoch
             async def guard(bound):
@@ -420,7 +438,7 @@ class LayerMoveManager:
                     raise RuntimeError('移动前捕获的文档或图层选区已改变')
                 if published_selection_changed(desk.layer_context,target):
                     raise RuntimeError('移动前菜单或目标选区已改变')
-            result = await self.app.bridge.execute_layer_move(target, params, guard)
+            result = await self.app.bridge.execute_layer_move(destination, params, guard)
             value = json.loads(result['result'])
             if value.get('verified') is not True:raise RuntimeError('移动结果未核验')
         message = ('图层已在目标位置' if value.get('unchanged') else

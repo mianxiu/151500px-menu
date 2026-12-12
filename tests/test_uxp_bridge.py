@@ -482,7 +482,7 @@ class UxpDiscoveryTests(unittest.TestCase):
                 self.transport.call('set_label',**args)
             published.assert_called_once()
 
-    def test_layer_move_requires_169_for_observation_and_write(self):
+    def test_layer_move_requires_218_for_observation_and_write(self):
         folder=self.heartbeat(24)
         self.transport.config.write_text(json.dumps({'token':'a'*64}),'utf-8')
         self.transport.pending.storage=self.transport.storage
@@ -501,11 +501,11 @@ class UxpDiscoveryTests(unittest.TestCase):
             (folder/filename).write_text(json.dumps(response),'utf-8')
             source.replace(destination)
         with patch('backend.uxp_bridge.publish_request',side_effect=publish) as published:
-            for version in ('0.3.168','0.3.169'):
+            for version in ('0.3.168','0.3.169','0.3.217','0.3.218'):
                 path.write_text(json.dumps({**heartbeat,'probe_version':version,'session':'s'}),'utf-8')
                 for operation, params in requests:
-                    if version=='0.3.168':
-                        with self.assertRaisesRegex(RuntimeError,'0.3.169'):
+                    if version!='0.3.218':
+                        with self.assertRaisesRegex(RuntimeError,'0.3.218'):
                             self.transport.call(operation,**params)
                         published.assert_not_called()
                         self.assertIsNone(self.transport.pending.value)

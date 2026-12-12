@@ -100,7 +100,16 @@ class LayerMovePanel {
         return CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|(transparent?WS_EX_TRANSPARENT|WS_EX_LAYERED:0),
             name,L"",WS_POPUP,0,0,1,1,owner,nullptr,GetModuleHandleW(nullptr),nullptr);
     }
-    static RECT placement(RECT bounds,POINT anchor,int width,int height,int gap) {
+    static RECT placement(RECT bounds,POINT anchor,int width,int height,int gap,RECT selected={}) {
+        if(!IsRectEmpty(&selected) && width<=bounds.right-bounds.left){
+            // Keep the three-pixel sampling strip to the right of the row clear.
+            const LONG right=std::min(bounds.right,selected.right);
+            const LONG top=selected.top-gap-height,bottom=selected.bottom+gap+height;
+            if(right-width>=bounds.left && top>=bounds.top && bottom<=bounds.bottom){
+                const LONG x=std::clamp(anchor.x-width/2,bounds.left,right-width);
+                return {x,top,x+width,bottom};
+            }
+        }
         // The centre is a real hole in the window region. Reserve a full button
         // height on either side of the pointer for the selected layer.
         const int space=int(bounds.bottom-bounds.top);
@@ -270,8 +279,8 @@ class LayerMovePanel {
         resetInteraction();
         for(auto hwnd:{modeTip,choices,line})if(hwnd)ShowWindow(hwnd,SW_HIDE);
     }
-    static bool preserveChoiceAnchor(bool reanchor,bool visible,RECT placed,POINT cursor,bool overChoices,bool captured){
-        return !reanchor && visible && (captured || (overChoices && PtInRect(&placed,cursor)));
+    static bool preserveChoiceAnchor(bool reanchor,bool visible,RECT placed,POINT cursor,bool overChoices,bool captured,bool rowMoved=false){
+        return !reanchor && visible && (captured || (!rowMoved && overChoices && PtInRect(&placed,cursor)));
     }
     static void layout(bool reanchor=false){
         if(!foreground() || submitted){markedAt=0;hide();return;}
@@ -318,16 +327,25 @@ class LayerMovePanel {
         }
         SelectObject(dc,old);ReleaseDC(choices,dc);
         height=std::max(int(std::ceil(menuControlHeight*scale)),int(button.cy)+2*gap);
-        row=hover>=0 && targets.size()==1?locator.row(owner,uiTheme,false,panel):RECT{};
+        row=locator.row(owner,uiTheme,false,panel,targets.size());
         const int width=button.cx+iconSize+iconGap+int(std::ceil((figmaBasicLeftPadding+figmaBasicRightPadding)*scale));
-        const auto stack=placement(bounds,fallback,width,height,gap);
+        const int rowGap=std::max(1,int(std::lround(menuCompactGap*scale)));
+        const auto stack=placement(bounds,fallback,width,height,IsRectEmpty(&row)?gap:rowGap,row);
         if(IsRectEmpty(&stack)){ShowWindow(choices,SW_HIDE);ShowWindow(line,SW_HIDE);resetTip();return;}
         RECT placed{},withinWorkspace{};POINT cursor{};
         const bool visible=IsWindowVisible(choices) && GetWindowRect(choices,&placed) && IntersectRect(&withinWorkspace,&bounds,&placed);
         if(!visible && GetCapture()==choices)resetInteraction();
         const bool overChoices=visible && GetCursorPos(&cursor) && WindowFromPoint(cursor)==choices;
-        if(!preserveChoiceAnchor(reanchor,visible,placed,cursor,overChoices,GetCapture()==choices))
+        // A newly resolved row replaces the pointer fallback even on hover.
+        // While pressed, defer the correction until mouse capture ends.
+        const bool moved=!IsRectEmpty(&row) && !EqualRect(&stack,&placed);
+        if(!preserveChoiceAnchor(reanchor,visible,placed,cursor,overChoices,GetCapture()==choices,moved)){
             place(choices,stack.left,stack.top,width,stack.bottom-stack.top);
+            if(moved)InvalidateRect(choices,nullptr,FALSE);
+            if(moved && hover>=0){
+                hover=-1;resetTip();
+            }
+        }
         GetWindowRect(choices,&group);
         avoid=IsRectEmpty(&row)?RECT{}:panel;
         updateTip();
@@ -509,6 +527,14 @@ public:
             if(!good || PtInRect(&upper,mid) || PtInRect(&lower,mid) ||
                !PtInRect(&upper,{w/2,h/2}) || !PtInRect(&lower,{w/2,h*3+h/2}))return false;
             const RECT work{-1920,0,0,1080};
+            const RECT selected{-600,400,-10,400+37*edge};
+            const auto aboveRow=placement(work,{-450,selected.top+1},w,h,4*edge,selected);
+            const auto belowRow=placement(work,{-450,selected.bottom-1},w,h,4*edge,selected);
+            if(!EqualRect(&aboveRow,&belowRow) || aboveRow.top+h!=selected.top-4*edge ||
+               aboveRow.bottom-h!=selected.bottom+4*edge || aboveRow.left+w/2!=-450)return false;
+            const RECT scrolled{-600,300,-10,300+37*edge};
+            const auto shifted=placement(work,{-12,515},w,h,4*edge,scrolled);
+            if(shifted.right>scrolled.right || shifted.top!=aboveRow.top-100 || shifted.bottom!=aboveRow.bottom-100)return false;
             const RECT centred=placement(work,{-450,515},w,h,6*edge);
             if(centred.left+w/2!=-450 || centred.top+2*h!=515)return false;
             for(POINT corner:{POINT{-1,0},POINT{-1920,1079}}){
@@ -531,6 +557,8 @@ public:
         const RECT fallbackArea{3430,1416,3631,1610};
         const POINT pressedAt{3530,1464},outside{2700,1190};
         return preserveChoiceAnchor(false,true,fallbackArea,pressedAt,true,false) &&
+            !preserveChoiceAnchor(false,true,fallbackArea,pressedAt,true,false,true) &&
+            preserveChoiceAnchor(false,true,fallbackArea,pressedAt,true,true,true) &&
             preserveChoiceAnchor(false,true,fallbackArea,outside,false,true) &&
             !preserveChoiceAnchor(false,true,fallbackArea,outside,false,false) &&
             !preserveChoiceAnchor(false,true,fallbackArea,pressedAt,false,false) &&
@@ -547,7 +575,7 @@ public:
         for(auto pixels:{&locator.strip,&locator.edge}){
             pixels->reset();if(pixels->dc){DeleteDC(pixels->dc);pixels->dc=nullptr;}
         }
-        locator.sampledAt=0;
+        locator.sampledAt=0;row={};
     }
     static void update(const Json& event){
         const auto phase=event.at("phase").get<std::string>();
@@ -572,7 +600,7 @@ public:
         const bool reanchor=submitted || !epoch || nextEpoch!=epoch || nextTarget!=target || nextTargets!=targets ||
             before!=allowed[0] || after!=allowed[1];
         if(reanchor){
-            resetInteraction();locator.sampledAt=0;markedAt=GetTickCount64();
+            resetInteraction();locator.sampledAt=0;row={};markedAt=GetTickCount64();
             RECT rect{};GetWindowRect(owner,&rect);
             if(!GetCursorPos(&fallback) || !PtInRect(&rect,fallback))
                 fallback={(rect.left+rect.right)/2,(rect.top+rect.bottom)/2};

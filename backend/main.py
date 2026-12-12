@@ -743,6 +743,10 @@ class Application(web.Application):
             raise
 
     async def dispatch(self, action, args, *, clipboard_context=None):
+        if action in ('panel.open','panel.context','panel.toggle','panel.hold_begin','menu.tools.open',
+                      'layers.focus','action.execute','document.new','text.replace','text.split','stability.start'):
+            move=getattr(self,'layer_move',None)
+            if move:move.before_action(args.get('name') if action=='action.execute' else action)
         if getattr(self,'closing',False) is True and action not in ('status','tasks.list','tasks.get','logs.read','application.update.status'):
             raise RuntimeError('服务正在退出，本次操作未接受')
         if getattr(self,'updating',False) is True and action not in ('status','tasks.list','tasks.get','logs.read','application.update.status'):
@@ -1348,6 +1352,8 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             mapping['tools.search']='menu.tools.open'
             mapping.update({name:name for name in ('menu.tools.open','menu.tools.request','menu.tools.preview','menu.tools.preferences')})
             mapping['document.new'] = 'document.new'
+            move=getattr(app,'layer_move',None)
+            if move:move.before_action(action)
             if action=='text.thumbnail':
                 if not getattr(app,'menu_tools',None):
                     from .menu_tools import MenuTools

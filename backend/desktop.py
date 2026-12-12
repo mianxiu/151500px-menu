@@ -564,6 +564,9 @@ class Desktop:
                 elif event.get('type') == 'panel.click':
                     if self.panel_context:
                         self.panel_context.record_click(event['hwnd'], event['root'])
+                        owner,epoch=getattr(self,'layer_move_binding',(0,0))
+                        if owner and self.panel_context.describe(event['hwnd'],owner)!='layers':
+                            self.notify({'action':'layer.move.cancel','params':{'epoch':epoch}})
                     if self.input_language:self.input_language.click(event['hwnd'],event['root'])
                     if self.input_focus:self.input_focus.click(event['hwnd'],event['root'],event.get('input_epoch'))
                 elif event.get('type') == 'text.thumbnail':
@@ -1933,6 +1936,20 @@ class Desktop:
         except Exception:
             logging.debug('Document caption unavailable', exc_info=True)
 
+    def _dismiss_layer_tooltip(self,root):
+        # The PS layer-name tooltip can stay topmost while our no-activate
+        # menu is displayed. Never dismiss another app's or a dialog's tip.
+        try:
+            import win32process
+            gui=self.gui
+            tip=gui.FindWindowEx(0,0,'PSToolTip',None)
+            if (tip and gui.IsWindowVisible(tip) and gui.GetWindow(tip,4)==root and
+                    gui.GetClassName(root)=='Photoshop' and gui.GetClassName(tip)=='PSToolTip' and
+                    win32process.GetWindowThreadProcessId(tip)[1]==win32process.GetWindowThreadProcessId(root)[1]):
+                ctypes.windll.user32.ShowWindowAsync(W.HWND(tip),0)
+        except Exception:
+            logging.debug('Photoshop layer tooltip unavailable',exc_info=True)
+
     @window_transition
     def _open(self, context=False, hold=False, origin=None, _inspection=None, keyboard_anchor=False, clipboard_only=False, *, activate=True):
         open_started = time.perf_counter()
@@ -1953,6 +1970,7 @@ class Desktop:
         root = workspace_root(self.gui, hwnd)
         rect = self.gui.GetWindowRect(root)
         host_rect = rect
+        if not _inspection:self._dismiss_layer_tooltip(root)
         hovered = self.gui.WindowFromPoint(cursor)
         over_workspace = workspace_root(self.gui, hovered) == root
         if over_workspace:
