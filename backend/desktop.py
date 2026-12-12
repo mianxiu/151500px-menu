@@ -565,7 +565,9 @@ class Desktop:
                     if self.panel_context:
                         self.panel_context.record_click(event['hwnd'], event['root'])
                         owner,epoch=getattr(self,'layer_move_binding',(0,0))
-                        if owner and self.panel_context.describe(event['hwnd'],owner)!='layers':
+                        # The Photoshop frame itself handles moving the window.
+                        # Canvas, tool and panel children retain their action guards.
+                        if owner and event['hwnd']!=owner and self.panel_context.describe(event['hwnd'],owner)!='layers':
                             self.notify({'action':'layer.move.cancel','params':{'epoch':epoch}})
                     if self.input_language:self.input_language.click(event['hwnd'],event['root'])
                     if self.input_focus:self.input_focus.click(event['hwnd'],event['root'],event.get('input_epoch'))

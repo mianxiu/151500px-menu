@@ -241,7 +241,9 @@ class LayerMoveManager:
             self.marker=view.get('marker')
             self.marked_at=view.get('marked_at_ms',0)
             self.owner, self.original = ticket[0], target
-            self.emit('waiting')
+            selected = len(target['layer_ids'])
+            self.emit('waiting', source_count=selected,
+                      source_name=view.get('target_name','') if selected==1 else '')
             wake = asyncio.Event()
             loop = asyncio.get_running_loop()
             self.app.desktop.layer_move_wake = lambda: loop.call_soon_threadsafe(wake.set)

@@ -17,14 +17,21 @@ def tools_panel_source():
 
 
 class MenuUiContractTests(unittest.TestCase):
-    def test_move_tips_share_feedback_position_and_menu_hover_timing(self):
+    def test_move_has_one_bottom_hint_and_shared_disabled_hover_timing(self):
         panel = (NATIVE / 'LayerMovePanel.h').read_text('utf-8')
         feedback = (NATIVE / 'PreviewPendingHint.h').read_text('utf-8')
-        for shared in ('menuFeedbackBounds(', 'menuFeedbackDurationMs', 'menuTipPaddingPixels(',
+        for shared in ('menuTipPaddingPixels(',
                        'menuTipFontPixels(', 'menuTipBackground', 'menuTipText'):
             self.assertIn(shared, panel)
             self.assertIn(shared, feedback)
         self.assertIn('HoverTipState', panel)
+        self.assertNotIn('menuFeedbackBounds(',panel)
+        self.assertNotIn('menuFeedbackDurationMs',panel)
+        self.assertIn('请选择目标图层',panel)
+        self.assertIn('canvas.bottom-h-pad',panel)
+        self.assertIn('allowed[index] || reasons[index].empty()',panel)
+        self.assertIn('marker=make(true)',panel)
+        self.assertIn('hwnd==marker || hwnd==tip)return HTTRANSPARENT',panel)
         self.assertIn('TipVisual', panel)
         self.assertIn('tip=make(true)', panel)
         self.assertIn('hwnd==tip)return HTTRANSPARENT', panel)

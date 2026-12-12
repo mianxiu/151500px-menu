@@ -84,7 +84,8 @@ struct GradientLayerTint {
             if(std::abs(int((pixel>>shift)&255)-int((reference>>shift)&255))>2)return false;
         return true;
     }
-    static Band selected(const uint32_t* pixels,int height,int minimum,int maximum,uint32_t gray,uint32_t blue,size_t expected=1){
+    static Band selected(const uint32_t* pixels,int height,int minimum,int maximum,uint32_t gray,uint32_t blue,
+                         size_t expected=1,std::vector<Band>* rows=nullptr){
         Band range{};
         size_t count=0;
         const auto matches=[&](int y,uint32_t color){return nearColor(pixels[y*3],color) &&
@@ -96,6 +97,7 @@ struct GradientLayerTint {
             do{++y;}while(y<height && matches(y,color));
             if(y-first<minimum)continue;
             if(y-first>maximum || ++count>expected)return {};
+            if(rows)rows->push_back({first,y,color});
             if(count==1)range={first,y,color};
             else range.bottom=y;
         }
@@ -109,7 +111,16 @@ struct GradientLayerTint {
     bool retainsRow(const RECT& panel,ULONGLONG now) const{
         return paintedAt && now-paintedAt<=220 && view==paintedView && bar==paintedBar && EqualRect(&panel,&paintedPanel);
     }
-    RECT row(HWND owner,const std::string& theme,bool preview,RECT& panel,size_t expected=1){
+    bool moveEdgesVisible(const RECT& r) const{
+        for(LONG y:{r.top+1,r.bottom-2}){
+            HWND at=WindowFromPoint({r.left+1,y});
+            if(at!=view && !IsChild(view,at))return false;
+        }
+        return true;
+    }
+    RECT row(HWND owner,const std::string& theme,bool preview,RECT& panel,size_t expected=1,
+             std::vector<Band>* rows=nullptr,bool moving=false){
+        if(rows)rows->clear();
         RECT client{},scroll{};
         POINT origin{};
         if(!find(owner) || !GetClientRect(view,&client) || !ClientToScreen(view,&origin) ||
@@ -122,9 +133,9 @@ struct GradientLayerTint {
         panel={origin.x,scroll.top,scroll.left,scroll.bottom};
         const int n=theme=="light"?0:theme=="light-gray"?1:theme=="dark-gray"?2:3;
         const auto now=GetTickCount64();
-        if(sampledAt && now-sampledAt<300 && sampledCount==expected && sampledTheme==n && sampledPreview==preview &&
+        if(!rows && sampledAt && now-sampledAt<300 && sampledCount==expected && sampledTheme==n && sampledPreview==preview &&
            sampledView==view && sampledBar==bar && EqualRect(&panel,&sampledPanel)){
-            return !IsRectEmpty(&sampledRow) && visibleRow(sampledRow,panel,preview)?sampledRow:RECT{};
+            return !IsRectEmpty(&sampledRow) && (moving?moveEdgesVisible(sampledRow):visibleRow(sampledRow,panel,preview))?sampledRow:RECT{};
         }
         sampledAt=now;sampledTheme=n;sampledPreview=preview;sampledPanel=panel;sampledView=view;sampledBar=bar;
         sampledRow={};sampledCount=expected;
@@ -134,11 +145,13 @@ struct GradientLayerTint {
         if(!source)return {};
         RECT result{};
         // shortcut: recognize the four shipped themes, missing or modified styles leave the row untouched.
-        if(strip.read(source,right-3,top,3,height)){
-            const auto band=selected(strip.data,height,MulDiv(8,dpi,96),MulDiv(96,dpi,96),gray[n],blue[n],expected);
+        const auto sample=[&](int end){
+            if(rows)rows->clear();
+            if(end<3 || !strip.read(source,end-3,top,3,height))return;
+            const auto band=selected(strip.data,height,MulDiv(8,dpi,96),MulDiv(96,dpi,96),gray[n],blue[n],expected,rows);
             const auto start=[&](int y,uint32_t color){
-                if(!edge.read(source,0,top+y,right,1))return -1;
-                int left=right;
+                if(!edge.read(source,0,top+y,end,1))return -1;
+                int left=end;
                 while(left>0 && nearColor(edge.data[left-1],color))--left;
                 return left;
             };
@@ -149,9 +162,24 @@ struct GradientLayerTint {
                    (expected==1 || start(band.bottom-1,strip.data[(band.bottom-1)*3])==left))
                     result={origin.x+left,scroll.top+band.top,scroll.left-3,scroll.top+band.bottom};
             }
-        }
+        };
+        sample(right);
+        // A floating Photoshop palette may cover the scrollbar and the
+        // rightmost pixels. Try the narrow gutter just past the eye column.
+        if(moving && IsRectEmpty(&result))sample(MulDiv(31,dpi,96)+3);
         ReleaseDC(view,source);
-        if(!IsRectEmpty(&result) && !visibleRow(result,panel,preview))return {};
+        if(!IsRectEmpty(&result)){
+            if(!moving && !visibleRow(result,panel,preview))return {};
+            if(moving){
+                if(!moveEdgesVisible(result))return {};
+                for(LONG y:{result.top+1,result.bottom-2}){
+                    const HWND at=WindowFromPoint({result.right+1,y});
+                    RECT cover{};
+                    if(at && at!=view && !IsChild(view,at) && GetWindowRect(GetAncestor(at,GA_ROOT),&cover) &&
+                       cover.left>result.left)result.right=std::min(result.right,cover.left-3);
+                }
+            }
+        }
         return sampledRow=result;
     }
     void update(HWND editor,HWND owner,const std::string& theme,COLORREF color,bool preview){

@@ -73,6 +73,8 @@ class LayerMoveTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mark_rearm_cancel_and_only_matching_click_dispatches(self):
         await self.mark()
+        event=self.desktop._send_menu_event.call_args.args[0]
+        self.assertEqual((event['count'],event['source_count'],event['source_name']),(1,2,''))
         epoch=self.manager.epoch
         self.assertTrue(self.desktop.layer_move_active)
         self.assertEqual(self.desktop.layer_move_binding,(123,epoch))
@@ -94,6 +96,17 @@ class LayerMoveTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.desktop.layer_move_active)
         self.assertEqual(self.desktop.layer_move_binding,(0,0))
         self.assertIsNone(self.desktop.layer_move_wake)
+
+    async def test_source_hint_uses_only_the_original_mark_read(self):
+        self.markView=view(selection(7,1),[1])
+        self.desktop.layer_context={**self.markView['target'],'plugin_time_ms':time.time()*1000}
+        await self.mark()
+        event=self.desktop._send_menu_event.call_args.args[0]
+        self.assertEqual((event['source_count'],event['source_name']),(1,'B'))
+        self.manager.publish_target(self.targetView)
+        self.manager.retire_target()
+        self.assertNotIn('source_count',self.desktop._send_menu_event.call_args.args[0])
+        self.app.bridge.transport.call.assert_called_once()
 
     async def test_layer_publication_wakes_current_mark_without_poll_timeout(self):
         await self.mark()

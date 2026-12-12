@@ -7,13 +7,18 @@ class LayerMovePanel {
     inline static RECT row{};
     inline static POINT fallback{};
     inline static Json targets=Json::array();
-    inline static std::string caption, reasons[2];
+    inline static std::string reasons[2];
+    inline static std::wstring sourceLabel;
+    inline static HWND marker=nullptr,sourceView=nullptr,sourceBar=nullptr;
+    inline static RECT sourcePanel{},sourceScroll{};
+    inline static SCROLLINFO sourceInfo{};
+    inline static std::vector<GradientLayerTint::Band> sourceRows;
+    inline static int markerLeft=0,markerDpi=0,markerOffset=0;
     inline static HFONT tipFont=nullptr;
     inline static int tipPixels=0,dpi=96,pad=0;
-    inline static RECT work{},group{},avoid{};
+    inline static RECT work{},group{},avoid{},lastOwner{};
     inline static HoverTipState timing;
     inline static TipVisual visual;
-    inline static ULONGLONG markedAt=0;
     inline static HFONT font=nullptr;
     inline static int epoch=0,hover=-1,pressed=-1,pixels=0,height=0;
     inline static int border=1,iconSize=0,iconGap=0;
@@ -141,6 +146,80 @@ class LayerMovePanel {
         if(!ok && upper)DeleteObject(upper);
         return ok?upper:nullptr;
     }
+    // One transparent region for the entire cut selection, including gaps.
+    // Sample the source once, never infer it from the next highlighted target.
+    static bool scrollState(HWND bar,SCROLLINFO& info){
+        info={sizeof(SCROLLINFO),SIF_RANGE|SIF_PAGE|SIF_POS};
+        DWORD_PTR read=0;
+        return SendMessageTimeoutW(bar,SBM_GETSCROLLINFO,0,reinterpret_cast<LPARAM>(&info),
+            SMTO_ABORTIFHUNG|SMTO_BLOCK,16,&read) && read && info.nPage;
+    }
+    static bool offsetForScroll(const SCROLLINFO& initial,const SCROLLINFO& current,int pixels,int& offset){
+        if(!initial.nPage || current.nMin!=initial.nMin || current.nMax!=initial.nMax ||
+                current.nPage!=initial.nPage || pixels<=0)return false;
+        offset=MulDiv(initial.nPos-current.nPos,pixels,int(initial.nPage));
+        return true;
+    }
+    static void hideMarker(){
+        if(marker && IsWindowVisible(marker))ShowWindow(marker,SW_HIDE);
+    }
+    static void positionMarker(int offset,bool moved=false){
+        if(!marker || (!moved && offset==markerOffset && IsWindowVisible(marker)))return;
+        const int width=std::max(2,MulDiv(3,markerDpi,96));
+        const int inset=std::max(1,MulDiv(4,markerDpi,96));
+        const int extent=sourcePanel.bottom-sourcePanel.top;
+        HRGN region=CreateRectRgn(0,0,0,0);
+        if(!region){hideMarker();return;}
+        bool any=false;
+        for(const auto& band:sourceRows){
+            const int top=std::max(0,band.top+offset+inset),bottom=std::min(extent,band.bottom+offset-inset);
+            if(bottom-top<width)continue;
+            HRGN piece=CreateRoundRectRgn(0,top,width+1,bottom+1,width,width);
+            const bool ok=piece && CombineRgn(region,region,piece,RGN_OR)!=ERROR;
+            if(piece)DeleteObject(piece);
+            if(!ok){any=false;break;}
+            any=true;
+        }
+        if(!any || !SetWindowRgn(marker,region,FALSE)){DeleteObject(region);hideMarker();return;}
+        markerOffset=offset;
+        SetWindowPos(marker,HWND_TOP,markerLeft-width,sourcePanel.top,width,extent,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        InvalidateRect(marker,nullptr,FALSE);
+    }
+    static void captureSource(size_t count){
+        hideMarker();sourceRows.clear();
+        if(!count || count>512)return;
+        const auto selected=locator.row(owner,uiTheme,false,sourcePanel,count,&sourceRows,true);
+        if(IsRectEmpty(&selected) || sourceRows.size()!=count || !GetWindowRect(locator.bar,&sourceScroll) ||
+           !scrollState(locator.bar,sourceInfo)){
+            sourceRows.clear();return;
+        }
+        sourceView=locator.view;sourceBar=locator.bar;
+        markerLeft=selected.left;markerDpi=dpi;
+        if(!marker){
+            marker=make(true);
+            if(!marker){sourceRows.clear();return;}
+            SetWindowTextW(marker,L"PhotoshopMenu.LayerMove.Source");
+            SetLayeredWindowAttributes(marker,0,255,LWA_ALPHA);
+        }
+        positionMarker(0);
+    }
+    static void refreshSource(){
+        if(sourceRows.empty())return;
+        RECT scroll{};POINT origin{};SCROLLINFO current{};int offset=0;
+        if(markerDpi!=dpi || !IsWindowVisible(sourceView) || GetAncestor(sourceView,GA_ROOTOWNER)!=owner ||
+           GetParent(sourceBar)!=sourceView || !GetWindowRect(sourceBar,&scroll) || !ClientToScreen(sourceView,&origin)){
+            hideMarker();sourceRows.clear();return;
+        }
+        if(!scrollState(sourceBar,current)){hideMarker();return;}
+        if(!offsetForScroll(sourceInfo,current,sourceScroll.bottom-sourceScroll.top,offset)){
+            hideMarker();sourceRows.clear();return;
+        }
+        const bool moved=!EqualRect(&scroll,&sourceScroll) || origin.x!=sourcePanel.left;
+        markerLeft+=origin.x-sourcePanel.left;
+        sourcePanel={origin.x,scroll.top,scroll.left,scroll.bottom};
+        sourceScroll=scroll;
+        positionMarker(offset,moved);
+    }
     static void showMode(){
         RECT canvas{};
         EnumChildWindows(owner,[](HWND child,LPARAM data)->BOOL{
@@ -209,17 +288,17 @@ class LayerMovePanel {
     static void updateTip(){
         if(!tip)return;
         const auto now=GetTickCount64();
-        if(!foreground() || submitted || pressed>=0 || (GetAsyncKeyState(VK_LBUTTON)&0x8000)){
-            if(!target)markedAt=0;
+        if(!target || !foreground() || submitted || pressed>=0 || (GetAsyncKeyState(VK_LBUTTON)&0x8000)){
             resetTip();return;
         }
         int part=-1;
-        if(target){
+        {
             POINT cursor{};ChoiceFocus current{};HWND capture=nullptr;
             if(!IsWindowVisible(choices) || !GetCursorPos(&cursor) || WindowFromPoint(cursor)!=choices ||
                !sampleChoiceFocus(choices,current,capture) || capture){resetTip();return;}
             ScreenToClient(choices,&cursor);
             const int index=hit(choices,cursor);
+            if(index<0 || allowed[index] || reasons[index].empty()){resetTip();return;}
             part=timing.update(index,1,now,false,true);
             if(part<0){
                 visual.reset();ShowWindow(tip,SW_HIDE);
@@ -227,11 +306,8 @@ class LayerMovePanel {
                 else SetTimer(tip,1,USER_TIMER_MINIMUM,nullptr);
                 return;
             }
-        }else if(!markedAt || now-markedAt>=menuFeedbackDurationMs){
-            resetTip();return;
         }
-        const std::string label=part<0?caption:(!allowed[part] && !reasons[part].empty())?
-            reasons[part]:caption+(part?"下方":"上方");
+        const auto& label=reasons[part];
         const auto value=wide(label);
         HDC dc=GetDC(tip);auto prior=SelectObject(dc,tipFont);SIZE size{};
         GetTextExtentPoint32W(dc,value.c_str(),int(value.size()),&size);
@@ -239,7 +315,7 @@ class LayerMovePanel {
         const int w=std::min({int(size.cx)+2*pad,MulDiv(300,dpi,96),int(work.right-work.left)});
         const int h=std::max(int(size.cy)+2*pad,MulDiv(int(menuControlHeight),dpi,96));
         if(w<=2*pad || h>work.bottom-work.top){resetTip();return;}
-        RECT area=target?hoverBounds(group,work,avoid,w,h,pad):menuFeedbackBounds(fallback,work,w,h,dpi);
+        RECT area=hoverBounds(group,work,avoid,w,h,pad);
         if(IsRectEmpty(&area)){resetTip();return;}
         // Never animate through the buttons when a screen edge changes the preferred side.
         if(visual.ready && (visual.to.y!=area.top || visual.to.w!=area.bottom ||
@@ -249,8 +325,7 @@ class LayerMovePanel {
         const auto r=visual.bounds;
         place(tip,int(std::lround(r.x)),int(std::lround(r.y)),int(std::lround(r.z-r.x)),h);
         InvalidateRect(tip,nullptr,FALSE);
-        if(!target)SetTimer(tip,1,UINT(std::min<ULONGLONG>(150,menuFeedbackDurationMs-(now-markedAt))),nullptr);
-        else if(timing.shown!=timing.pending || visual.blend<1)SetTimer(tip,1,USER_TIMER_MINIMUM,nullptr);
+        if(timing.shown!=timing.pending || visual.blend<1)SetTimer(tip,1,USER_TIMER_MINIMUM,nullptr);
         else KillTimer(tip,1);
     }
     static void drawTip(HDC dc,RECT r){
@@ -277,14 +352,21 @@ class LayerMovePanel {
     }
     static void hide(){
         resetInteraction();
+        hideMarker();
         for(auto hwnd:{modeTip,choices,line})if(hwnd)ShowWindow(hwnd,SW_HIDE);
     }
     static bool preserveChoiceAnchor(bool reanchor,bool visible,RECT placed,POINT cursor,bool overChoices,bool captured,bool rowMoved=false){
         return !reanchor && visible && (captured || (!rowMoved && overChoices && PtInRect(&placed,cursor)));
     }
     static void layout(bool reanchor=false){
-        if(!foreground() || submitted){markedAt=0;hide();return;}
+        if(!foreground() || submitted){hide();return;}
         RECT bounds{},panel{};GetWindowRect(owner,&bounds);
+        if(!reanchor && !IsRectEmpty(&lastOwner) && !EqualRect(&bounds,&lastOwner)){
+            fallback.x+=bounds.left-lastOwner.left;
+            fallback.y+=bounds.top-lastOwner.top;
+            lastModeLayout=0;
+        }
+        lastOwner=bounds;
         HMONITOR monitor=MonitorFromPoint(fallback,MONITOR_DEFAULTTONEAREST);
         MONITORINFO info{sizeof(info)};
         if(GetMonitorInfoW(monitor,&info)){
@@ -327,7 +409,7 @@ class LayerMovePanel {
         }
         SelectObject(dc,old);ReleaseDC(choices,dc);
         height=std::max(int(std::ceil(menuControlHeight*scale)),int(button.cy)+2*gap);
-        row=locator.row(owner,uiTheme,false,panel,targets.size());
+        row=locator.row(owner,uiTheme,false,panel,targets.size(),nullptr,true);
         const int width=button.cx+iconSize+iconGap+int(std::ceil((figmaBasicLeftPadding+figmaBasicRightPadding)*scale));
         const int rowGap=std::max(1,int(std::lround(menuCompactGap*scale)));
         const auto stack=placement(bounds,fallback,width,height,IsRectEmpty(&row)?gap:rowGap,row);
@@ -400,7 +482,7 @@ class LayerMovePanel {
         const POINT p={short(LOWORD(lp)),short(HIWORD(lp))};
         switch(msg){
         case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
-        case WM_NCHITTEST:if(hwnd==modeTip || hwnd==line || hwnd==tip)return HTTRANSPARENT;break;
+        case WM_NCHITTEST:if(hwnd==modeTip || hwnd==line || hwnd==marker || hwnd==tip)return HTTRANSPARENT;break;
         case WM_TIMER:
             if(hwnd==tip){updateTip();return 0;}
             if(hwnd==choices && wp==choiceCaptureTimer){
@@ -408,7 +490,10 @@ class LayerMovePanel {
                         (GetAsyncKeyState(VK_LBUTTON)&0x8000))observeChoiceCapture(hwnd,true);
                 else KillTimer(hwnd,choiceCaptureTimer);
                 if(!choicePress.down || choicePress.captured)KillTimer(hwnd,choiceCaptureTimer);
-            }else layout();
+            }else{
+                layout();
+                if(hwnd==modeTip && !submitted && foreground())refreshSource();
+            }
             return 0;
         case WM_MOUSEMOVE:
             if(hwnd==choices){
@@ -500,6 +585,7 @@ class LayerMovePanel {
             PAINTSTRUCT paint{};HDC dc=BeginPaint(hwnd,&paint);
             RECT r{};GetClientRect(hwnd,&r);
             if(hwnd==tip){drawTip(dc,r);EndPaint(hwnd,&paint);return 0;}
+            if(hwnd==marker){fill(dc,r,menuTipBackground&0xffffff);EndPaint(hwnd,&paint);return 0;}
             if(hwnd==line){fill(dc,r,color(ImGuiCol_NavCursor));EndPaint(hwnd,&paint);return 0;}
             fill(dc,r,color(ImGuiCol_Border));
             auto old=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);
@@ -552,8 +638,11 @@ public:
         const auto below=hoverBounds({0,0,180,60},{0,0,180,150},{},150,40,6);
         if(above.left!=-480 || above.bottom!=294 || wide.right>panel.left-6 ||
            side.right>-506 || below.top!=66 || below.left!=15)return false;
-        const auto mark=menuFeedbackBounds({-10,1060},desktop,180,40,192);
-        if(mark.right!=0 || mark.bottom!=1080)return false;
+        SCROLLINFO first{},next{};int delta=0;
+        first.nPage=800;first.nMax=2400;first.nPos=100;next=first;next.nPos=141;
+        if(!offsetForScroll(first,next,1600,delta) || delta!=-82)return false;
+        next.nMax--;
+        if(offsetForScroll(first,next,1600,delta))return false;
         const RECT fallbackArea{3430,1416,3631,1610};
         const POINT pressedAt{3530,1464},outside{2700,1190};
         return preserveChoiceAnchor(false,true,fallbackArea,pressedAt,true,false) &&
@@ -567,15 +656,15 @@ public:
     }
     static void clear(){
         resetInteraction();submitted=target=false;
-        for(auto hwnd:{tip,line,choices,modeTip})if(hwnd)DestroyWindow(hwnd);
+        for(auto hwnd:{tip,line,choices,modeTip,marker})if(hwnd)DestroyWindow(hwnd);
         tip=line=choices=modeTip=owner=nullptr;
-        markedAt=0;
+        marker=sourceBar=sourceView=nullptr;sourceRows.clear();sourceLabel.clear();
         if(tipFont){DeleteObject(tipFont);tipFont=nullptr;}
         if(font){DeleteObject(font);font=nullptr;}
         for(auto pixels:{&locator.strip,&locator.edge}){
             pixels->reset();if(pixels->dc){DeleteDC(pixels->dc);pixels->dc=nullptr;}
         }
-        locator.sampledAt=0;row={};
+        locator.sampledAt=0;row={};lastOwner={};
     }
     static void update(const Json& event){
         const auto phase=event.at("phase").get<std::string>();
@@ -600,7 +689,7 @@ public:
         const bool reanchor=submitted || !epoch || nextEpoch!=epoch || nextTarget!=target || nextTargets!=targets ||
             before!=allowed[0] || after!=allowed[1];
         if(reanchor){
-            resetInteraction();locator.sampledAt=0;row={};markedAt=GetTickCount64();
+            resetInteraction();locator.sampledAt=0;row={};lastModeLayout=0;
             RECT rect{};GetWindowRect(owner,&rect);
             if(!GetCursorPos(&fallback) || !PtInRect(&rect,fallback))
                 fallback={(rect.left+rect.right)/2,(rect.top+rect.bottom)/2};
@@ -610,12 +699,18 @@ public:
         allowed[0]=before;allowed[1]=after;
         reasons[0]=event.value("reason_before",std::string());
         reasons[1]=event.value("reason_after",std::string());
-        const auto count=std::to_string(event.at("count").get<int>());
-        const auto destination=targets.size()>1?std::to_string(targets.size())+" 个目标图层":
-            "「"+event.value("target_name",std::string())+"」";
-        modeLabel=L"移动模式 · 已标记 "+wide(count)+L" 层 · 右键取消";
-        caption=target?"移动 "+count+" 层到 "+destination:"已标记 "+count+" 层 · 请选择目标图层";
+        if(event.contains("source_count")){
+            sourceLabel=L"已标记 "+std::to_wstring(event.at("count").get<int>())+L" 层";
+            auto text=wide(event.value("source_name",std::string()));
+            if(text.size()>14){
+                text.resize(IS_HIGH_SURROGATE(text[13])?13:14);
+                text+=L"…";
+            }
+            if(!text.empty())sourceLabel+=L"「"+text+L"」";
+        }
+        modeLabel=L"移动模式 · "+sourceLabel+(target?L" · 选择上方或下方":L" · 请选择目标图层")+L" · 右键取消";
         layout(reanchor);
+        if(event.contains("source_count") && foreground())captureSource(event.at("source_count").get<size_t>());
         InvalidateRect(modeTip,nullptr,FALSE);InvalidateRect(choices,nullptr,FALSE);
     }
 };
