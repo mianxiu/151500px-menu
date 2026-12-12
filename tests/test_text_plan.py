@@ -5,6 +5,21 @@ from backend.text_tools import mapped_parameters
 
 
 class TextPlanTests(unittest.TestCase):
+    def test_utf16_identity_and_mixed_line_endings(self):
+        from backend.text_plan import mapping
+        self.assertEqual(mapping('甲😀\r乙','甲😀\n乙'),list(range(6)))
+        self.assertEqual(mapping('甲😀\r\n乙','甲😀\n乙'),[0,1,2,3,5,6])
+        self.assertEqual(mapping('甲😀\r\n乙','甲😀X\n乙'),[0,1,2,3,3,5,6])
+
+    def test_no_diff_list_does_not_launch_worker(self):
+        from unittest.mock import patch
+        args=dict(revision='r',draft='甲😀\n乙',operation='list',kind='numbered',marker='auto',
+                  custom_marker='',numbering='decimal',start='3')
+        with patch('backend.text_plan._Evaluator',side_effect=AssertionError('unexpected worker')):
+            self.assertEqual(evaluate('甲😀\r乙',args),compute('甲😀\r乙',args))
+            args['source_origins']=[0,1,1,1,2,3]
+            self.assertEqual(evaluate('甲\r乙',args),compute('甲\r乙',args))
+
     def find_change(self, source, query, replacement, scope=None, current=False, draft=None, **options):
         params={'revision':'r','operation':'find-change','draft':source if draft is None else draft,
                 'find':query,'replacement':replacement,'regex':False,'ignore_case':False,

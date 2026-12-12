@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import math
+from bisect import bisect_right
 from functools import lru_cache
 from xml.dom import Node, minidom
 from .text_plan import compute, list_marker_end, normalize, parameters, units
@@ -78,9 +79,11 @@ def format_parameters(value):
 
 def formatting(value,origins,current,raw,enabled, *, changed=None):
     base=layout(raw) or paragraphs(current);rows=[];start=0;symbols=set()
+    ends=[row['to'] for row in base]
     for index,line in enumerate(value.split('\r')):
         end=start+units(line)+1
-        origin=origins[start];source=next((row for row in base if row['from']<=origin<row['to']),base[-1])
+        origin=origins[start]
+        source=base[min(bisect_right(ends,origin),len(base)-1)] if origin>=0 else base[-1]
         marker_start=len(line)-len(line.lstrip())
         if changed is None:
             marker_end=list_marker_end(line,marker_start,len(line)) if enabled else marker_start

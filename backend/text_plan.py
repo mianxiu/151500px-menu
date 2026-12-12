@@ -68,6 +68,7 @@ def matching_pattern(params):
 
 def find_byte_offsets(draft):
     """Map Python match boundaries back to the original UTF-8 draft bytes."""
+    if draft.isascii() and '\r\n' not in draft:return range(len(draft)+1)
     offsets=[0];previous_cr=False
     for char in draft:
         if char=='\n' and previous_cr:
@@ -87,17 +88,29 @@ def _find_matches(params):
     return {'count': len(matches), 'matches': matches}
 
 
+def _unit_offsets(text):
+    """UTF-16 boundaries for validated input, without encoding every character."""
+    if len(text)==units(text):return range(len(text)+1)
+    offsets=[0]
+    for char in text:offsets.append(offsets[-1]+(2 if ord(char)>0xffff else 1))
+    return offsets
+
+
 def mapping(source,text):
+    if '\r\n' not in source and source.replace('\r','\n')==text:
+        return list(range(units(source)+1))
     normalized=[];positions=[];offset=0;skip=False
     for char in source:
         if skip and char=='\n':offset+=1;skip=False;continue
         normalized.append('\n' if char=='\r' else char);positions.append(offset)
-        offset+=units(char);skip=char=='\r'
+        offset+=2 if ord(char)>0xffff else 1
+        skip=char=='\r'
     old=''.join(normalized);origins=[]
     prefix=0
-    while prefix<min(len(old),len(text)) and old[prefix]==text[prefix]:prefix+=1
+    common=min(len(old),len(text))
+    while prefix<common and old[prefix]==text[prefix]:prefix+=1
     suffix=0
-    while suffix<min(len(old),len(text))-prefix and old[-suffix-1]==text[-suffix-1]:suffix+=1
+    while suffix<common-prefix and old[-suffix-1]==text[-suffix-1]:suffix+=1
     old_end=len(old)-suffix;new_end=len(text)-suffix
     operations=[('equal',0,prefix,0,prefix)]
     operations.extend((kind,a+prefix,b+prefix,c+prefix,d+prefix) for kind,a,b,c,d in difflib.SequenceMatcher(None,old[prefix:old_end],text[prefix:new_end],autojunk=False).get_opcodes())
@@ -105,7 +118,8 @@ def mapping(source,text):
     for kind,a,b,c,d in operations:
         for index in range(c,d):
             origin=positions[a+index-c] if kind=='equal' else (positions[a] if a<len(positions) else max(0,offset-1))
-            for unit in range(units(text[index])):origins.append(origin+unit if kind=='equal' else origin)
+            origins.append(origin)
+            if ord(text[index])>0xffff:origins.append(origin+1 if kind=='equal' else origin)
     origins.append(offset if operations and operations[-1][0]=='equal' else origins[-1] if origins else 0)
     return origins
 
@@ -201,8 +215,7 @@ def compute(source,params, *, selected_list=None, owned_list=None, list_updates=
     def edit(edits):
         nonlocal text,origins,draft_origins
         if units(text)+sum(units(value)-units(text[start:end]) for start,end,value in edits)>20000:raise ValueError('结果超过20000字符')
-        offsets=[0]
-        for char in text:offsets.append(offsets[-1]+units(char))
+        offsets=_unit_offsets(text)
         parts=[];mapped=[];draft_mapped=[];cursor=0
         for start,end,replacement in edits:
             parts.append(text[cursor:start]);mapped.extend(origins[offsets[cursor]:offsets[start]])
@@ -247,8 +260,7 @@ def compute(source,params, *, selected_list=None, owned_list=None, list_updates=
     elif operation=='replace':
         replacement=normalize(params['replacement'])
         pattern=matching_pattern(params)
-        offsets=[0]
-        for char in text:offsets.append(offsets[-1]+len(char.encode('utf-8')))
+        offsets=find_byte_offsets(text)
         edits=[]
         for match in pattern.finditer(text):
             if match.start()!=match.end():matches.append([offsets[match.start()],offsets[match.end()]])
@@ -275,8 +287,7 @@ def compute(source,params, *, selected_list=None, owned_list=None, list_updates=
         table={'，':',','。':'.','！':'!','？':'?','；':';','：':':','（':'(','）':')','【':'[','】':']','“':'"','”':'"','‘':"'",'’':"'",'、':','}
         substitute(re.compile('['+re.escape(''.join(table))+']'),lambda m:table[m.group(0)])
     elif operation=='dedupe-lines':
-        seen=set();edits=[];last_kept=None
-        matches=list(re.finditer(r'[^\n]*',text))
+        seen=set();edits=[]
         line_spans=[]
         pos=0
         for part in text.split('\n'):
@@ -322,13 +333,11 @@ def compute(source,params, *, selected_list=None, owned_list=None, list_updates=
             if re.search(r'[^\s\ufeff]',value):groups.append(value);spans.append((start,start+len(value)))
             start=end
         # Keep separators in the original draft when a group is edited in the native panel.
-        byte_offsets=[0]
-        for char in text:byte_offsets.append(byte_offsets[-1]+len(char.encode('utf-8')))
+        byte_offsets=find_byte_offsets(text)
         group_ranges=[[byte_offsets[start],byte_offsets[stop]] for start,stop in spans]
         if not 2<=len(groups)<=64:raise ValueError('拆分需要2至64组非空文字')
         if params['layout']=='lines':
-            offsets=[0]
-            for char in text:offsets.append(offsets[-1]+units(char))
+            offsets=_unit_offsets(text)
             mapped=[];draft_origins=[];ends=[];end=0
             for index,(group,(start,stop)) in enumerate(zip(groups,spans)):
                 mapped.extend(origins[offsets[start]:offsets[stop]])
@@ -341,7 +350,8 @@ def compute(source,params, *, selected_list=None, owned_list=None, list_updates=
             mapped.append(mapped[-1]);origins=mapped;text='\n'.join(groups)
         elif any(end<len(text) and text[end-1]!='\n' for end in ends):
             raise ValueError('保留位置仅支持原有换行边界；不换行拆分请选择“逐行排列”')
-        breaks=[units(text[:end]) for end in ends]
+        offsets=_unit_offsets(text)
+        breaks=[offsets[end] for end in ends]
         preview='\n\n'.join(str(index+1)+':\n'+group for index,group in enumerate(groups));count=len(groups)
     value=text.replace('\n','\r')
     if not value or units(value)>20000:raise ValueError('结果不能为空或超过20000字符')
@@ -416,6 +426,10 @@ def evaluate(source,params):
         if params['operation'] == 'find' and not params['regex']:
             # Escaped input has no regex operators. Both the draft and needle are validated above.
             return _find_matches(params)
+        if params['operation']=='list' and ('source_origins' in params or normalize(source)==normalize(params['draft'])):
+            # Fixed list grammar, validated bounds and no diff. Stay on the
+            # caller's background thread, retaining isolation for arbitrary regex.
+            return compute(source,params)
 
         import win32con,win32event,win32process
         if _evaluator and win32process.GetExitCodeProcess(_evaluator.process)!=win32con.STILL_ACTIVE:_close_evaluator()

@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from .paths import ROOT
+from .plugin_data_watcher import PluginDataWatcher
 from .settings import atomic_json
 
 
@@ -124,13 +125,15 @@ async def read(runtime, hwnd, target, *, background=False, trace=None, legacy_br
     if trace:logging.info('Typeset epoch=%s request=%s generator request=%s stage=published',*trace,identity)
     started=time.monotonic()
     deadline=started+13
-    while not result.is_file():
-        if time.monotonic()>=deadline:
-            atomic_json(folder/(identity+'-unknown.json'),{'id':identity,'session':ready['session'],'phase':'unknown',
-                                                           'elapsed_ms':round((time.monotonic()-started)*1000)})
-            logging.info('Typeset generator request=%s stage=receipt outcome=unknown elapsed_ms=%d',identity,(time.monotonic()-started)*1000)
-            raise CanvasUnavailable('背景读取未获回执，已保留原读取记录')
-        await asyncio.sleep(.015)
+    with PluginDataWatcher(folder) as changes:
+        while not result.is_file():
+            remaining=deadline-time.monotonic()
+            if remaining<=0:
+                atomic_json(folder/(identity+'-unknown.json'),{'id':identity,'session':ready['session'],'phase':'unknown',
+                                                               'elapsed_ms':round((time.monotonic()-started)*1000)})
+                logging.info('Typeset generator request=%s stage=receipt outcome=unknown elapsed_ms=%d',identity,(time.monotonic()-started)*1000)
+                raise CanvasUnavailable('背景读取未获回执，已保留原读取记录')
+            await asyncio.to_thread(changes.wait,min(.015,remaining))
     try:
         data=json.loads(result.read_text('utf-8'))
         if data.get('session')!=ready['session'] or data.get('id')!=identity:

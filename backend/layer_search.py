@@ -5,6 +5,7 @@ import secrets
 import time
 from .capabilities import UxpCapabilities
 from .plugins import version
+from .plugin_data_watcher import PluginDataWatcher
 from .uxp_bridge import UxpBridge, read_heartbeat, publish_request
 
 TYPES=('all','pixel','text','group','shape','smart-object','adjustment','fill','other')
@@ -84,25 +85,26 @@ class LayerSearch:
         if preview is not None:request['preview']=preview
         temporary=folder/(identity+'.search.tmp')
         temporary.write_text(json.dumps(request),'utf-8')
-        publish_request(temporary,folder/'layer-search-request.json')
-        deadline=time.monotonic()+lifetime/1000+1
-        while time.monotonic()<deadline:
-            if self.app.bridge.busy or self.app.operation_lock.locked():raise RuntimeError('菜单或操作已优先执行，请重新搜索')
-            try:
-                current=json.loads((folder/'layer-search-request.json').read_text('utf-8'))
-                if current.get('id')!=identity:raise RuntimeError('新查找已取代本次读取')
-                path=folder/'layer-search-result.json'
-                if path.stat().st_size>4*1024*1024:raise ValueError('搜索结果超出限制')
-                result=json.loads(path.read_text('utf-8-sig'))
-                if result.get('schema')==1 and result.get('id')==identity and result.get('session')==heartbeat['session']:
-                    if result.get('error'):raise RuntimeError(result['error'])
-                    data=result.get('result')
-                    if preview is not None:
-                        return preview_result(data)
-                    if not isinstance(data,dict) or data.get('session')!=heartbeat['session'] or not isinstance(data.get('items'),list) or len(data['items'])>500:raise ValueError('搜索结果不完整')
-                    return {**data,'search_id':identity,'message':'搜索完成'}
-            except (OSError,json.JSONDecodeError):pass
-            time.sleep(.025)
+        with PluginDataWatcher(folder) as changes:
+            publish_request(temporary,folder/'layer-search-request.json')
+            deadline=time.monotonic()+lifetime/1000+1
+            while time.monotonic()<deadline:
+                if self.app.bridge.busy or self.app.operation_lock.locked():raise RuntimeError('菜单或操作已优先执行，请重新搜索')
+                try:
+                    current=json.loads((folder/'layer-search-request.json').read_text('utf-8'))
+                    if current.get('id')!=identity:raise RuntimeError('新查找已取代本次读取')
+                    path=folder/'layer-search-result.json'
+                    if path.stat().st_size>4*1024*1024:raise ValueError('搜索结果超出限制')
+                    result=json.loads(path.read_text('utf-8-sig'))
+                    if result.get('schema')==1 and result.get('id')==identity and result.get('session')==heartbeat['session']:
+                        if result.get('error'):raise RuntimeError(result['error'])
+                        data=result.get('result')
+                        if preview is not None:
+                            return preview_result(data)
+                        if not isinstance(data,dict) or data.get('session')!=heartbeat['session'] or not isinstance(data.get('items'),list) or len(data['items'])>500:raise ValueError('搜索结果不完整')
+                        return {**data,'search_id':identity,'message':'搜索完成'}
+                except (OSError,json.JSONDecodeError):pass
+                changes.wait(min(.025,max(0.,deadline-time.monotonic())))
         raise RuntimeError('搜索超时，未修改文档；请重新搜索')
 
     def destination(self,args):

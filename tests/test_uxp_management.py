@@ -22,6 +22,16 @@ class UxpManagementTests(unittest.TestCase):
         self.manager=UxpManager(self.base/'data', ROOT/'uxp/offline-probe', self.base/'roaming',
                                 running=Mock(return_value=False),hosts=Mock(return_value=[{'version':'24.0.1'}]))
     def tearDown(self):self.temp.cleanup()
+    def test_status_checks_each_stamp_once_and_detects_next_change(self):
+        from backend.paths import file_stamp
+        self.manager.install()
+        with patch('backend.uxp_management.file_stamp',wraps=file_stamp) as stamp:
+            self.assertTrue(self.manager.status()['matches_builtin'])
+            paths=[call.args[0] for call in stamp.call_args_list]
+            self.assertIn(self.manager.plugin/'main.js',paths)
+            self.assertEqual(len(paths),len(set(paths)))
+        with (self.manager.plugin/'main.js').open('ab') as script:script.write(b'\n// changed')
+        self.assertFalse(self.manager.status()['matches_builtin'])
     def test_install_disable_persist_export_and_uninstall_rollback(self):
         self.manager.install()
         token=self.manager.config.read_bytes()

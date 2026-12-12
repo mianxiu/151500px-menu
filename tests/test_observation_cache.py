@@ -29,20 +29,40 @@ class ObservationCacheTests(unittest.TestCase):
         session='1796649891361-a'
         self.host('24',session=session)
         with patch('backend.uxp_bridge.single_photoshop_identity',return_value=(31,1796649800000)) as host, \
+             patch('backend.uxp_bridge.photoshop_identity',return_value=(31,1796649800000)), \
              patch.object(self.transport,'_discover',wraps=self.transport._discover) as discover:
             self.assertEqual(self.transport.menu_binding()[1]['session'],session)
             self.assertEqual(self.transport.menu_binding()[1]['session'],session)
             self.assertEqual(discover.call_count,1)
+            host.assert_called_once_with()
             self.host('24',session='1796649891400-b')
             with self.assertRaisesRegex(RuntimeError,'会话'):
                 self.transport.menu_binding()
             self.assertEqual(self.transport.menu_binding()[1]['session'],'1796649891400-b')
             self.assertEqual(discover.call_count,2)
             self.host('25',session='1796649891500-c')
-            host.return_value=None
             with self.assertRaisesRegex(RuntimeError,'多个'):
                 self.transport.menu_binding()
             self.assertEqual(discover.call_count,3)
+
+    def test_extra_expired_folder_does_not_mask_session_change(self):
+        self.host('24',session='1796649891361-a')
+        self.host('25',age=60000)
+        with patch('backend.uxp_bridge.single_photoshop_identity',return_value=(31,1796649800000)):
+            self.transport.menu_binding()
+            self.host('24',session='1796649891400-b')
+            with self.assertRaisesRegex(RuntimeError,'会话'):self.transport.menu_binding()
+            self.assertEqual(self.transport.menu_binding()[1]['session'],'1796649891400-b')
+
+    def test_pid_reuse_or_access_denied_forces_discovery(self):
+        self.host('24',session='1796649891361-a')
+        for identity in (None,(31,1796649891401)):
+            with patch('backend.uxp_bridge.single_photoshop_identity',return_value=(31,1796649800000)), \
+                 patch('backend.uxp_bridge.photoshop_identity',return_value=identity), \
+                 patch.object(self.transport,'_discover',wraps=self.transport._discover) as discover:
+                self.transport.menu_binding()
+                self.transport.menu_binding()
+                self.assertEqual(discover.call_count,2)
 
     def test_main_transport_uses_one_heartbeat_before_pending_write(self):
         from backend.uxp_bridge import read_heartbeat
@@ -54,6 +74,7 @@ class ObservationCacheTests(unittest.TestCase):
         original['probe_version']='0.3.173'
         (self.folder/'probe-last.json').write_text(json.dumps(original),'utf-8')
         with patch('backend.uxp_bridge.single_photoshop_identity',return_value=(31,1796649800000)), \
+             patch('backend.uxp_bridge.photoshop_identity',return_value=(31,1796649800000)), \
              patch('backend.uxp_bridge.read_heartbeat',wraps=read_heartbeat) as heartbeat:
             self.transport.menu_binding()
             heartbeat.reset_mock()

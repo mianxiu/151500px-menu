@@ -10,6 +10,11 @@ FOREIGN='<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="'+text_list.RDF
 
 
 class TextListTests(unittest.TestCase):
+    def test_saved_paragraph_lookup_uses_exclusive_ends_and_last_fallback(self):
+        base=[{'from':2*i,'to':2*i+2,'start':i*4,'first':0} for i in range(3)]
+        result,_=text_list.formatting('a\rb\rc\rd',[0,0,2,2,5,5,6,6],base,'',False)
+        self.assertEqual([p['start'] for p in result['paragraphs']],[0,4,8,8])
+
     @unittest.skipUnless(os.name=='nt','Windows glyph coverage')
     def test_symbol_font_checks_glyphs_instead_of_font_availability(self):
         self.assertTrue(text_list.symbol_glyphs('•◦▪–✓'))

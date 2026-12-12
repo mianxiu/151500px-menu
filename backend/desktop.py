@@ -235,6 +235,7 @@ class Desktop:
         self.process = None
         self.overlay_closing = None
         self.photoshop_absent = False
+        self._menu_presence=None
         self.overlay_can_idle = lambda: True
         self.pattern_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pattern-previews')
         self.pattern_future = None
@@ -822,10 +823,19 @@ class Desktop:
             raise RuntimeError('Dear ImGui 菜单未就绪，请查看 overlay.log')
 
     def _sync_menu_host(self):
-        from .uxp_management import photoshop_running
-
+        from .uxp_management import photoshop_process_ids
+        from .process_integrity import photoshop_identity
+        # A verified live process only keeps the overlay warm. Absence still
+        # requires a complete process snapshot, including during restarts.
+        known=self._menu_presence
+        if known and photoshop_identity(known[0])==known:
+            self._apply_menu_host_presence(True)
+            return
+        self._menu_presence=None
         try:
-            running = photoshop_running()
+            pids=photoshop_process_ids()
+            running=bool(pids)
+            if running:self._menu_presence=photoshop_identity(pids[0])
         except OSError:
             running = None
         self._apply_menu_host_presence(running)

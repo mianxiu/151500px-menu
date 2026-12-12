@@ -18,6 +18,7 @@ from .tasks import TaskCancelled
 from .photoshop_version import MIN_PHOTOSHOP_TEXT, require_version
 from .plugins import version
 from .paths import file_stamp
+from .process_integrity import photoshop_identity
 from .plugin_data_watcher import PluginDataWatcher
 from .layer_context import unavailable,validate,fresh
 from .uxp_recovery import CLIPBOARD_ACTIONS,PendingUxp,captured_target,checked_clipboard_reply
@@ -68,22 +69,12 @@ def publish_request(temporary, destination):
         raise
 
 def single_photoshop_identity():
-    # Cached location is only valid while the same sole Photoshop process is
-    # active. Keep full discovery for hosts on which this cannot be verified.
     from .uxp_management import photoshop_process_ids
-    import win32api
-    import win32process
-    from pywintypes import error as WindowsError
     try:
         pids=photoshop_process_ids()
-        if len(pids)!=1:return None
-        process=win32api.OpenProcess(0x1000,False,pids[0])
-        try:
-            return pids[0],int(win32process.GetProcessTimes(process)['CreationTime'].timestamp()*1000)
-        finally:
-            process.Close()
-    except (OSError,ValueError,RuntimeError,WindowsError):
+    except OSError:
         return None
+    return photoshop_identity(pids[0]) if len(pids)==1 else None
 
 
 def live_plugin(heartbeat):
@@ -114,9 +105,12 @@ class UxpTransport:
         # Every operation publication still performs authoritative discovery.
         return self._discover()[0]
 
+    def _plugin_folders(self):
+        return self.storage.glob('*/External/com.15100px.menu.offline-probe/PluginData')
+
     def _discover(self):
         candidates=[]
-        for folder in self.storage.glob('*/External/com.15100px.menu.offline-probe/PluginData'):
+        for folder in self._plugin_folders():
             try:
                 heartbeat=read_heartbeat(folder)
                 if live_plugin(heartbeat):candidates.append((folder,heartbeat))
@@ -156,16 +150,20 @@ class UxpTransport:
         return cached[1]
 
     def _publication(self):
-        host=single_photoshop_identity()
         with self._publication_lock:
             cached=self._publication_cache
-            if cached and cached[0]==host and cached[1].is_dir():
-                # A following heartbeat read can take place under the file
-                # lease, so a modifying call reads it only once on this path.
+            # Check all UXP locations on every request. Only a unique path and
+            # the exact original process can use the single under-lease read.
+            # Extra locations (including older installs) require full discovery.
+            if (cached and tuple(self._plugin_folders())==(cached[1],)
+                    and cached[1].is_dir() and photoshop_identity(cached[0][0])==cached[0]):
                 return cached[1],None,cached[2]
             self._publication_cache=None
+            host=single_photoshop_identity()
             folder,heartbeat=self._discover()
             session=heartbeat.get('session','')
+            if cached and cached[0]==host and cached[1:]!=(folder,session):
+                raise RuntimeError('Photoshop UXP 会话未就绪或已改变；未发布请求')
             started=session.split('-',1)[0] if isinstance(session,str) else ''
             if host and started.isdigit() and len(started)==13 and int(started)>=host[1]:
                 self._publication_cache=host,folder,session

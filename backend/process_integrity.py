@@ -28,6 +28,23 @@ def integrity_name(rid):
     return chosen
 
 
+def photoshop_identity(pid):
+    """Verify a previously discovered Photoshop PID without retaining a handle."""
+    if os.name!='nt' or not pid:return None
+    import win32api,win32event,win32process
+    from pywintypes import error as WindowsError
+    try:
+        process=win32api.OpenProcess(0x1000|0x100000,False,pid)  # limited query and synchronize
+        try:
+            if win32event.WaitForSingleObject(process,0)!=win32event.WAIT_TIMEOUT:return None
+            if Path(win32process.GetModuleFileNameEx(process,0)).name.lower()!='photoshop.exe':return None
+            return pid,int(win32process.GetProcessTimes(process)['CreationTime'].timestamp()*1000)
+        finally:
+            process.Close()
+    except (OSError,ValueError,RuntimeError,WindowsError):
+        return None
+
+
 def process_integrity(pid):
     """Return {'pid', 'rid', 'level'} for a running Windows process, read-only."""
     if os.name != 'nt' or not isinstance(pid, int) or pid <= 0:

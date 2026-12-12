@@ -33,8 +33,13 @@ def _status_manifest(folder, stamps, previous):
     return validate(folder, allow_previous_floor=previous)
 
 
-def status_manifest(folder, previous=False):
-    return _status_manifest(folder, tuple(file_stamp(folder/name) for name in source_files(folder)), previous)
+def _status_sources(folder, previous=False):
+    # One coherent set of file identities for this status call only. Always
+    # repeat the path/link checks on the next call and before any installation.
+    names=source_files(folder)
+    stamps={folder/name:file_stamp(folder/name) for name in names}
+    manifest=_status_manifest(folder,tuple(stamps.values()),previous)
+    return manifest,names[1:],stamps
 
 def validate(folder, *, allow_previous_floor=False):
     folder = Path(folder)
@@ -116,7 +121,7 @@ class UxpManager:
 
     def status(self):
         language=read_language(self.runtime)
-        builtin=status_manifest(self.builtin)
+        builtin,builtin_scripts,stamps=_status_sources(self.builtin)
         state=self.state()
         result={'enabled':state.get('enabled') is True,'installed':False,'version':None,'bundled_version':builtin['version'],
                 'minimum_photoshop':MIN_PHOTOSHOP_TEXT,'can_rollback':bool(state['history']),
@@ -127,16 +132,17 @@ class UxpManager:
         try:
             if self.plugin.exists():
                 result['installation']='invalid'
-                data=status_manifest(self.plugin,previous=True)
+                data,installed_scripts,installed_stamps=_status_sources(self.plugin,previous=True)
+                stamps.update(installed_stamps)
                 result['minimum_declaration_pending']=data['host']['minVersion']!=MIN_PHOTOSHOP_TEXT
                 result.update(installed=True,version=data['version'],name=data.get('name'))
                 result['desired_name']=plugin_name(language,data['version'])
                 result['language_pending']=data!=localized_manifest(data,language)
                 def observed_digest(path):
-                    return _status_digest(path,file_stamp(path))
-                installed_scripts=script_files(self.plugin)
+                    if path not in stamps:stamps[path]=file_stamp(path)
+                    return _status_digest(path,stamps[path])
                 result['matches_builtin']=(localized_manifest(data,language)==localized_manifest(builtin,language)
-                                          and installed_scripts==script_files(self.builtin)
+                                          and installed_scripts==builtin_scripts
                                           and all(observed_digest(self.plugin/n)==observed_digest(self.builtin/n) for n in installed_scripts))
                 if not self.config.exists():
                     result['config_missing']=True

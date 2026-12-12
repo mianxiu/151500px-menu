@@ -64,6 +64,27 @@ class CanvasGeometryTests(unittest.TestCase):
 
 
 class GeneratorPixelFormatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unrelated_wakeup_cannot_supply_a_canvas_receipt(self):
+        with TemporaryDirectory() as runtime:
+            folder=Path(runtime)/'text-canvas'
+            folder.mkdir()
+            ready={'version':4,'session':'test','token':'a'*32}
+            def signal(timeout):
+                identity=next(folder.glob('read-*.json')).stem[5:]
+                if watcher.wait.call_count==1:
+                    (folder/'other.json').write_text('{}')
+                else:
+                    (folder/(identity+'.json')).write_text(json.dumps({'id':identity,'session':'old'}))
+                return True
+            with patch('backend.text_canvas.connection',return_value=ready), \
+                 patch('backend.text_canvas.PluginDataWatcher') as factory:
+                watcher=factory.return_value.__enter__.return_value
+                watcher.wait.side_effect=signal
+                with self.assertRaisesRegex(RuntimeError,'画布回执身份不符'):
+                    await read_canvas(runtime,51,{'document_id':7,'active_layer_id':9},background=True)
+                self.assertEqual(watcher.wait.call_count,2)
+                factory.return_value.__exit__.assert_called_once()
+
     async def test_generator_only_reads_the_negotiated_pixel_file(self):
         target={'document_id':7,'active_layer_id':9}
         raw=b'\x13\x2a\x17\xcf'

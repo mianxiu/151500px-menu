@@ -5,6 +5,17 @@ from backend.panel_context import (PanelContext, classify_chain, panel_flags, LA
 
 
 class PanelContextTests(unittest.TestCase):
+    def test_menu_presence_uses_only_live_identity_and_rescans_after_exit(self):
+        from backend.desktop import Desktop
+        desk=Desktop('http://localhost',lambda action:None)
+        desk._apply_menu_host_presence=Mock()
+        with patch('backend.uxp_management.photoshop_process_ids',side_effect=[(42,),(51,),OSError(),()]) as scan, \
+             patch('backend.process_integrity.photoshop_identity',side_effect=[(42,1),(42,1),None,(51,2),(51,3)]):
+            for expected in (True,True,True,None,False):
+                desk._sync_menu_host()
+                desk._apply_menu_host_presence.assert_called_with(expected)
+            self.assertEqual(scan.call_count,4)
+
     def test_stale_native_f_cannot_open_or_close_a_newer_menu(self):
         from backend.desktop import Desktop
         from types import SimpleNamespace
