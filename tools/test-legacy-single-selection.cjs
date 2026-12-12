@@ -100,3 +100,25 @@ console.log('PASS single rollback: history-induced selection restored, document-
  }
  console.log('Gradient superseded preview, identical final sample, bounded redraw and commit passed');
 }
+
+{
+ const request={id:'a',token:'b',session:'c',gradient_overlay:true};
+ const packet={...request,seq:1,phase:'preview',lease_until_ms:1000};
+ let text=JSON.stringify(packet),parses=0,reads=0;
+ const box={request,range:(n,lo,hi)=>n>=lo && n<=hi,
+   mailbox:{exists:true,length:text.length,open:()=>true,read(){reads++;return text;},close(){}},
+   decode(value){parses++;return JSON.parse(value);}};
+ vm.runInNewContext(source.slice(source.indexOf('    function currentPacket('),source.indexOf('    function loop()')),box);
+ for(let i=0;i<25;i++)assert.ok(box.currentPacket(box.readControl(),999));
+ assert.equal(reads,25);assert.equal(parses,1);
+ assert.ok(!box.currentPacket(box.readControl(),1001));
+ text=JSON.stringify({...packet,seq:2});
+ assert.equal(box.readControl().seq,2);
+ text=JSON.stringify({...packet,token:'z'});
+ assert.ok(!box.currentPacket(box.readControl(),999));
+ text='{';assert.throws(()=>box.readControl());assert.throws(()=>box.readControl());
+ box.mailbox.exists=false;assert.equal(box.readControl(),null);
+ box.mailbox.exists=true;text=JSON.stringify({...packet,seq:3,phase:'cancel'});
+ assert.equal(box.readControl().phase,'cancel');
+ console.log('Overlay rechecks file contents, identity and lease with one decode per unchanged packet');
+}

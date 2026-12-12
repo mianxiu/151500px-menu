@@ -109,6 +109,16 @@ class GradientEditorTests(unittest.TestCase):
             with self.assertRaises(ValueError):checked_draft(BASE,value)
         self.assertEqual(checked_draft(BASE,BASE),BASE)
 
+    def test_css_midpoint_uses_right_stop_for_both_tracks(self):
+        gradient=import_gradient('linear-gradient(90deg in srgb, black, white)',320,160)
+        for key in ('stops','opacity_stops'):
+            gradient[key][0]['midpoint']=10
+            gradient[key][1]['midpoint']=25
+        gradient['opacity_stops'][0]['opacity']=0
+        css=export_gradient(gradient,320,160)
+        self.assertIn('rgb(127.5 127.5 127.5 / 50%) 25%',css)
+        self.assertNotIn(' 10%',css)
+
     def test_css_gradient_round_trips_radial_units_direction_alpha_and_hard_stops(self):
         for css in (
             'linear-gradient(to right, red 0 25%, rgb(0 0 255 / 25%) 25% 100%)',

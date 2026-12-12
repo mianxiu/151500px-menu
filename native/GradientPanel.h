@@ -57,11 +57,12 @@ struct GradientPanel {
     void resetDraft(){
         if(baseDraft.is_object() && draft!=baseDraft){checkpoint();replaceDraft(baseDraft);checkpoint();flush(true);}
     }
+    // Photoshop stores each interval midpoint on its right stop, even for opacity.
     bool hasCustomMidpoint(bool selectedOnly=false) const {
         const auto& current=embeddedPaint?*embeddedPaint:draft.at(channel==0?"fill":"stroke");
         for(int lane=0;lane<2;++lane){
             const auto& nodes=track(current,lane);
-            for(int i=0;i+1<int(nodes.size());++i)
+            for(int i=1;i<int(nodes.size());++i)
                 if((!selectedOnly || selected(lane,i)) && nodes[i].value("midpoint",50)!=50)return true;
         }
         return false;
@@ -71,7 +72,7 @@ struct GradientPanel {
         bool changed=false;
         for(int lane=0;lane<2;++lane){
             auto& nodes=track(lane);
-            for(int i=0;i+1<int(nodes.size());++i){
+            for(int i=1;i<int(nodes.size());++i){
                 if(scoped && !selected(lane,i))continue;
                 if(nodes[i].value("midpoint",50)!=50){nodes[i]["midpoint"]=50;changed=true;}
             }
@@ -119,8 +120,7 @@ struct GradientPanel {
             for(size_t i=0;i<n;++i){
                 Json item=nodes[n-1-i];
                 item["location"]=end-item.at("location").get<int>();
-                if(i+1<n)item["midpoint"]=100-nodes[n-2-i].value("midpoint",50);
-                else item["midpoint"]=50;
+                item["midpoint"]=i?100-nodes[n-i].value("midpoint",50):nodes[0].value("midpoint",50);
                 reversed.push_back(std::move(item));
             }
             if(reversed!=nodes){nodes=std::move(reversed);changed=true;}
@@ -183,7 +183,8 @@ struct GradientPanel {
     PerceptualPickerState picker;
     float start=0,span=end;
     std::array<uint32_t,2> selection{};
-    enum Gesture { none, move, box, pan } gesture=none;
+    enum Gesture { none, move, box, pan, dragMidpoint } gesture=none;
+    int midpointIndex=-1,midpointStart=50;
     ImVec2 press{};
     int pressLane=-1;
     bool dragged=false;
@@ -420,7 +421,7 @@ struct GradientPanel {
     static float mixAmount(const Json& a,const Json& b,float at){
         const int lo=a.at("location"),hi=b.at("location");
         const float t=hi>lo?std::clamp((at-lo)/(hi-lo),0.f,1.f):1.f;
-        const float middle=std::clamp(a.value("midpoint",50)/100.f,.0001f,.9999f);
+        const float middle=std::clamp(b.value("midpoint",50)/100.f,.0001f,.9999f);
         return t<=middle?.5f*t/middle:.5f+.5f*(t-middle)/(1-middle);
     }
     static std::pair<const Json&,const Json&> sampleNeighbors(const Json& stops,float at){
@@ -632,6 +633,25 @@ struct GradientPanel {
         }
         if(overlay && interactive && gesture==none && !draggingOverview)
             keepColorVisible(reverse,wheelPan?(io.MouseWheel<0?1:-1):0);
+        const float diamondRadius=marker*.32f;
+        const auto midpointX=[&](int lane,int i,float& px){
+            const auto& stops=track(lane);
+            if(!interactive || i<0 || i+1>=int(stops.size()))return false;
+            if(!overlay && !selected(lane,i) && !selected(lane,i+1))return false;
+            const float a=stopX(stops[i].at("location").get<int>()),b=stopX(stops[i+1].at("location").get<int>());
+            px=a+(b-a)*stops[i+1].value("midpoint",50)/100.f;
+            // Never cover a stop or create a hit outside the visible rail.
+            return px>=left && px<=trackRight && std::min(std::abs(px-a),std::abs(px-b))>marker*.55f+diamondRadius+scale;
+        };
+        int hotMidpoint=-1;
+        const int hotLane=laneAt(mouse.y);
+        if(hovered && hotLane>=0 && std::abs(mouse.y-laneCenter[hotLane])<=diamondRadius+2*scale){
+            const auto& stops=track(hotLane);
+            for(int i=0;i+1<int(stops.size());++i){
+                float px;
+                if(midpointX(hotLane,i,px) && std::abs(mouse.x-px)<=diamondRadius+2*scale){hotMidpoint=i;break;}
+            }
+        }
         if(hovered && gesture==none && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)){
             gesture=pan;press=mouse;panStart=start;
         }else if(hovered && gesture==none && ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
@@ -648,11 +668,35 @@ struct GradientPanel {
                 select(pressLane,hit,io.KeyCtrl,io.KeyShift);
                 gesture=move;beginStopDrag(pressLane,hit,io.KeyAlt);
             }
-            else {gesture=box;boxBase=io.KeyCtrl?selection:std::array<uint32_t,2>{};}
+            else if(hotMidpoint>=0){
+                midpointIndex=hotMidpoint+1;
+                selection={};select(pressLane,midpointIndex,false,false);
+                auto& stop=track(pressLane)[midpointIndex];
+                midpointStart=stop.value("midpoint",50);
+                if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)){
+                    if(midpointStart!=50){stop["midpoint"]=50;paintChanged();}
+                }else gesture=dragMidpoint;
+            }else {gesture=box;boxBase=io.KeyCtrl?selection:std::array<uint32_t,2>{};}
         }
         if(interactive && gesture==pan){
             if(ImGui::IsMouseDown(ImGuiMouseButton_Middle))start=std::clamp(panStart-(mouse.x-press.x)*span/trackWidth,0.f,end-span);
             else {gesture=none;if(overlay)keepColorVisible(reverse);}
+        }else if(interactive && gesture==dragMidpoint){
+            auto& stops=track(pressLane);
+            const bool down=ImGui::IsMouseDown(ImGuiMouseButton_Left);
+            if(!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || midpointIndex<=0 ||
+               midpointIndex>=int(stops.size()) || !ImGui::IsMousePosValid(&mouse))gesture=none;
+            else{
+                auto& stop=stops[midpointIndex];
+                const int gap=stop.at("location").get<int>()-stops[midpointIndex-1].at("location").get<int>();
+                const float delta=(mouse.x-press.x)*span/trackWidth*(reverse?-1.f:1.f);
+                dragged|=std::abs(mouse.x-press.x)>=io.MouseDragThreshold;
+                if(gap>0 && dragged && (down || ImGui::IsMouseReleased(ImGuiMouseButton_Left))){
+                    const int value=std::clamp(int(std::lround(midpointStart+100.f*delta/gap)),0,100);
+                    if(value!=stop.value("midpoint",50)){stop["midpoint"]=value;paintChanged();}
+                }
+                if(!down)gesture=none;
+            }
         }else if(interactive && (gesture==move || gesture==box)){
             if(!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)){gesture=none;}
             else if(ImGui::IsMouseDown(ImGuiMouseButton_Left)){
@@ -684,7 +728,7 @@ struct GradientPanel {
         const auto text=ImGui::GetColorU32(ImGuiCol_Text);
         draw->PushClipRect(at,bottom,true);
         {
-            MenuTextStyle secondary(MenuTextRole::Secondary);
+            MenuTextStyle ruler(MenuTextRole::Ruler);
             const float step=rulerStep(span,trackWidth,ImGui::CalcTextSize("100.00%").x+2*menuPanelGap*scale);
             const int divisions=step==2.f?4:5;
             const float minor=step*end/(100.f*divisions);
@@ -696,7 +740,7 @@ struct GradientPanel {
                 if(!major)continue;
                 char label[16];std::snprintf(label,sizeof(label),"%.*f%%",step<.5f?2:step<1.f?1:0,i*step/divisions);
                 const auto size=ImGui::CalcTextSize(label);
-                draw->AddText({std::clamp(px-size.x*.5f,at.x,std::max(at.x,bottom.x-size.x)),at.y},text,label);
+                draw->AddText({std::clamp(px-size.x*.5f,at.x,std::max(at.x,bottom.x-size.x)),at.y+std::max(0.f,(height-4*scale-size.y)*.5f)},text,label);
             }
         }
         const ImVec2 strip={left,at.y+height*2};
@@ -721,6 +765,21 @@ struct GradientPanel {
         const int target=interactive && overlay?colorTarget():-1;
         for(int lane=0;lane<2;++lane){
             draw->AddLine({left,laneCenter[lane]},{trackRight,laneCenter[lane]},border);
+            for(int i=0;interactive && i+1<int(track(lane).size());++i){
+                float px;
+                if(!midpointX(lane,i,px))continue;
+                const float y=laneCenter[lane],r=diamondRadius;
+                const bool hot=(gesture==none && lane==hotLane && i==hotMidpoint) ||
+                    (gesture==dragMidpoint && lane==pressLane && i+1==midpointIndex);
+                const ImVec2 a{px,y-r},b{px+r,y},c{px,y+r},d{px-r,y};
+                draw->AddQuadFilled(a,b,c,d,hot?active:ImGui::GetColorU32(ImGuiCol_WindowBg));
+                draw->AddQuad(a,b,c,d,hot?active:text,scale);
+                if(hot){
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    char label[96];std::snprintf(label,sizeof(label),"中点 %d%% · 双击重置",track(lane)[i+1].value("midpoint",50));
+                    MenuControls::tip(label,scale);
+                }
+            }
             for(int i=0;i<int(track(lane).size());++i){
                 const auto& stop=track(lane)[i];const float px=stopX(stop.at("location").get<int>());
                 if(px<left-.1f || px>trackRight+.1f)continue;
@@ -758,7 +817,20 @@ struct GradientPanel {
         const float inset=(menuGradientHandleSize+(overlay?menuPanelGap*2:0))*scale,height=menuShortcutHeight*.6f*scale;
         const float fullWidth=std::max(inset*3,ImGui::GetContentRegionAvail().x-reserve),width=fullWidth-inset*2,left=at.x+inset;
         ImGui::InvisibleButton("##gradient-viewport",{fullWidth,height});
-        const float point=(ImGui::GetIO().MousePos.x-left)*end/width;
+        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+        const auto& io=ImGui::GetIO();
+        const float point=(io.MousePos.x-left)*end/width;
+        const bool reverse=paint().contains("options") && paint().at("options").value("reverse",false);
+        if(ImGui::IsItemHovered() && !ImGui::IsItemActive() && gesture==none && !draggingOverview && io.MouseWheel!=0){
+            // The overview spans the full ramp, unlike the zoomed timeline.
+            if(io.KeyShift)start=std::clamp(start-io.MouseWheel*span*.1f,0.f,end-span);
+            else{
+                if(io.MouseWheel>0 && (point<start || point>start+span))
+                    start=std::clamp(point-span*.5f,0.f,end-span);
+                zoom(std::pow(1.2f,io.MouseWheel),(point-start)/span);
+            }
+            if(overlay)keepColorVisible(reverse,io.KeyShift?(io.MouseWheel<0?1:-1):0);
+        }
         const float grip=std::min(7*scale*end/width,span*.32f);
         const auto hoveredEdge=std::abs(point-start)<=grip?viewportLeft:
             std::abs(point-start-span)<=grip?viewportRight:viewportPan;
@@ -768,7 +840,6 @@ struct GradientPanel {
                 overviewOffset=point>=start && point<=start+span?point-start:span*.5f;
             else overviewOffset=point-(overviewDrag==viewportLeft?start:start+span);
         }
-        const bool reverse=paint().contains("options") && paint().at("options").value("reverse",false);
         const bool wasDragging=draggingOverview;
         draggingOverview=ImGui::IsItemActive() && ImGui::IsMouseDown(0);
         if(draggingOverview){
@@ -777,10 +848,9 @@ struct GradientPanel {
         }else if(wasDragging && overlay)keepColorVisible(reverse);
         if((ImGui::IsItemHovered() && hoveredEdge!=viewportPan) || (ImGui::IsItemActive() && overviewDrag!=viewportPan))
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-        else if(ImGui::IsItemHovered() && span<end){
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-            if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("拖动平移时间轴",scale);
-        }
+        else if(ImGui::IsItemHovered() && span<end)ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip("滚轮缩放 · 拖动平移时间轴",scale);
         auto* draw=ImGui::GetWindowDrawList();
         const float railHeight=menuGradientOverviewRailHeight*scale,rounding=railHeight*.5f;
         const ImVec2 railA={left,at.y+(height-railHeight)*.5f},railB={left+width,railA.y+railHeight};
@@ -837,10 +907,10 @@ struct GradientPanel {
     }
 
     template<typename Read,typename Write>
-    void selectionValue(const char* label,int onlyLane,double low,double high,float step,const char* format,Read read,Write write){
+    void selectionValue(const char* label,int onlyLane,double low,double high,float step,const char* format,Read read,Write write,int first=0){
         bool found=false,mixed=false;double value=0;
         for(int lane=0;lane<2;++lane)if(onlyLane<0 || lane==onlyLane)
-            for(int i=0;i<int(track(lane).size());++i)if(selected(lane,i)){
+            for(int i=first;i<int(track(lane).size());++i)if(selected(lane,i)){
                 const double next=read(track(lane)[i]);if(found)mixed|=value!=next;else{value=next;found=true;}
             }
         ImGui::PushID(label);
@@ -850,7 +920,7 @@ struct GradientPanel {
         const std::string placeholder=(label[0]=='#'?std::string(label+2)+" ":std::string())+(!found?"—":"混合");
         if(MenuControls::number("##value",value,width,step,low,high,!found || mixed?placeholder.c_str():format)){
             for(int lane=0;lane<2;++lane)if(onlyLane<0 || lane==onlyLane)
-                for(int i=0;i<int(track(lane).size());++i)if(selected(lane,i))write(track(lane)[i],value);
+                for(int i=first;i<int(track(lane).size());++i)if(selected(lane,i))write(track(lane)[i],value);
             paintChanged();
         }
         ImGui::EndDisabled();ImGui::PopID();
@@ -892,7 +962,7 @@ struct GradientPanel {
             }
             ImGui::EndDisabled();
             ImGui::TableSetColumnIndex(1);
-            selectionValue("中点",-1,0,100,.2f,"%.0f%%",[](const Json& stop){return stop.at("midpoint").get<double>();},[](Json& stop,double value){stop["midpoint"]=int(std::lround(value));});
+            selectionValue("中点",-1,0,100,.2f,"%.0f%%",[](const Json& stop){return stop.at("midpoint").get<double>();},[](Json& stop,double value){stop["midpoint"]=int(std::lround(value));},1);
             ImGui::TableSetColumnIndex(2);
             ImGui::BeginDisabled(!hasCustomMidpoint());
             if(MenuControls::button("重置中点",scale,true))resetMidpoints();
@@ -1218,12 +1288,6 @@ struct GradientPanel {
                 const char* names[]={"填充","描边"};
                 if(MenuControls::segments("##gradient-channel",names,channel,scale,true)){selection={};anchorLane=primaryColor=-1;gesture=none;refreshBar=true;}
             };
-            const auto nodeButtons=[&]{
-                ImGui::BeginDisabled(track(1).size()>=32);if(MenuControls::button("加色标",scale,true))add(1,cursor);ImGui::EndDisabled();
-                ImGui::SameLine();ImGui::BeginDisabled(track(0).size()>=32);if(MenuControls::button("加透明度",scale,true))add(0,cursor);ImGui::EndDisabled();
-                ImGui::SameLine();ImGui::BeginDisabled(!canRemove());if(MenuControls::button("删除",scale,true))remove();ImGui::EndDisabled();
-                ImGui::SameLine();ImGui::BeginDisabled(!hasCustomMidpoint());if(MenuControls::button("重置中点",scale,true))resetMidpoints();ImGui::EndDisabled();
-            };
             if(bothChannels){ImGui::SameLine();channels();}
             ImGui::SameLine();
             const char* displayModes[]={"时间轴","参数"};int mode=showParameters?1:0;
@@ -1238,7 +1302,9 @@ struct GradientPanel {
                     ImGui::GetWindowDrawList()->AddCircleFilled({x+col*2*scale,y+row*3*scale},scale,ImGui::GetColorU32(ImGuiCol_TextDisabled));
             }
             if(!showParameters){
-                timelineZoom();ImGui::SameLine(0,2*menuPanelGap*scale);nodeButtons();
+                ImGui::BeginDisabled(!hasCustomMidpoint());
+                if(MenuControls::button("重置中点",scale,true))resetMidpoints();
+                ImGui::EndDisabled();
                 if(paint().at("options").at("style")!="radial"){
                     const float angleX=closeX-fieldWidth*scale-ImGui::GetStyle().ItemSpacing.x;
                     if(checkLayout && ImGui::GetItemRectMax().x+menuPanelGap*scale>angleX)
@@ -1289,6 +1355,14 @@ struct GradientPanel {
             if(ImGui::IsItemActivated())compare(true);
             if(ImGui::IsItemDeactivated())compare(false);
             ImGui::EndDisabled();
+            if(!showParameters){
+                ImGui::SameLine(0,2*menuPanelGap*scale);
+                ImGui::BeginDisabled(!canEdit);
+                timelineZoom();
+                ImGui::EndDisabled();
+                if(checkLayout && ImGui::GetItemRectMax().x+2*menuPanelGap*scale>=closeX)
+                    throw std::runtime_error("Gradient timeline zoom exceeds footer");
+            }
             const auto hint=phase=="error"?message.c_str():fitArmed?"拖线拟合渐变 · Esc 取消":
                 GradientNavigation::sampling(window)?"点击画布取色 · Esc 取消":
                 viewBlocked?"等待 Photoshop 更新画布位置":GetTickCount64()<noticeUntil?noticeText.c_str():

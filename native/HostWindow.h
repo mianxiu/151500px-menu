@@ -120,7 +120,7 @@ static RECT gradientWindowBounds(RECT work,UINT dpi) {
 // Once the preview acknowledges it, yield to a still-held canvas gesture.
 // Never synthesize a key or change focus from the timer.
 static bool heldGradientCanvasNavigation(HWND hwnd,HWND front){
-    if(!gradientCanvas.legacyPreview || gradientPanel.phase!="preview" || gradientFocusing ||
+    if(!gradientCanvas.legacyPreview || gradientFocusing ||
        gradientViewDirty || gradientPanel.viewWaiting || !gradientPanel.overlay ||
        GetPropW(hwnd,GradientNavigation::editorIdleProperty)!=gradientOwner.hwnd ||
        !GradientNavigation::held() || (GetAsyncKeyState(VK_SHIFT)&0x8000) ||
@@ -180,6 +180,9 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
            ImGui::GetCurrentContext() && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput &&
            !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId)){
             if(navigation){
+                // The hook can notify us before GetAsyncKeyState reflects
+                // the down. Give the first drag directly to Photoshop.
+                gradientCanvas.suspendPointer();
                 if(gradientCanvas.legacyPreview && (gradientPanel.phase=="preview" ||
                    (gradientPanel.phase=="editing" && gradientPanel.pending)) && !gradientFocusing &&
                    GetPropW(hwnd,GradientNavigation::editorIdleProperty)==gradientOwner.hwnd &&
@@ -205,7 +208,34 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
     }
     if(msg==GradientNavigation::cancelSample || (GradientNavigation::sampling(hwnd) &&
         ((msg==WM_KEYDOWN && wp==VK_ESCAPE) || msg==WM_RBUTTONDOWN))){stopGradientSample();return 0;}
-    if(msg==WM_APP+33 && gradientWindow){invalidateGradientView();return 0;}
+    if(msg==WM_APP+33 && gradientWindow){
+        invalidateGradientView();
+        if(wp && gradientPanel.overlay)SetTimer(hwnd,gradientReleaseTimer,20,nullptr);
+        return 0;
+    }
+    if(msg==GradientNavigation::navigationUp){
+        if(gradientPanel.overlay && gradientOwner.hwnd==reinterpret_cast<HWND>(wp) &&
+           GetForegroundWindow()==reinterpret_cast<HWND>(lp))
+            SetTimer(hwnd,gradientReleaseTimer,20,nullptr);
+        return 0;
+    }
+    if(msg==WM_TIMER && wp==gradientReleaseTimer){
+        // Let Photoshop process the release first. Re-check the live state:
+        // a new pan, a held mouse button or a focus change cancels the shortcut.
+        KillTimer(hwnd,gradientReleaseTimer);
+        if(!gradientFocusing && !gradientOwner.hidden && gradientPanel.overlay &&
+           gradientPanel.editable() && !gradientLoadingEpoch && !gradientGestureHeld() &&
+           gradientOwner.foreground(GetForegroundWindow()) && gradientOwner.alive() &&
+           gradientOwner.usable() && !GradientNavigation::sampling(hwnd) && !GetCapture()){
+            frameDirty=true;
+            if(gradientViewDirty && !gradientGeometryCheck && gradientRefreshAt){
+                gradientNavigationUntil=0;
+                gradientRefreshAt=GetTickCount64();
+                if(!gradientPanel.viewWaiting)requestGradientView(true);
+            }
+        }
+        return 0;
+    }
     if(msg==WM_CAPTURECHANGED)gradientDockMoving=false;
     if(gradientPanel.overlay && (msg==WM_LBUTTONDOWN || msg==WM_MOUSEMOVE || msg==WM_LBUTTONUP)){
         POINT at{short(LOWORD(lp)),short(HIWORD(lp))};
@@ -230,7 +260,7 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
     }
     if(msg==WM_TIMER && wp==gradientOwnerTimer){
         if(!gradientPanel.dismissRequested && (!gradientLoadingEpoch || gradientPanel.ready())){
-            if(gradientPanel.phase=="preview"){
+            if(gradientPanel.phase=="preview" || gradientPanel.phase=="editing"){
                 const auto front=GetForegroundWindow();
                 if(heldGradientCanvasNavigation(hwnd,front))
                     gradientWindowMessage(hwnd,GradientNavigation::navigationDown,

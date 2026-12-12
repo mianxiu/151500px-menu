@@ -12,6 +12,7 @@ static COLORREF gradientLayerColor=CLR_INVALID;
 static ULONGLONG gradientLayerVerifiedUntil=0;
 static HWND gradientAnchor=nullptr;
 static constexpr UINT_PTR gradientOwnerTimer=1;
+static constexpr UINT_PTR gradientReleaseTimer=92;
 static constexpr wchar_t gradientMapReadyProperty[]=L"PhotoshopMenu.GradientMap.ReadyGeneration.v1";
 static int gradientDockRegion=-1;
 static bool gradientFramePresented=false;
@@ -93,6 +94,7 @@ static bool gradientFocusing=false;
 static GradientNavigation::FocusRecovery gradientFocusRecovery;
 static void stopGradientSample();
 static void endGradientNavigation(){
+    KillTimer(window,gradientReleaseTimer);
     RemovePropW(window,gradientMapReadyProperty);
     RemovePropW(window,GradientNavigation::ownerProperty);
     RemovePropW(window,GradientNavigation::imageProperty);

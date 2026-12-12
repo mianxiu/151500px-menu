@@ -657,10 +657,11 @@ struct GradientCanvasPanel {
                     (GetAsyncKeyState(VK_SHIFT)&0x8000)!=0);
             }else{
                 auto& stops=panel->track(h.lane);
-                const int gap=stops[h.index+1]["location"].get<int>()-stops[h.index]["location"].get<int>();
+                if(h.index<=0 || h.index>=int(stops.size()))return;
+                const int gap=stops[h.index]["location"].get<int>()-stops[h.index-1]["location"].get<int>();
                 const auto& prior=GradientPanel::track(startPaint,h.lane);
                 if(gap>0){
-                    const int left=prior[h.index].at("location");
+                    const int left=prior[h.index-1].at("location");
                     const double pos=left+prior[h.index]["midpoint"].get<int>()*gap/100.+shift;
                     const double snapped=(GetAsyncKeyState(VK_SHIFT)&0x8000)?panel->snapStop(startPaint,h.lane,int(std::lround(pos))):pos;
                     const int midpoint=int(std::clamp(std::round((snapped-left)*100/gap),0.,100.));
@@ -723,7 +724,7 @@ struct GradientCanvasPanel {
                 add(at,color,i,fill,radius,lane);
                 if(i+1<int(stops.size())){
                     const double next=stops[i+1]["location"];
-                    if(next>where)add(stopPoint(where+(next-where)*stops[i]["midpoint"].get<double>()/100,lane,true),midpoint,i,surface,radius*.72,lane);
+                    if(next>where)add(stopPoint(where+(next-where)*stops[i+1]["midpoint"].get<double>()/100,lane,true),midpoint,i+1,surface,radius*.72,lane);
                 }
             }
         }

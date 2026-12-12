@@ -83,6 +83,23 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         };
         frame(true);frame();
         const ImVec2 middle={(from.x+to.x)*.5f,from.y+(to.y-from.y)*.875f};
+        io.AddMouseViewportEvent(ImGui::GetMainViewport()->ID);
+        for(int lane:{0,1}){
+            const auto original=panel.draft;
+            const float y=from.y+(to.y-from.y)*(lane?.875f:.375f);
+            const float width=to.x-from.x-2*menuGradientHandleSize*scale;
+            panel.select(lane,0,false,false);
+            io.AddMousePosEvent(middle.x,y);frame();
+            io.AddMouseButtonEvent(0,true);frame();
+            if(panel.gesture!=GradientPanel::dragMidpoint)throw std::runtime_error("Gradient midpoint hit missed");
+            io.AddMousePosEvent(middle.x+width*.2f,y);frame();
+            io.AddMouseButtonEvent(0,false);frame();
+            if(std::abs(panel.track(lane)[1].value("midpoint",50)-70)>1 || panel.gesture!=GradientPanel::none)
+                throw std::runtime_error("Gradient midpoint drag failed");
+            panel.track(lane)[1].erase("midpoint");
+            if(panel.draft!=original)throw std::runtime_error("Gradient midpoint changed adjacent stops");
+            panel.selection={};panel.refreshBar=true;
+        }
         io.AddMouseViewportEvent(ImGui::GetMainViewport()->ID);io.AddMousePosEvent(middle.x,middle.y);frame();
         io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();
         const auto& inserted=panel.track(1).at(1);
@@ -178,6 +195,14 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         const float trackLeft=from.x+menuGradientHandleSize*scale;
         const float trackWidth=to.x-from.x-2*menuGradientHandleSize*scale;
         const float trackY=(from.y+to.y)*.5f;
+        io.AddMousePosEvent(trackLeft+.25f*trackWidth,trackY);frame();
+        io.AddMouseWheelEvent(0,1);frame();
+        if(std::abs(panel.span-GradientPanel::end/1.2f)>1 || std::abs(panel.start+panel.span*.25f-1024)>8 ||
+           panel.draft!=beforePan)throw std::runtime_error("Overview wheel lost its cursor anchor");
+        io.AddMouseWheelEvent(0,-1);frame();
+        if(panel.start>.01f || std::abs(panel.span-GradientPanel::end)>.01f || panel.draft!=beforePan)
+            throw std::runtime_error("Overview zoom out did not restore the full ramp");
+        panel.start=0;panel.span=GradientPanel::end;
         auto dragGrip=[&](float initial,float final){
             io.AddMousePosEvent(trackLeft+initial*trackWidth,trackY);frame();
             io.AddMouseButtonEvent(0,true);frame();
@@ -480,26 +505,32 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 {
                     GradientPanel midTest;
                     auto midPaint=paint;
-                    midPaint["stops"][0]["midpoint"]=28;
-                    midPaint["opacity_stops"][0]["midpoint"]=74;
+                    midPaint["stops"][1]["midpoint"]=28;
+                    midPaint["opacity_stops"][1]["midpoint"]=74;
                     midTest.embeddedPaint=&midPaint;
                     if(!midTest.hasCustomMidpoint())throw std::runtime_error("hasCustomMidpoint did not detect custom midpoints");
-                    midTest.select(1,0,false,false);
+                    midTest.select(1,1,false,false);
                     midTest.resetMidpoints();
-                    if(midPaint["stops"][0]["midpoint"]!=50 || midPaint["opacity_stops"][0]["midpoint"]!=74)
+                    if(midPaint["stops"][1]["midpoint"]!=50 || midPaint["opacity_stops"][1]["midpoint"]!=74)
                         throw std::runtime_error("Scoped resetMidpoints did not reset selected midpoint first");
                     midTest.resetMidpoints();
-                    if(midTest.hasCustomMidpoint() || midPaint["opacity_stops"][0]["midpoint"]!=50)
+                    if(midTest.hasCustomMidpoint() || midPaint["opacity_stops"][1]["midpoint"]!=50)
                         throw std::runtime_error("resetMidpoints did not reset remaining midpoints to 50");
                     midTest.add(1,1000);
                     midTest.selection={};
                     midTest.distributeStops();
                     if(midPaint["stops"].size()!=3 || midPaint["stops"][1]["location"]!=2048)
                         throw std::runtime_error("distributeStops did not evenly space 3 stops");
-                    midPaint["stops"][0]["midpoint"]=30;
+                    midPaint["stops"][1]["midpoint"]=30;
+                    midPaint["stops"][0]["midpoint"]=10;
+                    const auto initial=midPaint;
+                    if(std::abs(GradientPanel::mixAmount(midPaint["stops"][0],midPaint["stops"][1],2048*.3f)-.5f)>.001f)
+                        throw std::runtime_error("Gradient midpoint must use the right stop");
                     midTest.reverseStops();
-                    if(midPaint["stops"][1]["midpoint"]!=70 || midPaint["stops"][0]["location"]!=0)
+                    if(midPaint["stops"][2]["midpoint"]!=70 || midPaint["stops"][0]["location"]!=0)
                         throw std::runtime_error("reverseStops did not invert stop locations and midpoints");
+                    midTest.reverseStops();
+                    if(midPaint!=initial)throw std::runtime_error("Double reversal changed a midpoint");
                     midTest.fadeOpacity();
                     if(midPaint["opacity_stops"].size()!=2 || midPaint["opacity_stops"][1]["opacity"]!=0)
                         throw std::runtime_error("fadeOpacity did not apply transparent fade-out");
@@ -2053,13 +2084,16 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             ImGui::End();ImGui::Render();finishPlatformFrame();
         };
         const auto previousTextSize=uiFontSize;
-        float previousBody=0,previousControl=0,previousSecondary=0,previousShortcut=0;
+        float previousBody=0,previousControl=0,previousSecondary=0,previousShortcut=0,previousRuler=0;
         for(const char* size:{"small","medium","large"}) {
             uiFontSize=size;io.FontDefault=menuFont(MenuTextRole::Body);
             const auto body=menuFont(MenuTextRole::Body)->LegacySize,control=menuFont(MenuTextRole::Control)->LegacySize,secondary=menuFont(MenuTextRole::Secondary)->LegacySize;
             if(!(body>control && control>=secondary && body>previousBody && control>previousControl && secondary>previousSecondary))
                 throw std::runtime_error("Semantic typography lost hierarchy / PS size scaling");
             const auto shortcut=menuFont(MenuTextRole::Shortcut)->LegacySize;
+            const auto ruler=menuFont(MenuTextRole::Ruler)->LegacySize;
+            if(!(ruler<shortcut && ruler>previousRuler))throw std::runtime_error("Ruler typography lost hierarchy");
+            previousRuler=ruler;
             if(!(shortcut<secondary && shortcut>previousShortcut && shortcut<menuShortcutHeight*scale))
                 throw std::runtime_error("Compact shortcut typography lost hierarchy / PS size scaling");
             // ImGui truncates atlas sizes to whole pixels.

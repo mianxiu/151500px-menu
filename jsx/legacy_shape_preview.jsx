@@ -368,10 +368,22 @@
         progress('verify',0,1);stage='verify-frame';target();d=layerDescriptor();verifyPaint(d,p);expectedRaw=raw(d);applied=p;updates++;
         if(!pendingRedraw)progress('ready',1,1,true);
     }
+    var controlText=null,controlValue=null;
     function readControl() {
-        if(!mailbox.exists || mailbox.length>16384)return null;mailbox.encoding='UTF-8';if(!mailbox.open('r'))return null;var text;try{text=mailbox.read();}finally{mailbox.close();}return decode(text.replace(/^\uFEFF/,''));
+        if(!mailbox.exists || mailbox.length>16384)return null;
+        mailbox.encoding='UTF-8';
+        if(!mailbox.open('r'))return null;
+        var text;
+        try{text=mailbox.read();}finally{mailbox.close();}
+        // Keep only one decoded packet per overlay transaction. Always read
+        // the file and recheck identity, sequence and lease in the caller.
+        if(request.gradient_overlay===true && text===controlText)return controlValue;
+        var value=decode(text.replace(/^\uFEFF/,''));
+        if(request.gradient_overlay===true){controlValue=value;controlText=text;}
+        return value;
     }
     function loop() {
+        var fastUntil=0;
         while(true){
             var value=null,now=new Date().getTime();try{value=readControl();}catch(_){}
             if(currentPacket(value,now)){
@@ -383,11 +395,14 @@
                     progressFrame=value.seq;apply(value.paint,value.phase);latest=value.paint;lastSeq=value.seq;
                     // The next sample or a navigation cancel may already be waiting
                     // after a slow host redraw. Never sleep with a stale frame.
-                    if(request.gradient_overlay===true && value.phase==='preview')continue;
+                    if(request.gradient_overlay===true && value.phase==='preview'){
+                        fastUntil=new Date().getTime()+80;
+                        continue;
+                    }
                 }
                 if(value.phase==='commit'){commit=true;return;}
             }
-            if(now>leaseUntil)return;$.sleep(20);
+            if(now>leaseUntil)return;$.sleep(now<fastUntil?8:20);
         }
     }
     var commit=false,leaseUntil=new Date().getTime()+4000;

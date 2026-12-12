@@ -10,6 +10,7 @@ inline constexpr UINT cancelSample=WM_APP+34;
 inline constexpr UINT applyOverlay=WM_APP+48;
 inline constexpr UINT deleteStops=WM_APP+49;
 inline constexpr UINT navigationDown=WM_APP+91;
+inline constexpr UINT navigationUp=WM_APP+92;
 inline bool navigationIntent(int key,bool modified){
     return !modified && (key=='Z' || key=='R' || key==VK_SPACE || key=='F');
 }

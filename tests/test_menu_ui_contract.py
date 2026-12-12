@@ -36,6 +36,12 @@ class MenuUiContractTests(unittest.TestCase):
         self.assertIn('tip=make(true)', panel)
         self.assertIn('hwnd==tip)return HTTRANSPARENT', panel)
 
+    def test_gradient_ruler_has_its_own_small_text_role(self):
+        typography=(ROOT/'native/MenuTypography.h').read_text('utf-8')
+        gradient=(ROOT/'native/GradientPanel.h').read_text('utf-8')
+        self.assertIn('case MenuTextRole::Ruler:',typography)
+        self.assertIn('MenuTextStyle ruler(MenuTextRole::Ruler)',gradient)
+
     def test_compact_shortcut_role_and_metrics_are_shared(self):
         typography=(ROOT/'native/MenuTypography.h').read_text('utf-8')
         self.assertIn('MenuTextRole::Shortcut',typography)

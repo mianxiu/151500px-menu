@@ -155,6 +155,24 @@ class MaskPreviewTests(unittest.TestCase):
 
 
 class TerminalPublisherWakeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_drag_wakes_share_deadline_and_slow_io_does_not_add_a_frame(self):
+        from backend.mask_preview import _wait_for_frame
+        wake,stopped=asyncio.Event(),asyncio.Event()
+        preview=MaskPreview(7,paint())
+        waits=[]
+        async def burst(awaitable,timeout):
+            waits.append(round(timeout,5))
+            preview.update(paint(len(waits)))
+            wake.set()
+            await awaitable
+        with patch('backend.mask_preview.asyncio.wait_for',side_effect=burst), \
+                patch('backend.mask_preview.time.perf_counter',side_effect=[1.002,1.009,1.015,1.016,1.042]):
+            await _wait_for_frame(wake,stopped,preview,1.016)
+            await _wait_for_frame(wake,stopped,preview,1.032)
+        self.assertEqual(waits,[.014,.007,.001])
+        self.assertEqual(preview.seq,4)
+        self.assertFalse(wake.is_set())
+
     async def exercise(self, cancel):
         from backend.mask_preview import run_preview
         preview=MaskPreview(7,paint());bound=asyncio.Event();waiting=asyncio.Event();published=asyncio.Event()
@@ -181,7 +199,8 @@ class TerminalPublisherWakeTests(unittest.IsolatedAsyncioTestCase):
             # Disable heartbeat timeout progress altogether. Only an actual
             # terminal notification can let the publisher make another pass.
             async def no_heartbeat(awaitable,timeout):
-                self.assertEqual(timeout,.016);waiting.set();return await awaitable
+                self.assertGreater(timeout,0);self.assertLessEqual(timeout,.0160001)
+                waiting.set();return await awaitable
             with patch('backend.mask_preview.asyncio.wait_for',side_effect=no_heartbeat):
                 async with asyncio.timeout(2):
                     task=asyncio.create_task(run_preview(app,preview,{}))

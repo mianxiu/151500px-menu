@@ -109,7 +109,7 @@ public:
             }
         }
         // Preload glyphs for the active semantic roles so first-frame open is instant
-        // without blocking startup rasterizing all 12 font tiers up front.
+        // without blocking startup rasterizing all font tiers up front.
         const int activeIndices[]={
             menuFontIndex(MenuTextRole::Body),
             menuFontIndex(MenuTextRole::Control),

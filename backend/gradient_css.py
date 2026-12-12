@@ -406,9 +406,9 @@ def import_gradient(text, width=0., height=0.):
 def _breakpoints(track):
     locations = [stop['location'] for stop in track]
     return locations + [left['location'] + (right['location'] - left['location']) *
-                        min(.9999, max(.0001, left['midpoint'] / 100))
+                        min(.9999, max(.0001, right['midpoint'] / 100))
                         for left, right in zip(track, track[1:])
-                        if left.get('midpoint', 50) != 50 and right['location'] > left['location']]
+                        if right.get('midpoint', 50) != 50 and right['location'] > left['location']]
 
 
 def _sample(track, key, location, after):
@@ -420,7 +420,7 @@ def _sample(track, key, location, after):
     if left is right:
         return left[key]
     relative = (location - left['location']) / (right['location'] - left['location'])
-    middle = min(.9999, max(.0001, left.get('midpoint', 50) / 100))
+    middle = min(.9999, max(.0001, right.get('midpoint', 50) / 100))
     amount = relative * .5 / middle if relative <= middle else .5 + (relative - middle) * .5 / (1 - middle)
     if key == 'opacity':
         return left[key] + (right[key] - left[key]) * amount

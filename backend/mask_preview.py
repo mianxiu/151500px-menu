@@ -200,6 +200,25 @@ async def dispatch_preview(app, action, args):
     return {'message':'正在预览羽化／密度'}
 
 
+_FRAME_INTERVAL = .016
+
+
+async def _wait_for_frame(wake, stopped, preview, deadline):
+    # A drag can wake us many times within one frame. Keep the original
+    # deadline, but always allow a commit or cancel through immediately.
+    while not stopped.is_set():
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            return
+        try:
+            await asyncio.wait_for(wake.wait(), remaining)
+        except asyncio.TimeoutError:
+            return
+        wake.clear()
+        if preview.phase != 'preview':
+            return
+
+
 async def run_preview(app, preview, target, editor=None):
     stopped=asyncio.Event()
     publish_wake=asyncio.Event()
@@ -208,22 +227,23 @@ async def run_preview(app, preview, target, editor=None):
     if set_notifier:set_notifier(lambda:loop.call_soon_threadsafe(publish_wake.set))
     menu_confirmed=False
     last_progress=None
+    def publish_frame():
+        if preview.phase=='preview':
+            if editor:alive=editor.in_scope()
+            else:alive=app.desktop.visible and app.desktop.menu_epoch==preview.epoch and app.desktop._scope()
+            if not alive:preview.cancel()
+        preview.publish()
+
     async def pump():
         nonlocal last_progress
-        last_frame = 0
         while not stopped.is_set():
             # Clear before copying the latest value. Updates arriving during
             # I/O stay signalled for another pass without queuing frames.
             publish_wake.clear()
+            deadline = time.perf_counter() + _FRAME_INTERVAL
             try:
                 if preview.execution_exited:return
-                if preview.phase=='preview':
-                    if editor:alive=await asyncio.to_thread(editor.in_scope)
-                    else:alive=app.desktop.visible and app.desktop.menu_epoch==preview.epoch and await asyncio.to_thread(app.desktop._scope)
-                    if not alive:preview.cancel()
-                if preview.phase != 'preview' or loop.time() - last_frame >= .016:
-                    await asyncio.to_thread(preview.publish)
-                    last_frame = loop.time()
+                await asyncio.to_thread(publish_frame)
                 feedback=getattr(app.desktop,'preview_pending_feedback',None)
                 if feedback:feedback()
                 try:
@@ -241,8 +261,7 @@ async def run_preview(app, preview, target, editor=None):
                 preview.cancel()
                 logging.exception('Mask preview publication failed')
                 return
-            try:await asyncio.wait_for(publish_wake.wait(),.016)
-            except asyncio.TimeoutError:pass
+            await _wait_for_frame(publish_wake,stopped,preview,deadline)
     publisher=asyncio.create_task(pump())
     cancelled_before_preview=TaskCancelled('渐变编辑已取消，本次未开始预览')
     try:
