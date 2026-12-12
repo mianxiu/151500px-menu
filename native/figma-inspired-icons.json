@@ -1788,16 +1788,27 @@
       "operation": "type.weight",
       "shapes": [
         {
-          "kind": "path",
+          "kind": "rect",
           "tone": 0,
-          "stroke": 1,
-          "data": "M 2 1 L 2 8 L 5.5 8 C 8.5 8 8 4.5 5.5 4.5 L 2 4.5"
+          "bounds": [
+            1.9,
+            1.3,
+            1.4,
+            6.4
+          ],
+          "radius": 0.25
         },
         {
           "kind": "path",
           "tone": 0,
-          "stroke": 1,
-          "data": "M 2 1 L 5 1 C 7.5 1 7.5 4.5 5 4.5"
+          "stroke": 1.2,
+          "data": "M 2.6 1.8 L 5.2 1.8 C 6.6 1.8 6.6 4.4 5.2 4.4 L 2.6 4.4"
+        },
+        {
+          "kind": "path",
+          "tone": 0,
+          "stroke": 1.2,
+          "data": "M 2.6 4.4 L 5.6 4.4 C 7.1 4.4 7.1 7.2 5.6 7.2 L 2.6 7.2"
         }
       ]
     },
@@ -1977,19 +1988,31 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 1 7 L 8 7"
+          "data": "M .8 7.7 L 8.2 7.7"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 4 5 L 4 1"
+          "data": "M 1.1 7.3 L 2.6 2.7 L 4.1 7.3"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 2.5 2.5 L 4 1 L 5.5 2.5"
+          "data": "M 1.6 5.8 L 3.6 5.8"
+        },
+        {
+          "kind": "path",
+          "tone": 0,
+          "stroke": 1,
+          "data": "M 5.4 4.7 L 6.7 1.3 L 8 4.7"
+        },
+        {
+          "kind": "path",
+          "tone": 0,
+          "stroke": 1,
+          "data": "M 5.8 3.6 L 7.6 3.6"
         }
       ]
     },
@@ -2001,19 +2024,31 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 2 3 L 7 3 L 7 6 L 2 6 L 2 3"
+          "data": "M 2.1 1.3 L 6.9 1.3"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 1 2 L 1 7"
+          "data": "M 4.5 1.3 L 4.5 5.3"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 8 2 L 8 7"
+          "data": "M 1.1 7.2 L 7.9 7.2"
+        },
+        {
+          "kind": "path",
+          "tone": 0,
+          "stroke": 1,
+          "data": "M 2.4 6 L 1.1 7.2 L 2.4 8.4"
+        },
+        {
+          "kind": "path",
+          "tone": 0,
+          "stroke": 1,
+          "data": "M 6.6 6 L 7.9 7.2 L 6.6 8.4"
         }
       ]
     },
@@ -2025,19 +2060,31 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 3 2 L 6 2 L 6 7 L 3 7 L 3 2"
+          "data": "M 1.9 1.1 L 1.9 7.9"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 2 1 L 7 1"
+          "data": "M .8 2.3 L 1.9 1.1 L 3 2.3"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 2 8 L 7 8"
+          "data": "M .8 6.7 L 1.9 7.9 L 3 6.7"
+        },
+        {
+          "kind": "path",
+          "tone": 0,
+          "stroke": 1,
+          "data": "M 4.3 2 L 8.3 2"
+        },
+        {
+          "kind": "path",
+          "tone": 0,
+          "stroke": 1,
+          "data": "M 6.3 2 L 6.3 7.6"
         }
       ]
     },
@@ -2289,19 +2336,25 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 2 6 L 4.5 1 L 7 6"
+          "data": "M 1.2 2.4 L 1.2 6.6"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 3 4 L 6 4"
+          "data": "M 7.8 2.4 L 7.8 6.6"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 1 8 L 8 8"
+          "data": "M 1.2 4.5 L 7.8 4.5"
+        },
+        {
+          "kind": "path",
+          "tone": 0,
+          "stroke": 1,
+          "data": "M 3.1 3.3 C 3.8 2 5.2 2 5.9 3.3"
         }
       ]
     },
@@ -2804,13 +2857,13 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 3.9 1.1 L 1.1 3.7 L 3.9 6.1"
+          "data": "M 3.6 1.8 L 1.6 3.7 L 3.6 5.6"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 1.1 3.7 L 5.8 3.7 C 7.4 3.7 8.2 4.5 8.2 6 L 8.2 7.7"
+          "data": "M 1.6 3.7 L 5.4 3.7 C 6.9 3.7 7.5 4.5 7.5 5.6 C 7.5 6.8 6.8 7.5 5.4 7.5 L 3.5 7.5"
         }
       ],
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
@@ -2823,25 +2876,25 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M .7 7.5 L 2.9 1.4 L 5.1 7.5"
+          "data": "M .9 7.4 L 2.6 1.7 L 4.3 7.4"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 1.5 5.5 L 4.3 5.5"
+          "data": "M 1.5 5.5 L 3.7 5.5"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 8.2 4.8 L 8.2 7.6"
+          "data": "M 5.6 4.4 C 6.3 3.7 7.9 3.8 7.9 5 L 7.9 7.4"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 8.2 5.1 C 5.5 3.5 5.2 8.8 8.2 7.1"
+          "data": "M 7.9 5.6 C 6.2 5.2 5.3 6 5.4 6.8 C 5.5 7.6 6.9 7.6 7.9 6.9"
         }
       ],
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
@@ -2854,19 +2907,19 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M .7 3.2 L 5.4 3.2"
+          "data": "M 1 2.9 L 5 2.9"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 3 3.2 L 3 8.1"
+          "data": "M 3 2.9 L 3 7.8"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 6.2 1.5 C 6.4 .5 8.4 .5 8.2 1.6 L 6.3 3.6 L 8.4 3.6"
+          "data": "M 6 1.9 C 6.2 1 8.1 1 8.1 2 C 8.1 2.7 6.9 3.2 6 4.1 L 8.2 4.1"
         }
       ],
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
@@ -2879,13 +2932,13 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 1.9 1 L 1.9 3.9 C 1.9 7.1 7.1 7.1 7.1 3.9 L 7.1 1"
+          "data": "M 2.4 1.3 L 2.4 4.3 C 2.4 6.2 6.6 6.2 6.6 4.3 L 6.6 1.3"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M .7 8 L 8.3 8"
+          "data": "M 1.5 7.7 L 7.5 7.7"
         }
       ],
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
@@ -2898,13 +2951,13 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 7.2 2 C 6.1 .4 2 .6 2 2.8 C 2 4.5 6.9 4 7.1 6.1 C 7.4 8.5 3.2 8.5 1.8 6.8"
+          "data": "M 6.5 2.4 C 6.2 1.1 2.6 1.1 2.6 2.7 C 2.6 4.2 6.5 4.2 6.5 6 C 6.5 7.8 2.6 7.9 2.4 6.4"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M .7 4.5 L 8.3 4.5"
+          "data": "M 1.1 4.5 L 7.9 4.5"
         }
       ],
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
@@ -2917,19 +2970,19 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 4.1 1.1 L 8 1.1"
+          "data": "M 3.6 1.4 L 7.2 1.4"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 6 1.1 L 3 7.9"
+          "data": "M 5.4 1.4 L 3.6 7.6"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 1 7.9 L 5 7.9"
+          "data": "M 1.8 7.6 L 5.4 7.6"
         }
       ],
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
@@ -2942,28 +2995,28 @@
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 2.5 8.2 L 2.5 2.7 C 2.5 1.2 3.3 .7 5 .9"
+          "data": "M 2.7 7.8 L 2.7 2.8 C 2.7 1.4 3.7 1.1 4.9 1.4"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M .8 4 L 6.8 4"
+          "data": "M 1.4 4.2 L 4.5 4.2"
         },
         {
           "kind": "path",
           "tone": 0,
           "stroke": 1,
-          "data": "M 6.8 4 L 6.8 8.2"
+          "data": "M 6.5 4 L 6.5 7.8"
         },
         {
           "kind": "circle",
           "tone": 0,
           "centre": [
-            6.8,
-            1.9
+            6.5,
+            2
           ],
-          "radius": 0.65
+          "radius": 0.52
         }
       ],
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
@@ -3190,72 +3243,72 @@
       "index": 101,
       "operation": "type.figure-style",
       "shapes": [
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1 3 L 2.5 2 L 2.5 7"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 5 2.7 C 5.8 1.7 8 1.5 8 3.3 C 8 4.6 6.1 5.4 5 7 L 8.3 7"}
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.3 2.8 L 2.7 1.7 L 2.7 7.3"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.5 7.3 L 3.8 7.3"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 5.1 2.8 C 5.4 1.5 7.9 1.5 7.9 3 C 7.9 4.3 6.2 5.3 5 7.3 L 8 7.3"}
       ]
     },
     {
       "index": 102,
       "operation": "type.contextual-ligatures",
       "shapes": [
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1 6.9 C 1 3.1 3 2.7 3.7 4.5 C 4.1 5.8 3.6 6.9 2.4 6.9 C 1.6 6.9 1 6.4 1 5.7"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 3.7 5.6 C 4.8 5.6 5.3 3.2 6.4 3.2 C 7.8 3.2 8 4.5 8 6.9"},
-        {"kind": "circle", "tone": 0, "centre": [6.6, 1.5], "radius": 0.5}
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 4.1 4.3 C 2.1 3.5 1.3 4.8 1.3 5.8 C 1.3 7.1 2.5 7.8 4.1 7.2"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 6.3 2.5 L 6.3 6.6 C 6.3 7.5 7.1 7.7 7.8 7.3"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 5.2 4.1 L 7.6 4.1"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 2.5 3.8 C 2.9 1.3 5.7 1.1 6.3 2.5"}
       ]
     },
     {
       "index": 103,
       "operation": "type.stylistic-alternates",
       "shapes": [
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1 7.9 L 3.5 1.5 L 6 7.9"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.9 5.7 L 5.1 5.7"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 6 2.6 L 8.1 2.6 L 7 1.5"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 8.1 2.6 L 7 3.7"}
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.5 4.2 C 2.3 3.3 4.4 3.5 4.4 5 L 4.4 7.6"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 4.4 5.5 C 2.3 5 1.2 5.9 1.3 6.9 C 1.4 7.8 3.1 7.9 4.4 7"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 5.7 2.4 L 7.9 2.4"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 6.9 1.4 L 7.9 2.4 L 6.9 3.4"}
       ]
     },
     {
       "index": 104,
       "operation": "type.swash",
       "shapes": [
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 7.4 2.2 C 5.7 .6 2.3 1.3 2.3 3.2 C 2.3 5 6.5 4.3 6.5 6.3 C 6.5 8.1 2.9 8.4 1.1 6.9"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 5.7 7.7 C 7.7 8.2 8.7 6.6 7.5 6.1"}
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 4.4 1.4 C 6.6 1.4 7.1 3.1 7.1 4.4 C 7.1 5.9 6.3 7.2 4.4 7.2 C 2.4 7.2 1.7 5.8 1.7 4.4 C 1.7 2.8 2.6 1.4 4.4 1.4"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 4.2 5.6 C 5.6 5.9 6.2 7.8 7.9 7.8"}
       ]
     },
     {
       "index": 105,
       "operation": "type.titling",
       "shapes": [
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.3 1.1 L 7.7 1.1"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 2 3 L 7 3"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 4.5 3 L 4.5 7.8"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 3.1 7.8 L 5.9 7.8"}
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.5 2.7 L 1.5 1.5 L 7.5 1.5 L 7.5 2.7"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 4.5 1.5 L 4.5 7.6"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 2.9 7.6 L 6.1 7.6"}
       ]
     },
     {
       "index": 106,
       "operation": "type.ornaments",
       "shapes": [
-        {"kind": "path", "tone": 0, "data": "M 4.5 .8 L 5.6 3.4 L 8.2 4.5 L 5.6 5.6 L 4.5 8.2 L 3.4 5.6 L .8 4.5 L 3.4 3.4 Z"},
-        {"kind": "circle", "tone": 0, "centre": [1.5, 1.5], "radius": 0.55},
-        {"kind": "circle", "tone": 0, "centre": [7.5, 7.5], "radius": 0.55}
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 4.5 1.2 C 4.8 3.4 5.6 4.2 7.8 4.5 C 5.6 4.8 4.8 5.6 4.5 7.8 C 4.2 5.6 3.4 4.8 1.2 4.5 C 3.4 4.2 4.2 3.4 4.5 1.2"}
       ]
     },
     {
       "index": 107,
       "operation": "type.fractions",
       "shapes": [
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1 2 L 2.2 1.2 L 2.2 4"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.8 8 L 7.1 1"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 5.8 5.7 C 6.7 4.7 8.3 4.8 8.3 5.9 C 8.3 6.8 6.3 7.1 5.8 8.1 L 8.3 8.1"}
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.3 2.1 L 2.4 1.3 L 2.4 4"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 2.3 7.7 L 6.7 1.3"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 5.6 5.6 C 6 4.7 7.8 4.7 7.8 5.7 C 7.8 6.4 6.6 6.9 5.6 7.8 L 8 7.8"}
       ]
     },
     {
       "index": 108,
       "operation": "type.ordinals",
       "shapes": [
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1 3.5 L 2.8 2.1 L 2.8 7.8"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.3 7.8 L 4.3 7.8"},
-        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 5.7 2.6 C 5.7 1.1 8 1.1 8 2.6 C 8 4.1 5.7 4.1 5.7 2.6"}
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.3 2.9 L 2.8 1.6 L 2.8 7.5"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 1.5 7.5 L 4.1 7.5"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 6.6 1.5 C 8 1.5 8 4 6.6 4 C 5.2 4 5.2 1.5 6.6 1.5"},
+        {"kind": "path", "tone": 0, "stroke": 1, "data": "M 5.4 5.2 L 7.8 5.2"}
       ]
     }
   ],

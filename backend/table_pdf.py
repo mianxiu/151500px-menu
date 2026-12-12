@@ -123,7 +123,7 @@ def _validate_outlines(outlines, payload):
                     for v in (*bounds, outline.get('advance'), outline.get('baseline'))) or
                 min(bounds[2:]) <= 0 or min(outline['advance'], outline['baseline']) < 0):
             raise ValueError('字形度量无效')
-        if 'wraps' in payload:
+        if 'wraps' in payload or (point and 'width' in sample):
             height, line_count = outline.get('height'), outline.get('line_count')
             if (type(height) not in (int, float) or not 0 < height <= 10000000 or
                     type(line_count) is not int or not 1 <= line_count <= 256):

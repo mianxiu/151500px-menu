@@ -2,12 +2,12 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const source=fs.readFileSync('jsx/legacy_shape_preview.jsx','utf8');
 const helper=source.slice(source.indexOf('    function vectorMaskChanged('),source.indexOf('    function maskClose('));
 const rollback=source.slice(source.indexOf('    function restoreSingleSelection()'),source.indexOf('    function batchRun()'));
-function fixture(vector){
+function fixture(vector, restoredID=3){
  let style='preview',active=4;const events=[];
- const doc={id:153,set activeHistoryState(v){assert.equal(v,'original');style='original';events.push('history');}};
+ const doc={id:153,get activeLayer(){return {id:active};},set activeHistoryState(v){assert.equal(v,'original');active=restoredID;style='original';events.push('history');}};
  const box={doc,request:{target:{document_id:153,active_layer_id:4}},prepared:{raw:{vector}},
   originalHistory:'original',originalMask:vector?{feather:0,density:100}:null,changed:true,
-  baseline:{style:'original'},raw:v=>v.style,same:(a,b)=>a===b,layerDescriptor:()=>({style}),
+  anchor:{id:4},selected:()=>[active],baselineRaw:'original',raw:v=>v.style,same:(a,b)=>a===b,layerDescriptor:()=>({style}),
   target(){assert.equal(active,4);},invariants:()=>({style}),mask:()=>({feather:0,density:100}),
   maskClose(a,b){assert.ok(a && b,'ordinary fill must never evaluate a null vector mask');events.push('mask');return a.feather===b.feather && a.density===b.density;},
   app:{activeDocument:doc,refresh(){events.push('refresh');}},progress(){},redraws:0,c:v=>v,s:v=>v,
@@ -20,6 +20,9 @@ function fixture(vector){
 }
 {
  const f=fixture(true);f.box.run();assert.deepEqual(f.events,['history','select','refresh','mask']);
+}
+{
+ const f=fixture(false,4);f.box.run();assert.deepEqual(f.events,['history','refresh']);
 }
 // The old mixed expression under the precedence documented for ExtendScript
 // reaches maskClose(null) despite vector=false. This emulates grouping only;

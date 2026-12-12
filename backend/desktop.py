@@ -1067,7 +1067,7 @@ class Desktop:
             owner=self.clipboard_workspace()
             popup,epoch=self.hwnd,self.menu_epoch
             scope=(owner,popup,epoch)
-            if (not popup or not self.input_focus or self.menu_tools_active or self.color_editor_active or
+            if (not popup or not self.input_focus or self.menu_tools_active or (self.visible and self.color_editor_active) or
                     (expected and (scope!=expected[:3] or self.visible))):
                 raise RuntimeError('剪切移动的菜单或输入目标已改变')
             input_epoch=self.input_focus.native_epoch

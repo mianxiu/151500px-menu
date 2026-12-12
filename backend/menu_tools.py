@@ -3,12 +3,14 @@ import asyncio
 import json
 import logging
 import math
+from pathlib import Path
 import time
 from .capabilities import UxpCapabilities
 from .gradient_editor import checked_view
 from .operation_target import validate_target
 from .layer_context import fresh, validate
 from .layer_search import LayerSearch, require_available
+from .settings import atomic_json
 from .text_tools import TextTools
 from . import text_canvas,typeset_settings
 
@@ -38,6 +40,80 @@ class MenuTools:
         self.search=LayerSearch(app)
         self.text=TextTools(app)
         self._font_catalog_cache=None
+        self._disk_font_catalog=None
+        self._font_refresh_session=None
+        self._font_disk_lock=asyncio.Lock()
+
+    def _font_catalog_path(self):
+        runtime=getattr(self.app,'runtime',None)
+        return runtime/'font-catalog-cache.json' if isinstance(runtime,Path) else None
+
+    @staticmethod
+    def _valid_font_rows(rows):
+        if not isinstance(rows,list) or not rows or len(rows)>4096:return None
+        valid=[]
+        for row in rows:
+            if not isinstance(row,list) or len(row) not in (2,3) or not all(isinstance(v,str) for v in row):
+                return None
+            if not row[-1] or len(row[-1])>200:return None
+            valid.append(row)
+        return valid
+
+    def _load_disk_font_catalog(self):
+        if self._disk_font_catalog is not None:return self._disk_font_catalog
+        path=self._font_catalog_path()
+        if not path or not path.exists():return None
+        try:
+            data=json.loads(path.read_text('utf-8'))
+            rows=self._valid_font_rows(data.get('fonts') if isinstance(data,dict) else None)
+            if rows:
+                self._disk_font_catalog=rows
+                return rows
+        except (OSError,ValueError):pass
+        return None
+
+    def _save_disk_font_catalog(self,rows):
+        valid=self._valid_font_rows(rows)
+        if not valid:return
+        self._disk_font_catalog=valid
+        path=self._font_catalog_path()
+        if not path:return
+        try:atomic_json(path,{'fonts':valid})
+        except OSError:pass
+
+    async def _cache_fonts(self,session_id,rows):
+        if not session_id or not self._valid_font_rows(rows):return
+        self._font_catalog_cache=(session_id,rows)
+        async with self._font_disk_lock:
+            await asyncio.to_thread(self._save_disk_font_catalog,rows)
+
+    def _schedule_font_catalog_refresh(self,session_id):
+        if not session_id or self._font_refresh_session==session_id:return
+        bridge=getattr(self.app,'bridge',None)
+        transport=getattr(bridge,'transport',None)
+        if not transport or not callable(getattr(transport,'call',None)):return
+        self._font_refresh_session=session_id
+        async def refresh():
+            try:
+                for delay in (1.5,2,3,5,8):
+                    await asyncio.sleep(delay)
+                    if self._font_refresh_session!=session_id:return
+                    if self._font_catalog_cache and self._font_catalog_cache[0]==session_id:return
+                    if not self.pending and self.preview_request is None:
+                        try:require_available(self.app)
+                        except RuntimeError:continue
+                        break
+                else:return
+                catalog=await asyncio.to_thread(transport.call,'inspect',text_fonts=True)
+                if (self._font_refresh_session==session_id and isinstance(catalog,dict)
+                        and catalog.get('session')==session_id and not self.pending):
+                    await self._cache_fonts(session_id,catalog.get('fonts'))
+            except Exception as error:
+                logging.debug('Background font catalog refresh skipped: %s',error)
+            finally:
+                if self._font_refresh_session==session_id:self._font_refresh_session=None
+        try:return asyncio.get_running_loop().create_task(refresh())
+        except RuntimeError:self._font_refresh_session=None
 
     async def _read_document_view(self,target):
         bridge=getattr(self.app,'bridge',None)
@@ -288,10 +364,20 @@ class MenuTools:
                     await guard()
                     result['document_view']=document_view
                 session_id=result['target'].get('session')
+                if self._font_refresh_session!=session_id:self._font_refresh_session=None
                 if isinstance(result.get('fonts'),list) and result['fonts']:
-                    self._font_catalog_cache=(session_id,result['fonts'])
-                elif result.get('fonts_available') is True and self._font_catalog_cache and self._font_catalog_cache[0]==session_id:
-                    result['fonts']=self._font_catalog_cache[1]
+                    await self._cache_fonts(session_id,result['fonts'])
+                    await guard()
+                elif result.get('fonts_available') is True:
+                    if self._font_catalog_cache and self._font_catalog_cache[0]==session_id:
+                        result['fonts']=self._font_catalog_cache[1]
+                    else:
+                        async with self._font_disk_lock:
+                            disk_fonts=await asyncio.to_thread(self._load_disk_font_catalog)
+                        await guard()
+                        if disk_fonts:
+                            result['fonts']=disk_fonts
+                            self._schedule_font_catalog_refresh(session_id)
             elif action=='text.fonts':
                 saved=self.text.snapshot
                 if not saved or set(params)!={'revision'} or params['revision']!=saved['revision'] or saved.get('fonts_available') is not True:
@@ -305,7 +391,7 @@ class MenuTools:
                     if catalog.get('session')!=session_id or not isinstance(catalog.get('fonts'),list):
                         raise RuntimeError('PS 字体目录已过期，请重新读取')
                     if catalog['fonts']:
-                        self._font_catalog_cache=(session_id,catalog['fonts'])
+                        await self._cache_fonts(session_id,catalog['fonts'])
                     await guard()
                     result={'fonts':catalog['fonts']}
             elif action=='text.canvas':
@@ -392,13 +478,11 @@ class MenuTools:
                         logging.warning('New text settings could not be saved: %s',error)
                 next_layer=None
                 created=written.get('layer_ids')
-                if created is not None:
-                    if (isinstance(created,list) and 2<=len(created)<=64 and all(type(i) is int and i>0 for i in created)
-                            and len(set(created))==len(created) and written.get('count')==len(created)
-                            and written.get('layer_id',created[0])==created[0] and written.get('verified') is True):
-                        next_layer=created[0]
-                        current=await self.split_selection(desktop,epoch,original,next_layer)
-                elif action=='text.table' or new_text_engine or written.get('engine')=='native-pdf-vector':
+                if created is not None or action=='text.split':
+                    # Splitting finishes in Photoshop and closes the standalone editor
+                    # instead of reopening on the first split layer.
+                    next_layer=None
+                elif action=='text.table' or (getattr(self,'new_text',False) and new_text_engine):
                     next_layer=written.get('layer_id')
                 if type(next_layer) is int and next_layer>0:
                     result['continue_editing']=bool(epoch==desktop.menu_epoch and desktop.visible and fresh(current)

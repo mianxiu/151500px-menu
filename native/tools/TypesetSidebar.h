@@ -44,6 +44,71 @@ inline void MenuToolsPanel::scheduleLiveList(bool preserveFocus,double delay) {
     }
 }
 
+inline bool MenuToolsPanel::lineHasListMarker(std::string_view line) {
+    size_t i=0;
+    while(i<line.size() && (line[i]==' ' || line[i]=='\t'))++i;
+    if(i>=line.size())return true; // Blank / whitespace-only lines are allowed and skipped by list_edits.
+    const size_t tab=line.find('\t',i);
+    if(tab==std::string_view::npos || tab==i || tab-i>16)return false;
+    for(size_t k=i;k<tab;++k)if(line[k]==' ')return false;
+    return true;
+}
+
+inline bool MenuToolsPanel::draftNeedsListSync(std::string_view before,std::string_view after) {
+    auto countChar=[](std::string_view s,char ch){
+        size_t n=0;for(char c:s)if(c==ch)++n;return n;
+    };
+    if(countChar(before,'\n')!=countChar(after,'\n') || countChar(before,'\t')!=countChar(after,'\t'))return true;
+    size_t pos=0;
+    while(pos<=after.size()){
+        const size_t nl=after.find('\n',pos);
+        const auto line=nl==std::string_view::npos?after.substr(pos):after.substr(pos,nl-pos);
+        if(!lineHasListMarker(line))return true;
+        if(nl==std::string_view::npos)break;
+        pos=nl+1;
+    }
+    return false;
+}
+
+inline bool MenuToolsPanel::handleListMarkerBackspace(std::string_view oldText,std::string_view newText,int first,int last) {
+    // When pressing Backspace immediately after "<indent><marker>\t", outdent if nested
+    // or join smoothly onto the previous line instead of fighting the literal marker.
+    if(first!=last || first<=0 || size_t(first)>oldText.size() || newText.size()+1!=oldText.size())return false;
+    const size_t deleted=size_t(first-1);
+    if(oldText[deleted]!='\t')return false;
+    if(oldText.substr(0,deleted)!=newText.substr(0,deleted) || oldText.substr(deleted+1)!=newText.substr(deleted))return false;
+    const size_t prevNl=oldText.rfind('\n',deleted);
+    const size_t lineStart=prevNl==std::string_view::npos?0:prevNl+1;
+    size_t spaces=lineStart;
+    while(spaces<deleted && oldText[spaces]==' ')++spaces;
+    if(spaces==deleted || deleted-spaces>16)return false;
+    for(size_t k=spaces;k<deleted;++k)if(oldText[k]==' ' || oldText[k]=='\t')return false;
+    std::string updated;
+    int nextCaret=0;
+    if(spaces-lineStart>=4){
+        // Nested list item: decrease indent by 1 level (4 spaces) and restore '\t'.
+        updated.reserve(oldText.size()-4);
+        updated.append(oldText.substr(0,lineStart));
+        updated.append(oldText.substr(lineStart+4));
+        nextCaret=int(deleted+1-4);
+    }else if(prevNl!=std::string_view::npos){
+        // Top-level item (line > 0): join its body onto the previous line.
+        updated.reserve(oldText.size()-(deleted+1-prevNl));
+        updated.append(oldText.substr(0,prevNl));
+        updated.append(oldText.substr(deleted+1));
+        nextCaret=int(prevNl);
+    }else{
+        return false;
+    }
+    if(updated.size()>=sizeof(draft))return false;
+    std::memcpy(draft,updated.c_str(),updated.size()+1);
+    ++draftBufferId;
+    cursorPos=selectionStart=selectionEnd=lastSelectionStart=lastSelectionEnd=nextCaret;
+    restoreDraftFocus=true;
+    changedText();
+    return true;
+}
+
 inline bool MenuToolsPanel::offersOriginalTextWrite()const{
     return mode=="typeset" && !newText && !vectorObject && !tablePlaced && textTab!=3 && textTab!=6 &&
         !draftListChanged && (localListRange[0]>=0 || scopedListSaved || !listParagraphsManaged());
@@ -105,16 +170,21 @@ inline void MenuToolsPanel::drawTypesetAction(float scale,bool available,bool al
         split && vectorObject && !objectSplitSupported?"此文字对象需要核对可拆分的文字源":splitBlock?splitBlock:planId.empty()?"等待预览结果计算完成":
         "请检查当前草稿和预览结果";
     const float actionWidth=alignRight?ImGui::GetContentRegionAvail().x:0.f;
+    const bool reserveSecondarySlot=alignRight && !vectorObject && !tablePlaced && (!newText || plainTextCreate);
+    bool drewSecondaryAction=false;
     if(original&&!scoped&&!scopedListSaved){
         ImGui::BeginDisabled(!eligible);
         if(MenuControls::button("生成矢量智能对象",scale,false,0.f,actionWidth))commitOrQueue("text.vector");
         ImGui::EndDisabled();
+        drewSecondaryAction=true;
     }
     if(offersPlainTextCreate()){
         ImGui::BeginDisabled(!eligible || composingText());
         if(MenuControls::button("新建普通文字层",scale,false,0.f,actionWidth))commitOrQueue("text.apply",Json{{"position",{textOrigin.x,textOrigin.y}}});
         ImGui::EndDisabled();
+        drewSecondaryAction=true;
     }
+    if(reserveSecondarySlot && !drewSecondaryAction)ImGui::Dummy({actionWidth,std::max(menuControlHeight*scale,ImGui::GetFrameHeight())});
     const auto& io=ImGui::GetIO();
     const bool keyboard=mode=="typeset" && eligible && !composingText() && !io.KeyAlt && !io.KeySuper &&
         io.KeyCtrl && !io.KeyShift && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) &&
@@ -146,6 +216,40 @@ inline std::string MenuToolsPanel::textStatus()const {
         return "等待自动预览 · 尚未写入PS";
     }
     return resultKind=="split"?"拆分预览 · "+std::to_string(resultCount)+(vectorObject?" 个智能对象":" 个文字层"):"处理结果 · 确认后写入PS";
+}
+
+inline void MenuToolsPanel::drawTypesetTips(float scale,float height)const{
+    if(revision.empty() || height<=0.f)return;
+    const auto start=ImGui::GetCursorScreenPos();
+    const float width=ImGui::GetContentRegionAvail().x;
+    std::string message;
+    if(!error.empty())message=error;
+    else if(textTab==3 && vectorObject && !objectSplitSupported)message="此对象缺少可核验的文字源或拆分能力";
+    else if(textTab==3 && splitDraftBlockReason())message=splitDraftBlockReason();
+    else if(!formatPainterStatus.empty())message=formatPainterStatus;
+    else if(textTab==3 && hasSplitFields()){
+        if(!planId.empty() && resultKind=="split"){
+            if(int(groupFields.size())!=resultCount)
+                message="拆分预览 · "+std::to_string(resultCount)+(vectorObject?" 个智能对象":" 个文字层")+"（退出当前框后更新画框）";
+            else
+                message="已拆为 "+std::to_string(resultCount)+(vectorObject?" 个智能对象":" 个文字层")+"，可直接编辑";
+        }else{
+            message="已拆为 "+std::to_string(int(groupFields.size()))+" 个独立画框，可直接编辑";
+        }
+    }else message=textStatus();
+    ImGui::PushClipRect(start,{start.x+width,start.y+height},true);
+    {
+        MenuTextStyle text(MenuTextRole::Secondary);
+        ImGui::TextWrapped("%s",message.c_str());
+    }
+    ImGui::PopClipRect();
+    ImGui::SetCursorScreenPos(start);
+    ImGui::InvisibleButton("##typeset-tips-hit",{std::max(1.f,width),height});
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)){
+        std::string tipText=message;
+        if(textTab==3)tipText+="\n留空按行拆分（最多 64 组，分组示例：1-2,3）。再点已选拆分方式可关闭拆分并返回单框。";
+        MenuControls::tip(tipText.c_str(),scale);
+    }
 }
 
 inline Json MenuToolsPanel::textParams()const {
@@ -186,22 +290,31 @@ inline void MenuToolsPanel::regroup(){split=menuSplitPreview(source,grouping[0]?
 
 inline void MenuToolsPanel::continueTextResult(bool keepTool,bool focusDraft){
     if(localListRange[0]>=0)return;
-    checkpointDraft();
-    if(textTab==4){
-        const auto params=textParams();
-        draftList=nullptr;
-        if(listMode!=2){
-            draftList=Json::object();
-            for(const char* key:{"kind","marker","custom_marker","numbering","start"})draftList[key]=params.at(key);
-        }
-        draftListChanged=draftList.is_object() || managedList;
-    }
+    const bool fromList=textTab==4;
     const auto value=resultValue;
+    if(fromList){
+        const auto params=textParams();
+        Json nextList=nullptr;
+        if(listMode!=2){
+            nextList=Json::object();
+            for(const char* key:{"kind","marker","custom_marker","numbering","start"})nextList[key]=params.at(key);
+        }
+        const bool nextChanged=nextList.is_object() || managedList;
+        if(value!=draft || draftList!=nextList || draftListChanged!=nextChanged)checkpointDraft();
+        draftList=std::move(nextList);
+        draftListChanged=nextChanged;
+    }else if(value!=draft)checkpointDraft();
+    if(value==draft){
+        if(!keepTool)textTab=0;
+        editingCanvasResult=keepTool;
+        return;
+    }
     int caret=0,first=0,last=0;
     if(!resultDraftOrigins.empty()){
         const auto before=textUnitPositions(draft),after=textUnitPositions(value);
-        const auto remap=[&](int byte,bool){return mapResultByte(byte,before,after);};
-        caret=remap(cursorPos,false);first=remap(selectionStart,false);last=remap(selectionEnd,true);
+        const auto remap=[&](int byte,bool){return mapResultByte(byte,before,after,false);};
+        const auto remapCaret=[&](int byte){return mapResultByte(byte,before,after,fromList);};
+        caret=remapCaret(cursorPos);first=remapCaret(selectionStart);last=remapCaret(selectionEnd);
         if(scopedStyles){
             styleDraft.remap(remap);nextCharacterStyles.clear();nextCharacterAt=-1;
             editorStyleRange={-1,-1,-1,-1};
@@ -506,11 +619,11 @@ inline void MenuToolsPanel::drawListStyle(float scale,bool unified){
 }
 
 inline void MenuToolsPanel::drawTextKind(float scale,bool available){
-    if(sourceTextKind.empty() || textTab!=0 || listParagraphsManaged() || draftListChanged ||
-       textShapeDocument[0]<=0 || textShapeDocument[1]<=0)return;
+    if(sourceTextKind.empty() || textShapeDocument[0]<=0 || textShapeDocument[1]<=0)return;
     const char* kinds[]={"点文字","段落框"};
     int kind=draftTextKind=="box"?1:0;
-    ImGui::BeginDisabled(!available || pending || composingText());
+    const bool lockedByMode=textTab!=0 || listParagraphsManaged() || draftListChanged;
+    ImGui::BeginDisabled(!available || pending || composingText() || lockedByMode);
     if(MenuControls::segments("##native-text-kind",kinds,kind,scale)){
         checkpointDraft();
         draftTextKind=kind?"box":"paint";
@@ -520,6 +633,8 @@ inline void MenuToolsPanel::drawTextKind(float scale,bool available){
         editorStyleRange={-1,-1,-1,-1};changedText();
     }
     ImGui::EndDisabled();
+    if(lockedByMode && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip))
+        MenuControls::tip("拆分或列表模式下暂不可切换文字形态",scale);
 }
 
 inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedAction) {
@@ -606,8 +721,13 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
     if(section(2,"整理")) {
         const char* tidy[]={"去首尾空白","删空行","合并空格","合并行","大写","小写","中英加空格","标点转半角","行去重"};
         if(MenuControls::segments("##tidy",tidy,tidyMode,scale))updateTool();
-        if(tidyMode==3){MenuControls::input("##joiner","合并行的连接符（可留空）",joiner,sizeof(joiner));if(ImGui::IsItemEdited())updateTool();}
-        if(unified){ImGui::Spacing();textFrameAction(2,"整理文本框",scale);}
+        if(unified){
+            ImGui::Spacing();
+            textFrameAction(2,"整理文本框",scale);
+            if(tidyMode==3){MenuControls::input("##joiner","合并行的连接符（可留空）",joiner,sizeof(joiner));if(ImGui::IsItemEdited())updateTool();}
+        }else if(tidyMode==3){
+            MenuControls::input("##joiner","合并行的连接符（可留空）",joiner,sizeof(joiner));if(ImGui::IsItemEdited())updateTool();
+        }
     }
     if(section(3,"拆分")) {
         const char* modes[]={"按行分组","分隔符","正则分隔"};
@@ -641,14 +761,6 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
                 }
                 const char* layouts[]={"保留位置","逐行排列"};
                 if(MenuControls::segments("##split-layout",layouts,splitLayout,scale))updateTool();
-                if(hasSplitFields()){
-                    char summary[96];
-                    std::snprintf(summary,sizeof(summary),"已拆为 %d 个独立画框，可直接编辑",int(groupFields.size()));
-                    MenuControls::detailLine(summary,scale);
-                }else{
-                    MenuControls::detailLine("留空按行拆分，最多 64 组（再点已选项关闭）",scale);
-                }
-                if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("分组示例：1-2,3。点击已开启的拆分方式可关闭拆分并返回单框，保留所有编辑内容。",scale);
             }
         }else{
             if(MenuControls::segments("##split-mode",modes,splitMode,scale)){
@@ -669,7 +781,7 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
         {MenuTextStyle text(MenuTextRole::Secondary);ImGui::TextWrapped("匹配 %d 处 · 强调色为匹配内容",resultCount);}
         MenuControls::textPreview("##text-matches",matchSource.c_str(),80*scale,textMatches);
     }
-    {
+    if(!pinnedAction){
         MenuTextStyle text(MenuTextRole::Secondary);ImGui::TextWrapped("%s",textStatus().c_str());
         if(unified && textTab==3 && !planId.empty()){
             if(vectorObject && !objectSplitSupported)ImGui::TextWrapped("此对象缺少可核验的文字源或拆分能力");

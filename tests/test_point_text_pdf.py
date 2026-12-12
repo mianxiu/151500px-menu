@@ -36,7 +36,7 @@ class PointTextPdfTests(unittest.TestCase):
         stages = []
         with tempfile.TemporaryDirectory() as folder, patch.object(point_text_pdf,'_glyphs',return_value=[outline]) as glyphs:
             path = Path(folder)/'text.pdf'
-            plan = point_text_pdf.layout(model)
+            plan = point_text_pdf.layout(model,extended=False)
             self.assertEqual(point_text_pdf.render(model,plan,path,progress=stages.append),[98,43,142,157])
             glyphs.assert_called_once_with(['中文 A'],text_family='Microsoft YaHei')
             self.assertEqual(stages[-1],'文字已排版 2/2 行')
@@ -53,7 +53,7 @@ class PointTextPdfTests(unittest.TestCase):
         model = point_source()
         with tempfile.TemporaryDirectory() as folder, patch.object(point_text_pdf,'_glyphs',return_value=None):
             path = Path(folder)/'text.pdf'
-            self.assertIsNone(point_text_pdf.render(model,point_text_pdf.layout(model),path))
+            self.assertIsNone(point_text_pdf.render(model,point_text_pdf.layout(model,extended=False),path))
             self.assertFalse(path.exists())
 
     def test_rich_styles_boxes_warp_and_unverified_fonts_keep_host_composition(self):
@@ -61,18 +61,67 @@ class PointTextPdfTests(unittest.TestCase):
                          {'futureTypographyFeature':1}):
             model = point_source()
             model['layer']['text']['textStyleRange'][0]['textStyle'].update(override)
-            self.assertIsNone(point_text_pdf.layout(model))
+            self.assertIsNone(point_text_pdf.layout(model,extended=False))
         for override in ({'textKey':'مرحبا'},{'textKey':'😀'},{'textShape':[{'char':{'_value':'box'}}]},
                          {'transform':{'xy':.25}},{'warp':{'warpStyle':{'_value':'warpArc'}}}):
             model = point_source()
             model['layer']['text'].update(override)
+            self.assertIsNone(point_text_pdf.layout(model,extended=False))
             self.assertIsNone(point_text_pdf.layout(model))
         model = point_source()
         rows = model['layer']['text']['textStyleRange']
         second = copy.deepcopy(rows[0])
         second['textStyle']['size']['_value'] = 30
         rows.append(second)
-        self.assertIsNone(point_text_pdf.layout(model))
+        self.assertIsNone(point_text_pdf.layout(model,extended=False))
+
+    def test_default_layout_uses_directwrite_for_point_and_paragraph_box_with_opt_out(self):
+        model = point_source()
+        model['layer']['text']['textStyleRange'][0]['textStyle']['impliedLeading'] = {'_unit':'pointsUnit','_value':18}
+        self.assertIsInstance(point_text_pdf.layout(model), point_text_pdf.PointPlan)
+        with patch.dict('os.environ', {'PX_MENU_DIRECTWRITE_POINT_TRIAL':'0'}):
+            self.assertIsInstance(point_text_pdf.layout(model), tuple)
+
+        box_model = point_source()
+        raw = box_model['layer']['text']
+        raw['textKey'] = '第一段文字\r\r第二段'
+        raw['textShape'] = [{'char':{'_value':'box'},'bounds':{'left':0,'top':0,'right':220,'bottom':180}}]
+        raw['textStyleRange'][0]['to'] = len(raw['textKey']) + 1
+        raw['paragraphStyleRange'][0]['to'] = len(raw['textKey']) + 1
+        raw['paragraphStyleRange'][0]['paragraphStyle']['spaceAfter'] = {'_unit':'pixelsUnit','_value':10}
+        plan = point_text_pdf.layout(box_model)
+        self.assertIsInstance(plan, point_text_pdf.BoxPlan)
+        self.assertAlmostEqual(plan.left, 100)
+        self.assertAlmostEqual(plan.top, 80)
+        self.assertAlmostEqual(plan.width, 220)
+        self.assertAlmostEqual(plan.height, 180)
+        self.assertEqual(len(plan.paragraphs), 3)
+        self.assertIsNone(plan.paragraphs[1].shape)
+        self.assertEqual(plan.paragraphs[0].shape['width'], 220)
+        self.assertEqual(plan.paragraphs[0].shape['align'], 'left')
+
+        outlines = [
+            {'bounds':[0,2,180,36],'advance':180,'baseline':30,'height':40,'line_count':1,'runs':[{'run':0,'path':'m f'}]},
+            {'bounds':[0,2,90,36],'advance':90,'baseline':30,'height':40,'line_count':1,'runs':[{'run':0,'path':'l f'}]},
+        ]
+        with tempfile.TemporaryDirectory() as folder, patch.object(point_text_pdf,'_point_glyphs',return_value=outlines):
+            path = Path(folder)/'box.pdf'
+            bounds = point_text_pdf.render(box_model, plan, path)
+            self.assertIsNotNone(bounds)
+            self.assertTrue(path.is_file())
+            for bad in ([0,2,221,36], [0,2,90,50], [-1,2,90,36]):
+                with self.subTest(bounds=bad), patch.object(point_text_pdf,'_point_glyphs',
+                        return_value=[outlines[0], {**outlines[1], 'bounds':bad}]):
+                    self.assertIsNone(point_text_pdf.render(box_model,plan,Path(folder)/'outside.pdf'))
+                    self.assertFalse((Path(folder)/'outside.pdf').exists())
+            # Overflowing box falls back cleanly to host compositor.
+            tall_outlines = [
+                {**outlines[0], 'height': 140},
+                {**outlines[1], 'height': 140},
+            ]
+            with patch.object(point_text_pdf,'_point_glyphs',return_value=tall_outlines):
+                self.assertIsNone(point_text_pdf.render(box_model, plan, Path(folder)/'overflow.pdf'))
+                self.assertFalse((Path(folder)/'overflow.pdf').exists())
 
     def test_trial_exact_fonts_mixed_runs_tracking_and_utf16(self):
         model = point_source()

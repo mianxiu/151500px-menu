@@ -1055,11 +1055,11 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             ImGui::End();ImGui::Render();finishPlatformFrame();
             if(inputBounds.x!=113 || inputBounds.y>31.01f)
                 throw std::runtime_error("Inline table editor exceeds its own cell");
-            float windowWidth=780;
+            float windowWidth=780,windowHeight=420;
             bool tableDragFixture=false;
             auto boxFrame=[&](){
                 io.DeltaTime=1.f/60.f;ImGui::NewFrame();ImGui::SetNextWindowViewport(ImGui::GetMainViewport()->ID);
-                ImGui::SetNextWindowPos(ImGui::GetMainViewport()->Pos);ImGui::SetNextWindowSize({windowWidth*scale,420*scale});
+                ImGui::SetNextWindowPos(ImGui::GetMainViewport()->Pos);ImGui::SetNextWindowSize({windowWidth*scale,windowHeight*scale});
                 ImGui::Begin("##resize-text-test",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings);
                 if(tableDragFixture && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceExtern|ImGuiDragDropFlags_SourceNoPreviewTooltip)){
                     ImGui::SetDragDropPayload("TYPESET_TABLE",nullptr,0);ImGui::EndDragDropSource();
@@ -1079,8 +1079,25 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 if(strstr(child->Name,"##text-options"))options=child;
                 if(strstr(child->Name,"##layout-canvas") && !strstr(child->Name,"##draft"))canvas=child;
             }
-            if(!frame||!body||!properties||!options||!canvas||!toolbar || properties->ScrollMax.y<=0 || options->Pos.y+options->Size.y>=body->Pos.y+body->Size.y)
+            // The compact list controls may fit without a scrollbar. Exercise
+            // actual overflow in a shorter viewport, then restore the fixture.
+            const auto scrollableProperties=[&](){
+                const float originalHeight=windowHeight;
+                const int tool=editor.directTextTool;
+                editor.directTextTool=4;
+                windowHeight=270;boxFrame();boxFrame();
+                const bool scrolled=properties->ScrollMax.y>0 && options->ScrollMax.y>0 &&
+                    options->Rect().Max.y<body->Rect().Max.y && body->ScrollMax.y<=1;
+                if(!scrolled)std::cerr<<"short viewport: properties="<<properties->ScrollMax.y<<" options="<<options->ScrollMax.y<<" body="<<body->ScrollMax.y<<"\n";
+                editor.directTextTool=tool;
+                windowHeight=originalHeight;boxFrame();boxFrame();
+                return scrolled;
+            };
+            if(!frame||!body||!properties||!options||!canvas||!toolbar || !scrollableProperties() || options->Pos.y+options->Size.y>=body->Pos.y+body->Size.y){
+                for(auto* w:GImGui->Windows)if(w->Active && strstr(w->Name,"##resize-text-test/"))
+                    std::cerr<<w->Name<<" y="<<w->Pos.y<<" h="<<w->Size.y<<" scroll="<<w->ScrollMax.y<<"\n";
                 throw std::runtime_error("Typeset did not leave separate space for the scrollable properties and pinned action");
+            }
             if(!characterBar || characterBar->Rect().Max.y>canvas->Pos.y || std::abs(characterBar->Pos.x-canvas->Pos.x)>1)
                 throw std::runtime_error("Character fields must stay above the canvas");
             ImGuiWindow* findBar=nullptr;
@@ -1221,7 +1238,10 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             const auto splitPointAt=[&](int index){
                 float x=0,y=0;DWRITE_HIT_TEST_METRICS hit{};
                 if(FAILED(run.HitTestTextPosition(index,FALSE,&x,&y,&hit)))throw std::runtime_error("Split caret position unavailable");
-                return ImVec2{groups[1]->Pos.x+split.rows.front().x+x+.1f,groups[1]->Pos.y+split.rows.front().y+y+2.f};
+                const float hitY=groups[1]->Pos.y+split.rows.front().y+y+hit.height*.5f;
+                if(hitY<groups[1]->InnerClipRect.Min.y || hitY>=groups[1]->InnerClipRect.Max.y)
+                    throw std::runtime_error("Split test glyph center is outside its visible input");
+                return ImVec2{groups[1]->Pos.x+split.rows.front().x+x+.1f,hitY};
             };
             const auto dragStart=splitPointAt(1),dragEnd=splitPointAt(3),splitPoint=splitPointAt(2);
             io.AddMouseViewportEvent(ImGui::GetMainViewport()->ID);
@@ -1250,16 +1270,26 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             io.AddKeyEvent(ImGuiKey_Enter,false);boxFrame();
             if(editor.undoDrafts.size()!=undoBeforeGroupTyping+2 || std::string(editor.draft)!="Text frXY\name contents")
                 throw std::runtime_error("A group line break must start a separate undo step");
+            if(!editor.hasSplitFields() || editor.groupFields.size()!=2 || editor.groupFields[0]!=std::array<int,2>{0,9} ||
+               editor.groupFields[1]!=std::array<int,2>{10,22} || !editor.groupFieldActive || editor.cursorPos!=10)
+                throw std::runtime_error("Pressing Enter in a split group must split live and move focus to the new box "+
+                    Json{{"groups",editor.groupFields},{"focus",editor.groupFieldActive},{"cursor",editor.cursorPos}}.dump());
             editor.restoreDraft(false);ImGui::ClearActiveID();editor.focusGroupAfterPaste=1;boxFrame();boxFrame();
             if(editor.draft!=groupedText || !editor.groupFieldActive)
                 throw std::runtime_error("Undoing a structural edit must retain the preceding typed cluster and range");
             const int secondEnd=editor.groupFields[1][1];
             editor.replaceSplitFields({{0,4},{5,6},{6,secondEnd}});
             boxFrame();boxFrame();
-            if(!editor.hasSplitFields() || editor.groupFields.size()!=2 || editor.draft!=groupedText || !editor.groupFieldActive)
-                throw std::runtime_error("Regrouping replaced the active split input");
+            if(!editor.hasSplitFields() || editor.groupFields.size()!=3 || editor.draft!=groupedText || !editor.groupFieldActive)
+                throw std::runtime_error("Live regrouping did not split cleanly while keeping active focus");
+            editor.selectionStart=6;editor.selectionEnd=8;
+            editor.replaceSplitFields({{0,4},{5,secondEnd}});
+            editor.applyPendingSplitFields();
+            if(editor.pendingGroupGeneration!=editor.draftGeneration)throw std::runtime_error("Selected range lost the pending split");
+            if(!editor.hasSplitFields() || editor.groupFields.size()!=3 || editor.draft!=groupedText || !editor.groupFieldActive)
+                throw std::runtime_error("Regrouping with an active text selection must defer until selection ends");
             ImGui::ClearActiveID();boxFrame();boxFrame();
-            if(editor.groupFields.size()!=3 || editor.draft!=groupedText)
+            if(editor.groupFields.size()!=2 || editor.draft!=groupedText)
                 throw std::runtime_error("The deferred split did not apply cleanly after leaving the input");
             editor.restoreDraft(false);ImGui::ClearActiveID();
             if(!editor.hasSplitFields() || editor.groupFields[1][1]!=19)throw std::runtime_error("Undo lost the split canvas");
@@ -1268,7 +1298,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             if(std::string(editor.draft)!="Text frame contents")throw std::runtime_error("Undo did not restore grouped text");
             editor.pending=false;editor.textDirty=false;boxFrame();
             editor.captureTable();boxFrame();boxFrame();
-            if(properties->ScrollMax.y<=0 || editor.textTab!=0)
+            if(!scrollableProperties() || editor.textTab!=0)
                 throw std::runtime_error("The permanent inspector groups must scroll independently of the canvas");
             if(editor.tablePlaced || editor.canWriteTable(true))
                 throw std::runtime_error("Unplaced table was eligible for writing");
@@ -1574,6 +1604,10 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             editor.restoreDraft(false);
             if(editor.draftListChanged || std::string(editor.draft)!="Text frame contents" || editor.styleDraft.overrideFor("size",{5,10})!=22)
                 throw std::runtime_error("Undo did not restore the text and list options together");
+            editor.restoreDraft(true);
+            if(!editor.draftListChanged || std::string(editor.draft)!="• Text frame contents")
+                throw std::runtime_error("Redo did not restore the list together with its text");
+            editor.restoreDraft(false);
             editor.scopedStyles=false;editor.textDirty=false;boxFrame();boxFrame();
             frame=nullptr;
             for(auto* child:GImGui->Windows)
@@ -1594,6 +1628,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             editor.sourceStyles["ordinals"]="混合";
             ImGui::SetScrollY(characterBar,characterBar->ScrollMax.y);
             boxFrame();boxFrame();
+            const auto beforeOpenType=editor.styleChanges();
             activateIcon(characterBar,"##opentype-switches",5,"分数");
             activateIcon(characterBar,"##opentype-switches",6,"序数");
             const auto enabled=editor.styleChanges();
@@ -1602,12 +1637,15 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             activateIcon(characterBar,"##opentype-switches",6,"序数");
             if(editor.styleChanges().value("ordinals",true))
                 throw std::runtime_error("OpenType icon did not switch off the current draft value");
+            ImGui::SetScrollY(characterBar,characterBar->ScrollMax.y);boxFrame();
             activateIcon(characterBar,"##opentype-switches",7,"恢复本组原值");
-            if(!editor.styleChanges().empty())throw std::runtime_error("OpenType reset retained staged edits");
+            if(editor.styleChanges()!=beforeOpenType || editor.styleChanges().contains("ordinals") ||
+               editor.styleChanges().contains("fractions"))throw std::runtime_error("OpenType reset mismatch "+
+                   beforeOpenType.dump()+" -> "+editor.styleChanges().dump());
             ImGui::SetScrollY(characterBar,0);
             editor.scopeSupported=true;windowWidth=520;
             boxFrame();boxFrame();
-            if(properties->ScrollMax.x>1 || properties->ScrollMax.y<=0 ||
+            if(properties->ScrollMax.x>1 || !scrollableProperties() ||
                properties->Pos.x+properties->Size.x>=canvas->Pos.x ||
                canvas->Pos.x+canvas->Size.x>=options->Pos.x)
                 throw std::runtime_error("Narrow typeset window clipped properties or overlapped columns");
@@ -2429,7 +2467,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
        std::abs(maskPanel.bottom-maskPanel.top-2*maskRowHeight-3*menuCompactGap*scale)>1 ||
        IsRectEmpty(&gradientPasteBounds) ||
        maskPanel.top!=holdRows[1].top || std::abs(maskPanel.right-(holdRows[1].left-quickGroupGap*scale))>1 ||
-       smart.top<maskPanel.bottom || smart.right!=maskPanel.right || footerBounds.y<smart.bottom ||
+       smart.top<maskPanel.bottom || smart.right!=maskPanel.right || (footerBounds.w>footerBounds.y && footerBounds.y<smart.bottom) ||
        holdActionAt({(maskPanel.left+maskPanel.right)/2,(maskPanel.top+maskPanel.bottom)/2})!=100 ||
        holdActionAt({(smart.left+smart.right)/2,(smart.top+smart.bottom)/2})!=50)
         throw std::runtime_error("Mask and Smart Object placement, footer, or hit regions overlap");

@@ -1273,7 +1273,7 @@ class UxpBridge(PhotoshopBridge):
                             if existing and not previous:
                                 previous=[0,0,round(model['canvas']['width']),round(model['canvas']['height'])]
                             options={}
-                            if isinstance(point_plan,point_text_pdf.PointPlan):
+                            if isinstance(point_plan,(point_text_pdf.PointPlan,point_text_pdf.BoxPlan)):
                                 import pywintypes
                                 # This is the COM instance checked against the active Photoshop process.
                                 try:

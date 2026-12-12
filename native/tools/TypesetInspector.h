@@ -165,13 +165,19 @@ inline void MenuToolsPanel::drawFormatPainter(float scale) {
     if(formatPainterArmed && hasStyle){
         if(MenuControls::primaryButton("吸取",0,true))captureFormatPainter();
     }else if(MenuControls::button("吸取",scale))captureFormatPainter();
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        MenuControls::tip("吸取当前选区字符与段落样式（Ctrl+Alt+C）",scale);
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)){
+        std::string tipText="吸取当前选区字符与段落样式（Ctrl+Alt+C）";
+        if(!formatPainterStatus.empty())tipText+="\n"+formatPainterStatus;
+        MenuControls::tip(tipText.c_str(),scale);
+    }
     ImGui::SameLine();
     ImGui::BeginDisabled(!hasStyle);
     if(MenuControls::button("应用",scale))applyFormatPainter();
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        MenuControls::tip("应用已吸取的样式到当前选区（Ctrl+Alt+V）",scale);
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)){
+        std::string tipText="应用已吸取的样式到当前选区（Ctrl+Alt+V）";
+        if(!formatPainterStatus.empty())tipText+="\n"+formatPainterStatus;
+        MenuControls::tip(tipText.c_str(),scale);
+    }
     ImGui::SameLine();
     bool locked=formatPainterLocked;
     if(MenuControls::check("连刷",locked)){
@@ -181,10 +187,6 @@ inline void MenuToolsPanel::drawFormatPainter(float scale) {
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
         MenuControls::tip("开启后选中目标文字松开鼠标即自动刷入，按 Esc 退出",scale);
     ImGui::EndDisabled();
-    if(!formatPainterStatus.empty()){
-        MenuTextStyle note(MenuTextRole::Secondary);
-        ImGui::TextWrapped("%s",formatPainterStatus.c_str());
-    }
 }
 
 inline void MenuToolsPanel::drawStylePresets(float scale){
@@ -414,8 +416,9 @@ inline void MenuToolsPanel::remapStyleRange(){
 }
 
 inline void MenuToolsPanel::loadFonts(const Json& rows){
-    fonts.clear();families.clear();fontById.clear();fontsByFamilyStyle.clear();
+    fonts.clear();families.clear();fontById.clear();fontsByFamilyStyle.clear();familyFaces.clear();
     if(!rows.is_array())return;
+    fonts.reserve(rows.size());
     for(const auto& row:rows)if(row.is_array() && (row.size()==2 || row.size()==3) &&
         std::all_of(row.begin(),row.end(),[](const auto& value){return value.is_string();})){
         const auto& id=row.back().get_ref<const std::string&>();
@@ -426,11 +429,9 @@ inline void MenuToolsPanel::loadFonts(const Json& rows){
         const auto& face=fonts[i];
         fontById.try_emplace(face.id,i);
         fontsByFamilyStyle[face.family].try_emplace(face.style,i);
-        if(families.empty() || families.back().first!=face.family){
+        familyFaces[face.family].emplace_back(face.style.empty()?face.id:face.style,face.id);
+        if(families.empty() || families.back().first!=face.family)
             families.emplace_back(face.family,face.id);
-            requireText(face.family);
-        }
-        if(!face.style.empty())requireText(face.style);
     }
 }
 
@@ -553,17 +554,23 @@ inline void MenuToolsPanel::drawManualKerning(float scale){
     MenuTextStyle role(MenuTextRole::Control);
     const int at=cursorPos;
     const auto [first,last]=pairSpan(draft,at);
+    const bool flat=mode=="typeset";
+    const float flatResetReserve=flat?menuControlHeight*scale+menuCompactGap*scale:0.f;
     if(first<0 || selectionStart!=selectionEnd){
         kerningFieldAt=-1;kerningFieldInvalid=false;
         ImGui::BeginDisabled();
         MenuControls::fieldIcon("手动字偶微调 (1/1000 em)",62,scale,menuCompactGap*scale);
-        char empty[1]{};MenuControls::input("##kerning-inactive","光标置于两字之间",empty,sizeof(empty));
+        char empty[1]{};
+        if(flat){
+            MenuControls::propertyInput("##kerning-inactive","光标置于两字之间",empty,sizeof(empty),"‰",scale,flatResetReserve);
+            ImGui::SameLine(0,menuCompactGap*scale);
+            MenuControls::iconButton("恢复自动字偶",88,scale);
+        }else MenuControls::input("##kerning-inactive","光标置于两字之间",empty,sizeof(empty));
         ImGui::EndDisabled();
         return;
     }
     const std::string left(draft+first,draft+at),right(draft+at,draft+last);
     const std::string pair=left+" | "+right;
-    const bool flat=mode=="typeset";
     if(!flat)ImGui::TextUnformatted(pair.c_str());
     const auto edit=kerningEdits.find(at);
     Json value=edit==kerningEdits.end()?Json(nullptr):edit->second;
@@ -593,8 +600,16 @@ inline void MenuToolsPanel::drawManualKerning(float scale){
         kerningFieldInvalid=false;stage(amount,numeric.firstChange);
     };
     if(MenuControls::fieldIcon("手动字偶微调 (1/1000 em)",62,scale,menuCompactGap*scale,flat?&numeric:nullptr))stageNumber();
-    if(flat)MenuControls::propertyInput("##manual-kerning","自动",kerningField,sizeof(kerningField),"‰",scale);
+    const bool hasKerning=!value.is_null();
+    const std::string flatHint=pair+" · 自动";
+    if(flat)MenuControls::propertyInput("##manual-kerning",flatHint.c_str(),kerningField,sizeof(kerningField),"‰",scale,flatResetReserve);
     else MenuControls::input("##manual-kerning","自动",kerningField,sizeof(kerningField));
+    if(flat && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)){
+        const std::string tipText=kerningFieldInvalid
+            ?("当前字对 · "+pair+"\n请输入 −1000 到 1000 的整数")
+            :("手动字偶微调 (1/1000 em)\n当前字对 · "+pair);
+        MenuControls::tip(tipText.c_str(),scale);
+    }
     if(ImGui::IsItemEdited()){
         char* end=nullptr;
         const long amount=std::strtol(kerningField,&end,10);
@@ -608,13 +623,14 @@ inline void MenuToolsPanel::drawManualKerning(float scale){
         stageNumber();
         if(auto* input=ImGui::GetInputTextState(ImGui::GetItemID()))input->ReloadUserBufAndKeepSelection();
     }
-    if(kerningFieldInvalid){MenuTextStyle hint(MenuTextRole::Secondary);ImGui::TextWrapped("请输入 −1000 到 1000 的整数");}
-    if(flat){
-        MenuControls::detailLine(pair.c_str(),scale,value.is_null()?0:ImGui::GetFrameHeight()+ImGui::GetStyle().ItemSpacing.x);
-        if(!value.is_null())ImGui::SameLine();
-    }
-    if(!value.is_null() && MenuControls::iconButton("恢复自动字偶",88,scale)){
-        kerningField[0]='\0';kerningFieldInvalid=false;stage(nullptr);
+    if(!flat && kerningFieldInvalid){MenuTextStyle hint(MenuTextRole::Secondary);ImGui::TextWrapped("请输入 −1000 到 1000 的整数");}
+    if(flat || hasKerning){
+        if(flat)ImGui::SameLine(0,menuCompactGap*scale);
+        ImGui::BeginDisabled(!hasKerning);
+        if(MenuControls::iconButton("恢复自动字偶",88,scale) && hasKerning){
+            kerningField[0]='\0';kerningFieldInvalid=false;stage(nullptr);
+        }
+        ImGui::EndDisabled();
     }
     ImGui::PopID();
 }
@@ -625,14 +641,14 @@ inline float MenuToolsPanel::propertyValue(const char* entry,const char* inherit
     return end!=text && !*end && std::isfinite(value)?value:std::numeric_limits<float>::quiet_NaN();
 }
 
-inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) {
+inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region,int ribbonColumns) {
     if(!sourceStyles.is_object() || revision.empty() || tableObject){closeFontSamples();updateFontPreview({});return;}
     const bool inBar=region==TypographyRegion::character;
     const bool paragraphs=!inBar;
     const bool characters=region!=TypographyRegion::paragraph;
     if(inBar){
-        const int columns=ImGui::GetContentRegionAvail().x>=880*scale?4:2;
-        if(!ImGui::BeginTable("##character-fields",columns,ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_PadOuterX))return;
+        const int columns=ribbonColumns>0?ribbonColumns:(ImGui::GetContentRegionAvail().x>=820*scale?4:2);
+        if(!MenuControls::beginCharacterRibbonTable("##character-fields",columns,scale))return;
         ImGui::TableNextColumn();
     }
     std::string hoveredFont;
@@ -655,7 +671,7 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
     const auto label=[&](const char* title){ImGui::TextWrapped("%s",title);};
     const auto section=[&](const char* title,bool first=false,bool expanded=false){
         if(!flat)return MenuControls::section(title,first||expanded);
-        MenuControls::sectionHeading(title,scale,!first || scopeSupported);
+        MenuControls::sectionHeading(title,scale,inBar?!first:(!first || scopeSupported));
         return true;
     };
     const auto icon=[&](const char* title,int glyph){MenuControls::fieldIcon(title,glyph,scale,flat?menuCompactGap*scale:-1);};
@@ -682,18 +698,20 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
             const char* modes[]={"沿用原行距","固定行距","自动行距"};
             const char* compactModes[]={"沿用","固定","自动"};
             size_t selected=leadingMode;
-            const float available=ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x;
+            const float inlineGap=menuCompactGap*scale;
+            const float available=ImGui::GetContentRegionAvail().x-inlineGap;
             const float padding=2*ImGui::GetStyle().FramePadding.x;
-            const float modeWidth=ImGui::CalcTextSize(compactModes[selected]).x+padding+ImGui::GetFrameHeight();
+            const float modeWidth=ImGui::CalcTextSize("沿用").x+padding+ImGui::GetFrameHeight();
             const float numberWidth=std::max(ImGui::CalcTextSize("自动").x,ImGui::CalcTextSize("00.0").x)+padding;
-            const bool inlineValue=flat && available>=modeWidth+numberWidth;
-            ImGui::SetNextItemWidth(inlineValue?std::clamp(std::floor(available*.48f),modeWidth,available-numberWidth):-1.f);
+            const bool inlineValue=flat && (inBar || available>=modeWidth+numberWidth);
+            const float comboWidth=std::min(modeWidth,std::max(1.f,available*.52f));
+            ImGui::SetNextItemWidth(inlineValue?comboWidth:-1.f);
             if(flat?MenuControls::choice("##leading-mode",compactModes,selected):MenuControls::choice("##leading-mode",modes,selected)){
                 leadingMode=int(selected);styleValues[index][0]='\0';
                 stageStyle(styleKeys[index],leadingMode==2?Json("auto"):Json(nullptr));
             }
             if(flat && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip(modes[selected],scale);
-            if(inlineValue)ImGui::SameLine();
+            if(inlineValue)ImGui::SameLine(0,inlineGap);
             else if(!flat && leadingMode==1)icon("固定行距 (pt)",60);
         }
         if(!leading || flat || leadingMode==1){
@@ -723,7 +741,7 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
         float indent=0;
         if(flat && inlineLabel){
             const float nameWidth=ImGui::CalcTextSize(title).x+menuCompactGap*scale;
-            if(ImGui::GetContentRegionAvail().x>=nameWidth+ImGui::CalcTextSize(preview).x+
+            if(inBar || ImGui::GetContentRegionAvail().x>=nameWidth+ImGui::CalcTextSize(preview).x+
                 ImGui::GetFrameHeight()+2*ImGui::GetStyle().FramePadding.x)MenuControls::fieldLabel(title,nameWidth);
             else{label(title);indent=(menuIconContent+menuCompactGap)*scale;ImGui::Indent(indent);}
         }
@@ -745,8 +763,8 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
         if(indent)ImGui::Unindent(indent);
         ImGui::PopID();
     };
-    const auto pair=[&](const char* id,const auto& left,const auto& right){
-        MenuControls::propertyPair(id,scale,flat,left,right);
+    const auto pair=[&](const char* id,const auto& left,const auto& right,float leftWeight=1.f,float rightWeight=1.f){
+        MenuControls::propertyPair(id,scale,flat,left,right,leftWeight,rightWeight,inBar);
     };
     const auto unavailableFace=[&](const char* value){
         ImGui::BeginDisabled();
@@ -789,7 +807,7 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
                 stageStyle(row.key,std::move(value));
             }else if(row.draftValue)changedStyle();
             else changedText();
-        },true,true);
+        },false,true);
     };
     if(characters && section("字符",true)){
         if(mode=="typeset" && (fontsAvailable || !fonts.empty())){
@@ -827,21 +845,37 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
             }
             if(chosen>=0)setFont(familyFace(chosen));
             else if(familyHover>=0 && familyFace(familyHover)!=id)hoveredFont=familyFace(familyHover);
+            const bool fontEdited=styleValues[0][0]!='\0';
+            const float fontResetReserve=inBar?menuControlHeight*scale+menuCompactGap*scale:0.f;
+            static const std::vector<std::pair<std::string,std::string>> emptyFaces;
             if(face!=fonts.end()){
                 icon("样式／字重",58);
+                const float faceWidth=fontResetReserve>0.f?std::max(1.f,ImGui::GetContentRegionAvail().x-fontResetReserve):-1.f;
                 const auto shown=face->style.empty()?face->id:face->style;
                 requireText(shown);
-                std::vector<std::pair<std::string,std::string>> faces;
-                for(const auto& row:fonts)if(row.family==face->family)faces.emplace_back(row.style.empty()?row.id:row.style,row.id);
+                const auto facesIt=familyFaces.find(face->family);
+                const auto& faces=facesIt==familyFaces.end()?emptyFaces:facesIt->second;
                 int faceHover=-1;
                 const int picked=MenuControls::listChoice("##font-face",shown.c_str(),faces,&faceFilter,nullptr,&faceHover,
                     [&](int row,ImVec2 at,ImVec2 end){drawSample(faces[row].second,at,end);},scale,"没有可用字重","搜索字重",id.c_str(),
-                    [&](int row,ImVec2 size){prefetchSample(faces[row].second,size);});
+                    [&](int row,ImVec2 size){prefetchSample(faces[row].second,size);},faceWidth);
                 if(picked>=0){
                     setFont(faces[picked].second);
                 }else if(faceHover>=0 && faces[faceHover].second!=id)hoveredFont=faces[faceHover].second;
-            }else unavailableFace(id=="混合"?"混合":"沿用原值");
-            if(styleValues[0][0] && MenuControls::iconButton("沿用原字体",88,scale)){styleValues[0][0]='\0';stageStyle(styleKeys[0],nullptr);}
+            }else{
+                ImGui::BeginDisabled();
+                icon("样式／字重",58);
+                const float faceWidth=fontResetReserve>0.f?std::max(1.f,ImGui::GetContentRegionAvail().x-fontResetReserve):-1.f;
+                if(inBar)MenuControls::listChoice("##font-face",id=="混合"?"混合":"沿用原值",emptyFaces,nullptr,nullptr,nullptr,{},scale,"没有可用字重","搜索字重",nullptr,{},faceWidth);
+                else MenuControls::detailLine(id=="混合"?"混合":"沿用原值",scale,fontResetReserve);
+                ImGui::EndDisabled();
+            }
+            if(inBar || fontEdited){
+                if(inBar)ImGui::SameLine(0,menuCompactGap*scale);
+                ImGui::BeginDisabled(!fontEdited);
+                if(MenuControls::iconButton("沿用原字体",88,scale) && fontEdited){styleValues[0][0]='\0';stageStyle(styleKeys[0],nullptr);}
+                ImGui::EndDisabled();
+            }
         }else if(flat){
             icon("字体",57);
             MenuControls::detailLine(original(styleKeys[0]).c_str(),scale);
@@ -849,7 +883,7 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
         }else field(0);
         if(inBar){ImGui::TableNextColumn();MenuControls::sectionHeading("字号与颜色",scale,false);}
         if(flat && !inBar && extendedTypography){field(1);field(2);}
-        else pair("##size-leading",[&]{field(1);},[&]{field(2);});
+        else pair("##size-leading",[&]{field(1);},[&]{field(2);},inBar?0.74f:1.f,inBar?1.26f:1.f);
         pair("##kerning-tracking",[&]{
             if(advancedTypography){
                 const char* kern[]={"沿用","度量","视觉"};
@@ -860,16 +894,21 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
             icon("文字颜色",71);
             const auto shown=currentStyle("color");
             const char* hint=(!textColorChanged && !shown.empty() && shown[0]!='#')?shown.c_str():nullptr;
-            if(editorColor("##文字颜色",textRgbDraft,true,hint)){
+            const float colorResetReserve=inBar?menuControlHeight*scale+menuCompactGap*scale:0.f;
+            const float maxHexWidth=std::max(1.f,ImGui::GetContentRegionAvail().x-ImGui::GetFrameHeight()-ImGui::GetStyle().ItemSpacing.x-colorResetReserve);
+            const float compactHexWidth=inBar?std::min(maxHexWidth,editorColors.hexWidth()+12.f*scale):0.f;
+            if(editorColor("##文字颜色",textRgbDraft,true,hint,compactHexWidth)){
                 textColorChanged=true;
                 stageStyle("color",Json::array({int(std::lround(textRgbDraft[0]*255)),int(std::lround(textRgbDraft[1]*255)),int(std::lround(textRgbDraft[2]*255))}));
             }
-            if(textColorChanged){
-                ImGui::SameLine();
-                if(MenuControls::iconButton("沿用原文字颜色",88,scale)){
+            if(inBar || textColorChanged){
+                ImGui::SameLine(0,inBar?menuCompactGap*scale:-1.f);
+                ImGui::BeginDisabled(!textColorChanged);
+                if(MenuControls::iconButton("沿用原文字颜色",88,scale) && textColorChanged){
                     std::copy_n(textRgbOriginal,3,textRgbDraft);textColorChanged=false;stageStyle("color",nullptr);
                     editorStyleRange={-1,-1,-1,-1};
                 }
+                ImGui::EndDisabled();
             }
         }
     }
@@ -971,7 +1010,7 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
         edit("justifyGlyph","字形缩放 · 最小／理想／最大","%",true);
     }
     if(inBar)ImGui::TableNextColumn();
-    if(characters && extendedTypography && section(flat?"高级字符":"更多字符设置")){
+    if(characters && extendedTypography && section(flat?"高级字符":"更多字符设置",inBar)){
         if(!flat)field(0);
         pair("##scale-pair",[&]{field(5);},[&]{field(6);});field(4);
         if(advancedTypography){
@@ -988,8 +1027,18 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
         }
     }
     if(inBar)ImGui::TableNextColumn();
-    if(characters && kerningSupported && textTab==0 && section("手动字偶"))drawManualKerning(scale);
-    if(characters && openTypeSupported && section("OpenType")){
+    const bool drewKerning=characters && kerningSupported && (inBar || textTab==0) && section("手动字偶",inBar);
+    if(drewKerning){
+        const bool kerningLocked=textTab!=0;
+        if(kerningLocked)ImGui::BeginDisabled();
+        drawManualKerning(scale);
+        if(kerningLocked)ImGui::EndDisabled();
+    }
+    if(inBar && drewKerning && characters && openTypeSupported){
+        const float alignSpacer=std::max(1.f,menuControlHeight*scale-menuFont(MenuTextRole::Secondary)->LegacySize-menuCompactGap*scale);
+        ImGui::Dummy({0.f,alignSpacer});
+    }
+    if(characters && openTypeSupported && section("OpenType",inBar)){
         const char* figures[]={"沿用","默认","比例等高","等宽等高","比例旧式","等宽旧式"};
         select("数字样式",enumKeys[5],figures,styleEnums[5],101,true);
         const StyleToggle features[]={{"上下文连字",switchKeys[5],102,styleSwitches[5]},
@@ -1000,7 +1049,7 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region) 
         else for(const auto& item:features)select(item.title,item.key,switches,item.draftValue,item.glyph);
     }
     ImGui::EndDisabled();
-    if(inBar)ImGui::EndTable();
+    if(inBar)MenuControls::endCharacterRibbonTable();
     if(characters){
         updateFontPreview(mode=="typeset" && (scopedStyles || proofAvailable) && textTab==0?std::move(hoveredFont):std::string());
         if(fontSampleFrame!=ImGui::GetFrameCount())closeFontSamples();

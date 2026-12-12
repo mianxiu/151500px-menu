@@ -283,7 +283,7 @@ def invoke(application,folder,request,prepared,model,xmp,progress=None):
             return run({**value,'native_hash_nonce':nonce})
     if progress:progress('正在生成文字 PDF')
     if model['schema']!=1 or request.get('object_proof') is True:return run(value)
-    if os.environ.get('PX_MENU_NATIVE_PDF_INLINE_TRIAL')=='1' and not value['prepared'].get('legacy_vector_trial'):
+    if os.environ.get('PX_MENU_NATIVE_PDF_INLINE_TRIAL','1')!='0' and not value['prepared'].get('legacy_vector_trial'):
         nonce=secrets.token_hex(16)
         original_digest=value['prepared'].get('before_render')
         with ExitStack() as handles:

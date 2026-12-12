@@ -93,7 +93,7 @@ struct EditorColorPicker {
     float hexWidth() const {
         return ImGui::CalcTextSize("#FFFFFF").x+2*ImGui::GetStyle().FramePadding.x;
     }
-    bool draw(const char* id,float* rgb,const Target& scope,const char* mixed=nullptr){
+    bool draw(const char* id,float* rgb,const Target& scope,const char* mixed=nullptr,float hexWidthOverride=0.f){
         ImGui::PushID(id);
         Target target=scope;target.id=ImGui::GetID("swatch");
         const bool enabled=!(GImGui->CurrentItemFlags&ImGuiItemFlags_Disabled);
@@ -145,7 +145,8 @@ struct EditorColorPicker {
         char display[16]{};
         if(editing)std::copy_n(inlineHex,sizeof(display),display);
         else if(!mixed)format(display,current);
-        const bool entered=MenuControls::input("##hex",mixed?mixed:"#RRGGBB",display,sizeof(display),MenuControls::Emphasis::Neutral,hexWidth());
+        const float fieldWidth=hexWidthOverride!=0.f?hexWidthOverride:hexWidth();
+        const bool entered=MenuControls::input("##hex",mixed?mixed:"#RRGGBB",display,sizeof(display),MenuControls::Emphasis::Neutral,fieldWidth);
         if(ImGui::IsItemActive()){
             inlineActive=true;inlineTarget=target;std::copy_n(display,sizeof(display),inlineHex);
         }else if(editing)inlineActive=false;

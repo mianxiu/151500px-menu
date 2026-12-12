@@ -56,18 +56,19 @@ for(const invalid of ['', 'id','session','token','seq','lease']){
 console.log('PASS native batch: bounded ATN, explicit document/layer, property isolation, cleanup, failures without replay, authenticated cancellation');
 
 // Execute frame grouping: unchanged fields omitted; at most 16 layers/32 writes;
-// readback happens before and after one redraw, and partial frames never advance.
+// Verify the baseline before writing and the requested values after one redraw.
 for(const n of [2,7,8,17,128]){
  const records=Array.from({length:n},(_,i)=>({original:{id:i+1,mask:{feather:1,density:70+i%10}},layer:{id:i+1}}));
  records.mapMask=records.map(x=>({...x.original.mask}));const events=[],chunks=[];
  const box={records,request:{paint:{mask:{}}},batchUpdates:0,batchRedraws:0,
-  batchValidate(){},verify(v){events.push('verify');assert.equal(v.length,n);},progress(){},batchIdentity(){},unlocked(){},
+  batchValidate(){},verify(v){events.push(v===records.mapMask?'baseline':'readback');assert.equal(v.length,n);
+   if(v!==records.mapMask)assert(v.every((m,i)=>m.feather===9 && m.density===70+i%10));},progress(){},batchIdentity(){},unlocked(){},
   setter:(id,key,value)=>({id,key,value}),set(id,key,value){events.push('set');},
   nativeBatch(commands,members,first){chunks.push({commands,members,first});assert(members.length<=16);assert(commands.length<=32);assert(commands.every(x=>x.key==='feather'));},
   app:{refresh(){events.push('redraw');}}};
  vm.runInNewContext(src.slice(src.indexOf('        function applyBatch('),src.indexOf('        function batchAck('))+'this.apply=applyBatch;',box);
  box.apply({mask:{feather:9}});assert.equal(box.batchUpdates,1);assert.equal(box.batchRedraws,1);
- assert.deepEqual(events.filter(x=>x!=='set'),['verify','verify','redraw','verify']);
+ assert.deepEqual(events.filter(x=>x!=='set'),['baseline','redraw','readback']);
  assert.equal(chunks.length,n<8?0:Math.ceil(n/16));
  records.mapMask.forEach((m,i)=>assert.deepEqual({...m},{feather:9,density:70+i%10}));
  const before=chunks.length;box.apply({mask:{feather:9}});assert.equal(chunks.length,before);assert.equal(box.batchRedraws,1);

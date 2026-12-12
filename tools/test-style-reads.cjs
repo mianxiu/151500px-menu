@@ -17,7 +17,7 @@ async function main(){
  action:{async batchPlay(commands){return commands.map(command=>{
   if(command._obj==='multiGet'){
    narrow++;const indexed=command.extendedReference[0].includes('itemIndex');
-   assert.deepEqual(command.extendedReference,[['layerID','layerEffects',...(indexed?['itemIndex','parentLayerID']:[])]]);
+   assert.deepEqual(command.extendedReference,[['layerID','layerEffects',...(indexed?['itemIndex','parentLayerID','layerLocking','background','visible']:[])]]);
    assert.equal(command.options.failOnMissingProperty,false);assert.equal(command.options.failOnMissingElement,true);
    assert.equal(command._target._ref[1]._id,10);
    if(fault==='unsupported' || fault==='both')return {_obj:'error',result:-1};
@@ -28,9 +28,10 @@ async function main(){
    const [itemIndex,parentLayerID]=positions.get(id);
    if(fault==='before-copy-target')selected=[2];
    return {layerID:fault==='identity'?999:id,...(styles.has(id)?{layerEffects:structuredClone(styles.get(id))}:{}),
-    ...(indexed && fault!=='legacy-position'?{itemIndex,parentLayerID}:{})};
+    ...(indexed && fault!=='legacy-position'?{itemIndex,parentLayerID,layerLocking:{protectAll:false,protectPosition:false},background:false,visible:true}:{})};
   }
   if(command._obj==='get'){
+   if(command._target[0]._property==='targetLayersIDs')return {targetLayersIDs:selected.map(_id=>({_ref:'layer',_id}))};
    if(command._target[0]._property==='layerID')return {layerID:active};
    if(command._target[0]._property==='numberOfLayers')return {numberOfLayers:total};
    if(command._target[0]._property==='hasBackgroundLayer')return {hasBackgroundLayer:false};
@@ -68,7 +69,9 @@ async function main(){
  selected=[2,3];active=3;
  for(const change of ['post-write','post-count','post-position','post-parent','post-selection']){
   fault=change;const before=rollbacks;
-  await assert.rejects(run('pasteStyle'),error=>!error.resultUnknown && /readback unavailable|读回核验|selection changed/.test(error.message));
+  const expected={'post-write':/图层状态读回不完整/,'post-count':/读回核验/,'post-position':/读回核验/,
+   'post-parent':/target parent changed/,'post-selection':/target changed/};
+  await assert.rejects(run('pasteStyle'),error=>!error.resultUnknown && expected[change].test(error.message));
   assert.equal(rollbacks,before+1);assert.deepEqual(styles.get(2),original);assert.equal(commits,2);
  }
  fault='post-write';

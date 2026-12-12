@@ -27,6 +27,37 @@ def release(v='0.4.120'):
 
 
 class UpdateValidationTests(unittest.TestCase):
+    def test_slow_stream_switches_at_five_seconds_with_current_chunk_timing(self):
+        ticks=[0]
+        class SlowStream(io.BytesIO):
+            def read1(self,n):
+                chunk=super().read(n)
+                ticks[0]+=len(chunk)/65536
+                return chunk
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory)
+            item={'size':2*1024*1024,'url':API}
+            with patch.object(updater,'_open_url',return_value=SlowStream(bytes(item['size']))),\
+                    patch('backend.application_updates.time',SimpleNamespace(monotonic=lambda:ticks[0])):
+                with self.assertRaisesRegex(TimeoutError,'下载过慢'):
+                    updater._fetch_once(API,item,Path(directory)/'pkg.zip',(),'test',True)
+            self.assertEqual(ticks[0],5)
+            self.assertEqual(updater.speed_bps,65536)
+
+    def test_mirror_or_old_metadata_cannot_authorize_its_own_checksum(self):
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory,'0.4.119')
+            cached=select_release(release(),updater.current)
+            cached['asset']['digest']='sha256:'+'1'*64
+            updater.change(release=cached)
+            with patch.object(updater,'_open_url',side_effect=TimeoutError) as opening,patch.object(updater,'fetch') as fetch:
+                with self.assertRaises(TimeoutError):updater.download()
+                opening.assert_called_once()
+                self.assertEqual(opening.call_args.args[0].full_url,cached['checksum']['url'])
+                self.assertEqual(opening.call_args.kwargs['extra_hosts'],())
+                fetch.assert_not_called()
+            self.assertNotIn('staged',updater.data)
+
     def test_tray_version_uses_checked_release_and_revalidates_cache_after_upgrade(self):
         with tempfile.TemporaryDirectory() as directory:
             updater = ApplicationUpdates(directory, '0.4.119')

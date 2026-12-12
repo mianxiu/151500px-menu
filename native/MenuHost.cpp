@@ -79,6 +79,7 @@ static bool capsDividerAt(int i,POINT point) {
 }
 
 static bool fontDirty=false;
+static bool selfTest=false;
 static ImFontGlyphRangesBuilder requiredGlyphs;
 
 static unsigned fontBuilds=0;
@@ -88,7 +89,8 @@ static void requireText(const std::string& text) {
         unsigned int c=0;int n=ImTextCharFromUtf8(&c,p,nullptr);
         if (n<=0) break;p+=n;
         if (c<=IM_UNICODE_CODEPOINT_MAX && !requiredGlyphs.GetBit(c)) {
-            requiredGlyphs.AddChar(static_cast<ImWchar>(c));fontDirty=true;
+            requiredGlyphs.AddChar(static_cast<ImWchar>(c));
+            if (selfTest || c>0xffff) fontDirty=true;
         }
     }
 }
@@ -111,7 +113,6 @@ static std::string previewTool;
 static int previewTextTab=0;
 static std::string previewProgressStage;
 static std::wstring shapeBenchmarkOutput;
-static bool selfTest=false;
 static std::vector<std::string> testedActions;
 static Json testedMenuToolRequest;
 static Json testedGradientOpen;

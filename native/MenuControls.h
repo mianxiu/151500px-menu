@@ -86,6 +86,33 @@ struct PropertyRowSpacing {
     explicit PropertyRowSpacing(float scale){ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{menuPanelGap*scale,menuCompactGap*scale});}
     ~PropertyRowSpacing(){ImGui::PopStyleVar();}
 };
+struct CharacterRibbonStyle {
+    explicit CharacterRibbonStyle(float scale){
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{8.f*scale,7.f*scale});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{menuPanelGap*scale,menuCompactGap*scale});
+    }
+    ~CharacterRibbonStyle(){ImGui::PopStyleVar(2);}
+};
+inline bool beginCharacterRibbonTable(const char* id,int columns,float scale){
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,{9.f*scale,0.f});
+    const ImGuiTableFlags flags=ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_BordersInnerV|
+        ImGuiTableFlags_NoPadOuterX|ImGuiTableFlags_NoSavedSettings|ImGuiTableFlags_NoHostExtendX;
+    if(!ImGui::BeginTable(id,columns,flags)){
+        ImGui::PopStyleVar();
+        return false;
+    }
+    if(columns==4){
+        ImGui::TableSetupColumn("##c0",ImGuiTableColumnFlags_WidthStretch,0.88f);
+        ImGui::TableSetupColumn("##c1",ImGuiTableColumnFlags_WidthStretch,1.12f);
+        ImGui::TableSetupColumn("##c2",ImGuiTableColumnFlags_WidthStretch,0.96f);
+        ImGui::TableSetupColumn("##c3",ImGuiTableColumnFlags_WidthStretch,1.04f);
+    }
+    return true;
+}
+inline void endCharacterRibbonTable(){
+    ImGui::EndTable();
+    ImGui::PopStyleVar();
+}
 struct ToolbarStyle {
     explicit ToolbarStyle(float height){
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{ImGui::GetStyle().FramePadding.x,
@@ -94,14 +121,20 @@ struct ToolbarStyle {
     ~ToolbarStyle(){ImGui::PopStyleVar();}
 };
 template<class Left,class Right>
-void propertyPair(const char* id,float scale,bool compact,const Left& left,const Right& right){
-    const float gap=menuCompactGap*scale;
-    const float minimum=menuIconContent*scale+gap+ImGui::GetFrameHeight()+ImGui::CalcTextSize("沿用").x+
+void propertyPair(const char* id,float scale,bool compact,const Left& left,const Right& right,float leftWeight=1.f,float rightWeight=1.f,bool keepRow=false){
+    const float gap=(compact?menuPanelGap:menuCompactGap)*scale;
+    const float minimum=menuIconContent*scale+menuCompactGap*scale+ImGui::GetFrameHeight()+ImGui::CalcTextSize("沿用").x+
         2*ImGui::GetStyle().FramePadding.x;
-    if(compact && ImGui::GetContentRegionAvail().x<2*minimum+gap){left();right();return;}
+    if(compact && !keepRow && ImGui::GetContentRegionAvail().x<2*minimum+gap){left();right();return;}
     if(compact)ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,{gap*.5f,0});
-    const ImGuiTableFlags flags=ImGuiTableFlags_SizingStretchSame|(compact?ImGuiTableFlags_NoPadOuterX:0);
+    const bool weighted=std::abs(leftWeight-rightWeight)>.001f;
+    const ImGuiTableFlags flags=ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_NoSavedSettings|
+        ImGuiTableFlags_NoHostExtendX|(compact?ImGuiTableFlags_NoPadOuterX:0);
     if(ImGui::BeginTable(id,2,flags)){
+        if(weighted){
+            ImGui::TableSetupColumn("##p0",ImGuiTableColumnFlags_WidthStretch,leftWeight);
+            ImGui::TableSetupColumn("##p1",ImGuiTableColumnFlags_WidthStretch,rightWeight);
+        }
         ImGui::TableNextColumn();left();
         ImGui::TableNextColumn();right();
         ImGui::EndTable();
@@ -192,27 +225,31 @@ inline bool gridCellInput(const char* id,char* value,size_t capacity,ImVec2 size
     ImGui::PopStyleColor(4);ImGui::PopStyleVar(4);ImGui::PopFont();
     return enter || modifiedCommit;
 }
-inline void propertyInput(const char* id,const char* hint,char* value,size_t capacity,const char* unit,float scale) {
-    const float available=ImGui::GetContentRegionAvail().x,gap=menuCompactGap*scale;
+inline void propertyInput(const char* id,const char* hint,char* value,size_t capacity,const char* unit,float scale,float reserveRight=0.f) {
+    const float available=std::max(1.f,ImGui::GetContentRegionAvail().x-reserveRight),gap=menuCompactGap*scale;
     float unitWidth;
     {
         MenuTextStyle text(MenuTextRole::Secondary);
         unitWidth=ImGui::CalcTextSize(unit).x;
     }
-    const bool showUnit=available>=unitWidth+gap+menuControlHeight*scale;
-    input(id,hint,value,capacity,Emphasis::Accent,showUnit?available-unitWidth-gap:-1);
+    const bool showUnit=unit && *unit && available>=unitWidth+gap+menuControlHeight*scale;
+    input(id,hint,value,capacity,Emphasis::Accent,showUnit?available-unitWidth-gap:available);
     if(showUnit){
         const auto at=ImGui::GetItemRectMax();
         const float center=(ImGui::GetItemRectMin().y+at.y)*.5f;
         MenuTextStyle text(MenuTextRole::Secondary);
         ImGui::GetWindowDrawList()->AddText({at.x+gap,center-ImGui::GetTextLineHeight()*.5f},ImGui::GetColorU32(ImGuiCol_PlotLines),unit);
+        if(reserveRight>0.f){
+            ImGui::SameLine(0,0);
+            ImGui::Dummy({gap+unitWidth,ImGui::GetFrameHeight()});
+        }
     }
 }
 inline int listChoice(const char* id,const char* current,const std::vector<std::pair<std::string,std::string>>& rows,ImGuiTextFilter* filter=nullptr,bool* open=nullptr,int* hovered=nullptr,
                       const std::function<void(int,ImVec2,ImVec2)>& sample={},float scale=0,
                       const char* emptyText="正在读取字体…",const char* filterHint="搜索字体",const char* selectedKey=nullptr,
-                      const std::function<void(int,ImVec2)>& prefetch={}) {
-    ImGui::SetNextItemWidth(-1);
+                      const std::function<void(int,ImVec2)>& prefetch={},float itemWidth=-1.f) {
+    ImGui::SetNextItemWidth(itemWidth);
     if(!ImGui::BeginCombo(id,current,ImGuiComboFlags_HeightLarge)){
         if(scale>0 && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) &&
             ImGui::CalcTextSize(current).x>ImGui::GetItemRectSize().x-ImGui::GetFrameHeight()-2*ImGui::GetStyle().FramePadding.x)
@@ -521,8 +558,13 @@ bool iconGroup(const char* id,float scale,bool fitContent,const ItemAt& itemAt,c
         items[i]=itemAt(int(i));
         widths[i]=w+(items[i].showLabel?ImGui::CalcTextSize(items[i].title).x+menuCompactGap*scale:0);
     }
-    if(fillRow && width>=w*N){
+    const float minSide=compact?20.f*scale:w;
+    if(fillRow && width>=minSide*N){
         // Equal hit areas, with any subpixel remainder assigned to the last segment.
+        const float side=std::floor(width/N);
+        widths.fill(side);widths.back()=width-side*(N-1);
+    }else if(compact && !fillRow && width<w*N && width>=minSide*N){
+        // Keep square compact strips on a single row when slightly tight without stretching wider than w.
         const float side=std::floor(width/N);
         widths.fill(side);widths.back()=width-side*(N-1);
     }
@@ -550,7 +592,7 @@ bool iconGroup(const char* id,float scale,bool fitContent,const ItemAt& itemAt,c
             if(!seam)buttonCursor();
             const auto fill=ImGui::IsItemActive()?ImGuiCol_ButtonActive:item.selected?ImGuiCol_Header:ImGuiCol_ButtonHovered;
             segment(draw,at,itemEnd,left,right,!disabled && ((!seam && ImGui::IsItemHovered()) || item.selected || ImGui::IsItemActive()),scale,false,fill);
-            const float icon=compact?std::min(figmaBasicIconSize*scale,controlIconSize(w,h,scale)):controlIconSize(w,h,scale);
+            const float icon=compact?std::max(scale,std::min(figmaBasicIconSize*scale,std::min(side,h)-8.f*scale)):controlIconSize(w,h,scale);
             const auto ink=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text);
             drawControlIcon(draw,item.glyph,{at.x+((item.showLabel?w:side)-icon)*.5f,at.y+(h-icon)*.5f},icon,ink,ImGui::GetColorU32(ImGuiCol_Button));
             if(item.showLabel)draw->AddText({at.x+w,at.y+(h-ImGui::GetTextLineHeight())*.5f},ink,item.title);

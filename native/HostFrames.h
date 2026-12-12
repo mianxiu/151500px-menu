@@ -191,8 +191,8 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 holdOrigin={static_cast<LONG>(pieCenter.x),static_cast<LONG>(pieCenter.y)};
                 auto point=[&](float x,float y){return POINT{static_cast<LONG>(pieCenter.x+x*scale),static_cast<LONG>(pieCenter.y+y*scale)};};
                 const POINT selectCenter={(holdRows[0].left+holdRows[0].right)/2,(holdRows[0].top+holdRows[0].bottom)/2};
-                if(footerBounds.y<=std::max(holdRows[1].bottom,holdRows[3].bottom) || footerBounds.w>ImGui::GetMainViewport()->Pos.y+ImGui::GetMainViewport()->Size.y ||
-                   holdActionAt({LONG((footerBounds.x+footerBounds.z)*.5f),LONG((footerBounds.y+footerBounds.w)*.5f)})!=-1)
+                if(footerBounds.w>footerBounds.y && (footerBounds.y<=std::max(holdRows[1].bottom,holdRows[3].bottom) || footerBounds.w>ImGui::GetMainViewport()->Pos.y+ImGui::GetMainViewport()->Size.y ||
+                   holdActionAt({LONG((footerBounds.x+footerBounds.z)*.5f),LONG((footerBounds.y+footerBounds.w)*.5f)})!=-1))
                     throw std::runtime_error("Footer overlaps actions, clips or commits a gesture");
                 if(std::abs((holdRows[1].left+holdRows[1].right)*.5f-pieCenter.x)>scale || holdRows[1].top<=pieCenter.y+19*scale ||
                    holdRows[2].top!=holdRows[3].top || holdRows[2].right!=holdRows[3].left || holdRows[3].bottom>=pieCenter.y-19*scale ||
@@ -305,7 +305,7 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 auto gridWindow=ImGui::GetMainViewport();
                 if(std::abs((recentRows[1].top+recentRows[1].bottom)*.5f-pieCenter.y)>scale)
                     throw std::runtime_error("First preset row must align to ring, not centre the panel");
-                if(footerBounds.z>=recentRows[1].left || footerBounds.w>gridWindow->Pos.y+gridWindow->Size.y)
+                if(footerBounds.w>footerBounds.y && (footerBounds.z>=recentRows[1].left || footerBounds.w>gridWindow->Pos.y+gridWindow->Size.y))
                     throw std::runtime_error("Home footer overlaps presets or clips");
                 for(size_t i=0;i<recentRows.size();++i) {
                     const auto r=recentRows[i];POINT middle={(r.left+r.right)/2,(r.top+r.bottom)/2};
@@ -408,7 +408,7 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                     labelCount=12;redrawPresets();
                     if(holdRows[1].left!=legacy.left || holdRows[1].right!=legacy.right || std::abs(holdRows[1].top+holdRows[1].bottom-legacy.top-legacy.bottom)>1 ||
                        labelRows[8].left!=labelRows[0].left || labelRows[8].top!=labelRows[4].bottom || labelRows[11].right!=labelRows[3].right ||
-                       capsRows[0].top<=bar.top || capsRows[0].top<holdRows[1].bottom+menuControlPadding*scale-1 || footerBounds.y<=capsRows[0].bottom ||
+                       capsRows[0].top<=bar.top || capsRows[0].top<holdRows[1].bottom+menuControlPadding*scale-1 || (footerBounds.w>footerBounds.y && footerBounds.y<=capsRows[0].bottom) ||
                        holdRows[1].right+menuControlPadding*scale>quickRows[0].left)
                         throw std::runtime_error("Three-row palette overlaps controls or moves its existing anchor: "+Json{{"bounds",{holdRows[1].top,holdRows[1].bottom,legacy.top,legacy.bottom}},{"bar",{capsRows[0].top,bar.top,capsRows[0].bottom}},{"footer",footerBounds.y},{"side",{holdRows[1].right,quickRows[0].left}},{"scale",scale}}.dump());
                     capsReady=oldCaps;layerAware=oldAware;

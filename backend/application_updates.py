@@ -5,6 +5,7 @@ installs. Installation is explicitly requested and uses a separate process;
 Photoshop operations are neither cancelled nor replayed.
 """
 import asyncio
+from collections import deque
 import copy
 from contextlib import nullcontext
 import hashlib
@@ -487,7 +488,9 @@ class ApplicationUpdates:
                 with self._open_url(Request(url,headers=headers), timeout=12 if idx==0 else 10, extra_hosts=hosts) as response:
                     body=response.read(65537)
                     if len(body)>65536:raise ValueError('更新清单过大')
-                    return select_release(json.loads(body),self.current)
+                    release=select_release(json.loads(body),self.current)
+                    release['official_metadata']=not hosts
+                    return release
             except (URLError, HTTPError, TimeoutError, OSError) as error:
                 last_error=error
                 continue
@@ -508,10 +511,12 @@ class ApplicationUpdates:
                 body=response.read(1024*1024+1)
                 if len(body)>1024*1024:raise ValueError('发行记录过大')
                 release=select_release(json.loads(body),self.current)
+                release['official_metadata']=True
                 etag=response.headers.get('ETag','')
         except HTTPError as error:
             if error.code==304 and self.data.get('release'):
                 release=select_release(self._release_document(self.data['release']),self.current);etag=self.data.get('etag','')
+                release['official_metadata']=self.data['release'].get('official_metadata') is True
             elif error.code in (403,429):
                 # This small public Release asset does not use the REST API.
                 # Validate the same repo/version/asset identities as API data.
@@ -538,19 +543,22 @@ class ApplicationUpdates:
         req=Request(url,headers=headers)
         if destination:
             self.download_source=label
+            self.progress=0
             self.speed_bps=0
             self.change(phase='downloading',message=f'正在下载更新包（{label}）')
         with self._open_url(req, timeout=12 if allow_stall_switch else 30, extra_hosts=extra_hosts) as response:
             chunks=[];total=0;digest=hashlib.sha256();started=time.monotonic()
+            samples=deque([(started,0)])
+            read=getattr(response,'read1',response.read)
             dest_path=Path(destination) if destination else None
             if dest_path and dest_path.exists():
                 dest_path.unlink(missing_ok=True)
             with (dest_path.open('xb') if dest_path else nullcontext()) as file:
                 while True:
                     if self.closing.is_set():raise RuntimeError('后台正在退出，下载已停止；当前应用未更改')
-                    elapsed=time.monotonic()-started
-                    if elapsed>600:raise TimeoutError('下载超时，可重新下载；当前应用未更改')
-                    chunk=response.read(512*1024)
+                    chunk=read(64*1024)
+                    now=time.monotonic()
+                    if now-started>600:raise TimeoutError('下载超时，可重新下载；当前应用未更改')
                     if not chunk:break
                     total+=len(chunk)
                     if total>item['size']:raise ValueError('下载内容超过发行附件大小')
@@ -558,11 +566,15 @@ class ApplicationUpdates:
                     if file:
                         file.write(chunk)
                         self.progress=min(99, round(100*total/item['size']))
+                        if now-samples[-1][0]>=0.15:samples.append((now,total))
+                        while len(samples)>1 and now-samples[1][0]>=STALL_CHECK_SECONDS:
+                            samples.popleft()
+                        elapsed=now-samples[0][0]
                         if elapsed>=0.15:
-                            self.speed_bps=int(total/elapsed)
+                            self.speed_bps=int((total-samples[0][1])/elapsed)
                         if (allow_stall_switch and item['size']>=1024*1024 and
                                 elapsed>=STALL_CHECK_SECONDS and total<item['size']*0.5 and
-                                total/elapsed<STALL_MIN_BPS):
+                                self.speed_bps<STALL_MIN_BPS):
                             raise TimeoutError(f'{label} 下载过慢，切换镜像')
                     else:
                         chunks.append(chunk)
@@ -601,13 +613,21 @@ class ApplicationUpdates:
         if not cached:raise ValueError('请先检查应用更新')
         release=select_release(self._release_document(cached),self.current)
         if not release['available']:raise ValueError('没有更高版本的正式更新')
-        expected=parse_checksum(self.fetch(release['checksum']),release['asset']['name'])
+        # A mirror may carry bytes, but cannot vouch for its own checksum.
+        # Older persisted release records have no provenance either.
+        checksum=release['checksum']
+        if cached.get('official_metadata') is True and (release['asset']['digest'] or checksum['digest']):
+            body=self.fetch(checksum)
+        else:
+            body=self._fetch_once(checksum['url'],checksum,None,(),'GitHub',False)
+        expected=parse_checksum(body,release['asset']['name'])
         if release['asset'].get('digest') and release['asset']['digest']!='sha256:'+expected:
             raise ValueError('发行摘要与 SHA256 文件不一致')
         folder=self.root/uuid.uuid4().hex;folder.mkdir(parents=True)
         package=folder/'package.zip'
         try:
-            if self.fetch(release['asset'],package)!=expected:raise ValueError('统一安装包 SHA256 不匹配')
+            asset={**release['asset'],'digest':'sha256:'+expected}
+            if self.fetch(asset,package)!=expected:raise ValueError('统一安装包 SHA256 不匹配')
             self.progress=100
             self.speed_bps=0
             self.change(phase='downloading',message='下载完成，正在解压并校验文件…')

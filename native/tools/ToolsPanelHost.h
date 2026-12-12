@@ -47,6 +47,7 @@ struct MenuToolsPanel {
     std::vector<std::pair<std::string,std::string>> families;
     std::unordered_map<std::string,size_t> fontById;
     std::unordered_map<std::string,std::unordered_map<std::string,size_t>> fontsByFamilyStyle;
+    std::unordered_map<std::string,std::vector<std::pair<std::string,std::string>>> familyFaces;
     struct FontSample {
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> image;
         FontSampleRaster::Result status=FontSampleRaster::Result::unavailable;
@@ -61,6 +62,7 @@ struct MenuToolsPanel {
         std::vector<std::pair<std::string,std::string>> families;
         std::unordered_map<std::string,size_t> fontById;
         std::unordered_map<std::string,std::unordered_map<std::string,size_t>> fontsByFamilyStyle;
+        std::unordered_map<std::string,std::vector<std::pair<std::string,std::string>>> familyFaces;
     };
     static FontCatalogCache& fontCatalogCache(){static FontCatalogCache cache;return cache;}
     std::string revisionSession()const{
@@ -71,16 +73,16 @@ struct MenuToolsPanel {
         const auto sess=revisionSession();
         auto& cache=fontCatalogCache();
         if(sess.empty() || cache.session!=sess || cache.fonts.empty())return false;
-        fonts=cache.fonts;families=cache.families;fontById=cache.fontById;fontsByFamilyStyle=cache.fontsByFamilyStyle;
-        for(const auto& row:families)requireText(row.first);
-        for(const auto& face:fonts)if(!face.style.empty())requireText(face.style);
+        fonts=cache.fonts;families=cache.families;fontById=cache.fontById;
+        fontsByFamilyStyle=cache.fontsByFamilyStyle;familyFaces=cache.familyFaces;
         return true;
     }
     void rememberCachedFonts()const{
         const auto sess=revisionSession();
         if(sess.empty() || fonts.empty())return;
         auto& cache=fontCatalogCache();
-        cache.session=sess;cache.fonts=fonts;cache.families=families;cache.fontById=fontById;cache.fontsByFamilyStyle=fontsByFamilyStyle;
+        cache.session=sess;cache.fonts=fonts;cache.families=families;cache.fontById=fontById;
+        cache.fontsByFamilyStyle=fontsByFamilyStyle;cache.familyFaces=familyFaces;
     }
     void maybePrefetchFonts(){
         if(mode=="typeset" && !tableObject && !revision.empty() && fontsAvailable && fonts.empty() && !fontsRequested && !pending){
@@ -293,9 +295,9 @@ struct MenuToolsPanel {
     std::string tableEditOriginal,tablePasteStatus;
 
     void captureTable();
-    bool editorColor(const char* id,float* rgb,bool character=false,const char* mixed=nullptr){
+    bool editorColor(const char* id,float* rgb,bool character=false,const char* mixed=nullptr,float hexWidthOverride=0.f){
         const EditorColorPicker::Target target{0,menuEpoch,revision,character?activeStyleRange(false):std::array<int,2>{}};
-        return editorColors.draw(id,rgb,target,mixed);
+        return editorColors.draw(id,rgb,target,mixed,hexWidthOverride);
     }
     void tableChanged(std::optional<int> priorSelection={});
     void remapTableCellFillsForMove(bool rowAxis,int source,int destination);
@@ -380,6 +382,7 @@ struct MenuToolsPanel {
     ImRect splitCanvasBounds{};
     bool hasSplitFields()const;
     std::vector<std::array<int,2>> computeLocalSplitRanges()const;
+    static int findGroupForCaret(const std::vector<std::array<int,2>>& ranges,int pos);
     void syncLocalSplitFields();
     bool breakWrappedLinesForSplit();
     void replaceSplitFields(std::vector<std::array<int,2>> ranges);
@@ -480,6 +483,9 @@ struct MenuToolsPanel {
     void restoreList(const Json& value);
     void syncListControls(const Json& value);
     void scheduleLiveList(bool preserveFocus,double delay=0.0);
+    static bool lineHasListMarker(std::string_view line);
+    static bool draftNeedsListSync(std::string_view before,std::string_view after);
+    bool handleListMarkerBackspace(std::string_view oldText,std::string_view newText,int first,int last);
     bool listAutoApplyPending=false,listPreserveFocus=false;
     double listAutoApplyAt=0;
     int listMarker=0,listNumbering=0,indentCommand=0,selectionStart=0,selectionEnd=0,lastSelectionStart=0,lastSelectionEnd=0,cursorPos=0,draftBufferId=0;
@@ -528,9 +534,12 @@ struct MenuToolsPanel {
     void setDraft(const std::string& value){std::snprintf(draft,sizeof(draft),"%s",value.c_str());kerningEdits.clear();kerningFieldAt=-1;kerningFieldInvalid=false;++draftBufferId;indentCommand=selectionStart=selectionEnd=lastSelectionStart=lastSelectionEnd=cursorPos=0;restoreDraftFocus=false;changedText();}
     int draftUnits(int bytes)const{return bytes>0?MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,draft,bytes,nullptr,0):0;}
     static std::vector<int> textUnitPositions(std::string_view value);
-    int mapResultByte(int byte,const std::vector<int>& before,const std::vector<int>& after)const{
+    int mapResultByte(int byte,const std::vector<int>& before,const std::vector<int>& after,bool afterPrefix=false)const{
         const auto unit=std::lower_bound(before.begin(),before.end(),byte)-before.begin();
-        const auto mapped=std::lower_bound(resultDraftOrigins.begin(),resultDraftOrigins.end(),unit)-resultDraftOrigins.begin();
+        auto mapped=size_t(std::lower_bound(resultDraftOrigins.begin(),resultDraftOrigins.end(),unit)-resultDraftOrigins.begin());
+        if(afterPrefix && mapped<resultDraftOrigins.size() && resultDraftOrigins[mapped]==unit){
+            while(mapped+1<resultDraftOrigins.size() && resultDraftOrigins[mapped+1]==unit)++mapped;
+        }
         return after[mapped];
     }
     bool hasStyles()const{return (scopedStyles?!styleDraft.edits.empty():!styleChanges().empty()) || !kerningEdits.empty() || sourceBoxSize!=draftBoxSize || draftBoxOffset!=0;}
@@ -1110,7 +1119,7 @@ struct MenuToolsPanel {
     static float propertyValue(const char* entry,const char* inherited);
     enum class TypographyRegion { all, paragraph, character };
     void drawParagraphInspector(float scale,ImVec2 extent);
-    void drawTypography(float scale,TypographyRegion region=TypographyRegion::all);
+    void drawTypography(float scale,TypographyRegion region=TypographyRegion::all,int ribbonColumns=0);
     bool canWriteTable(bool available)const;
     bool usesCanvasResult()const;
     bool showsCanvasResult()const;
@@ -1122,6 +1131,7 @@ struct MenuToolsPanel {
     bool textKindChanged()const;
     void drawTextKind(float scale,bool available);
     const char* splitDraftBlockReason()const;
+    void drawTypesetTips(float scale,float height)const;
     void drawTypesetAction(float scale,bool available,bool alignRight=false);
     void setFindRanges(std::vector<MenuControls::TextRange> ranges);
     void localFind();
@@ -1451,13 +1461,17 @@ struct MenuToolsPanel {
             const bool canEdit=available && (!typeset || hostForeground);
             ImGui::BeginChild("##text-body",{0,bodyHeight},ImGuiChildFlags_None,
                 typeset?ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse:0);
-            const float stacked=showTable && !tableBeside?std::floor((bodyHeight-h-gap)*.45f):0.f;
-            if(stacked>0)drawTableInspector({0,stacked},scale);
-            const bool hasSecondaryAction=offersPlainTextCreate() || (offersOriginalTextWrite() && !scopedListSaved && localListRange[0]<0);
+            const bool reserveSecondarySlot=!vectorObject && !tablePlaced && (!newText || plainTextCreate);
             const float footerButtonH=std::max(h,ImGui::GetFrameHeight());
             const float footerGap=ImGui::GetStyle().ItemSpacing.y;
-            const float actionsHeight=revision.empty()?0.f:((hasSecondaryAction?2.f:1.f)*footerButtonH+(hasSecondaryAction?3.f:2.f)*footerGap+menuDenseGap*scale+2.f*scale);
-            if(typeset)ImGui::BeginChild("##text-options",{0,std::max(h,bodyHeight-actionsHeight-(stacked>0?stacked+gap:0))},ImGuiChildFlags_None,ImGuiWindowFlags_AlwaysVerticalScrollbar);
+            const float tipLineH=menuFont(MenuTextRole::Secondary)->LegacySize;
+            const float tipsBoxH=revision.empty()?0.f:std::ceil(tipLineH+tipLineH+menuDenseGap*scale+6.f*scale);
+            const float actionsHeight=revision.empty()?0.f:(tipsBoxH+footerGap+(reserveSecondarySlot?2.f:1.f)*footerButtonH+(reserveSecondarySlot?3.f:2.f)*footerGap+menuDenseGap*scale+4.f*scale);
+            // Keep the action buttons visible even with the table inspector stacked above the options.
+            const float stacked=showTable && !tableBeside?
+                std::floor(std::min((bodyHeight-h-gap)*.45f,bodyHeight-actionsHeight-h-footerGap)):0.f;
+            if(stacked>0)drawTableInspector({0,stacked},scale);
+            if(typeset)ImGui::BeginChild("##text-options",{0,std::max(h,bodyHeight-actionsHeight-(stacked>0?stacked+footerGap:0))},ImGuiChildFlags_None,ImGuiWindowFlags_AlwaysVerticalScrollbar);
             drawText(scale,canEdit,typeset);
             if(typeset){
                 ImGui::EndChild();
@@ -1465,6 +1479,7 @@ struct MenuToolsPanel {
                     const auto sepAt=ImGui::GetCursorScreenPos();
                     ImGui::GetWindowDrawList()->AddLine(sepAt,{sepAt.x+ImGui::GetContentRegionAvail().x,sepAt.y},ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
                     ImGui::Dummy({0.f,menuDenseGap*scale});
+                    drawTypesetTips(scale,tipsBoxH);
                     drawTypesetAction(scale,canEdit,true);
                 }
             }

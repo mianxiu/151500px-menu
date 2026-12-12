@@ -102,6 +102,22 @@ class GeneratorPixelFormatTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MenuToolsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_font_refresh_retries_when_idle_and_releases_busy_session(self):
+        rows=[['Arial','Regular','ArialMT']]
+        call=Mock(return_value={'session':'s','fonts':rows})
+        self.app.bridge=SimpleNamespace(transport=SimpleNamespace(call=call))
+        self.tools.pending=True
+        with patch('backend.menu_tools.asyncio.sleep',new_callable=AsyncMock):
+            await self.tools._schedule_font_catalog_refresh('s')
+            call.assert_not_called()
+            self.assertIsNone(self.tools._font_refresh_session)
+            self.tools.pending=False
+            await self.tools._schedule_font_catalog_refresh('other')
+            self.assertIsNone(self.tools._font_catalog_cache)
+            await self.tools._schedule_font_catalog_refresh('s')
+            self.assertEqual(self.tools._font_catalog_cache,('s',rows))
+            self.assertEqual(call.call_count,2)
+
     async def test_wrapped_table_layout_uses_read_only_menu_route(self):
         reply={'layout_id':'stamp','revision':'r','layout':{'schema':1}}
         self.tools.table_only=True
@@ -314,35 +330,38 @@ class MenuToolsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(desktop.menu_layer_context['layer_ids'],[3])
             self.assertEqual(typeset_settings.load(self.app.runtime/'typeset-view.json')['new_text_style'],style)
 
-    async def test_split_continues_on_verified_first_group_only(self):
+    async def test_split_closes_without_reloading_standalone_editor(self):
         desktop=self.app.desktop
         original={**desktop.menu_layer_context,'kind':'text'}
         desktop.visible=True
         desktop.menu_epoch=7
-        for request,(ids,selected,expected) in enumerate((
-                ([5,6],5,True),([5,6],6,False),([5,5],5,False)),1):
+        for request,(ids,selected) in enumerate((
+                ([5,6],5),([5,6],6),([5,5],5)),1):
             desktop.menu_layer_context=dict(original)
             desktop.layer_context={**original,'layer_ids':[selected],'plugin_time_ms':int(time.time()*1000)}
             self.tools.text.apply=AsyncMock(return_value={'message':'OK','result':json.dumps({
                 'verified':True,'count':2,'layer_ids':ids})})
             result=await self.tools.request(self.request('text.apply',request=request))
-            self.assertEqual(result.get('continue_editing',False),expected)
-            self.assertEqual(desktop.menu_layer_context['layer_ids'],[5] if expected else original['layer_ids'])
+            self.assertFalse(result.get('continue_editing',False))
+            self.assertEqual(desktop.menu_layer_context['layer_ids'],original['layer_ids'])
 
-    async def test_smart_split_waits_for_the_first_child_selection_without_resubmitting(self):
+    async def test_smart_split_and_existing_vector_writeback_close_without_reloading(self):
         desktop=self.app.desktop
         original={**desktop.menu_layer_context,'kind':'smart','plugin_time_ms':int(time.time()*1000)}
         desktop.visible=True
         desktop.menu_epoch=7
         desktop.menu_layer_context=desktop.layer_context=original
+        self.tools.new_text=False
         self.tools.text.apply=AsyncMock(return_value={'message':'OK','result':json.dumps({
             'verified':True,'count':2,'layer_ids':[5,6],'layer_id':5,'engine':'native-pdf-vector'})})
-        loop=asyncio.get_running_loop()
-        loop.call_later(.01,setattr,desktop,'layer_context',{**original,'layer_ids':[5]})
         result=await self.tools.request(self.request('text.apply'))
-        self.assertTrue(result['continue_editing'])
-        self.assertEqual(desktop.menu_layer_context['layer_ids'],[5])
+        self.assertFalse(result.get('continue_editing',False))
         self.tools.text.apply.assert_awaited_once()
+        # Existing smart text object single-layer writeback also closes without reloading
+        self.tools.text.vector=AsyncMock(return_value={'message':'OK','result':json.dumps({
+            'verified':True,'count':1,'layer_id':5,'engine':'native-pdf-vector'})})
+        result2=await self.tools.request(self.request('text.vector',request=2))
+        self.assertFalse(result2.get('continue_editing',False))
 
     async def test_open_is_epoch_bound_and_never_queues(self):
         await self.tools.open({'menu_epoch':6,'params':{'mode':'split'}})

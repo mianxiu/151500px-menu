@@ -282,10 +282,11 @@ class Outlines {
         return value;
     }
 
-    json capture(IDWriteTextLayout& layout, const FaceReference& expected, const std::vector<Style>& styles = {}) {
+    json capture(IDWriteTextLayout& layout, const FaceReference& expected, const std::vector<Style>& styles = {},
+                 bool allowMultiLine = false) {
         DWRITE_TEXT_METRICS metrics{};
         check(layout.GetMetrics(&metrics), "Text metrics unavailable");
-        if (!metrics.lineCount || metrics.lineCount > 256 || (!styles.empty() && metrics.lineCount != 1))
+        if (!metrics.lineCount || metrics.lineCount > 256 || (!styles.empty() && !allowMultiLine && metrics.lineCount != 1))
             throw Unsupported("Unsupported number of text lines");
         std::vector<DWRITE_LINE_METRICS> lines(metrics.lineCount);
         UINT32 count = 0;
@@ -293,7 +294,12 @@ class Outlines {
         if (count != lines.size()) throw Unsupported("Text line count changed");
         PathRenderer renderer(*geometry.Get(), *write.Get(), expected, styles);
         check(layout.Draw(nullptr, &renderer, 0, 0), "Unable to reproduce vector glyphs or spacing");
-        return renderer.result(lines.front().baseline, metrics.widthIncludingTrailingWhitespace);
+        auto result = renderer.result(lines.front().baseline, metrics.widthIncludingTrailingWhitespace);
+        if (allowMultiLine) {
+            result["height"] = metrics.height;
+            result["line_count"] = metrics.lineCount;
+        }
+        return result;
     }
 
     json table(const json& cells, const json& familyValue, bool bold, const json& wraps) {
@@ -375,8 +381,22 @@ class Outlines {
         if (text.empty() || text.size() > 2048 || !runs.is_array() || runs.empty() || runs.size() > 1024 ||
             !pairs.is_array() || pairs.size() >= text.size() || text.find_first_of(L"\r\n\t") != std::wstring::npos)
             throw std::invalid_argument("Invalid point text line");
+        const bool wrap = line.contains("width");
+        float wrapWidth = 10000000.f;
+        auto alignment = DWRITE_TEXT_ALIGNMENT_LEADING;
+        if (wrap) {
+            if (!line.at("width").is_number()) throw std::invalid_argument("Invalid paragraph wrap width");
+            wrapWidth = line.at("width").get<float>();
+            if (!std::isfinite(wrapWidth) || wrapWidth < 1.f || wrapWidth > 10000000.f)
+                throw std::invalid_argument("Invalid paragraph wrap width");
+            const auto align = line.value("align", std::string("left"));
+            if (align == "center") alignment = DWRITE_TEXT_ALIGNMENT_CENTER;
+            else if (align == "right") alignment = DWRITE_TEXT_ALIGNMENT_TRAILING;
+            else if (align != "left") throw std::invalid_argument("Invalid paragraph alignment");
+        }
         const auto base = format(L"Segoe UI", 12, L"zh-CN");
-        auto shaped = layout(text, *base.Get(), true);
+        auto shaped = layout(text, *base.Get(), true, wrapWidth, wrap);
+        if (wrap) check(shaped->SetTextAlignment(alignment), "Paragraph alignment unavailable");
         ComPtr<IDWriteTextLayout1> spacing;
         check(shaped.As(&spacing), "Character spacing unavailable");
         std::vector<Style> styles;
@@ -463,7 +483,26 @@ class Outlines {
                     throw Unsupported("The requested manual pair advance could not be reproduced");
             }
         }
-        return capture(*shaped.Get(), {}, styles);
+        if (wrap && line.contains("leading")) {
+            if (!line.at("leading").is_number()) throw std::invalid_argument("Invalid paragraph leading");
+            const float lineSpacing = line.at("leading").get<float>();
+            if (!std::isfinite(lineSpacing) || lineSpacing <= 0.f || lineSpacing > 16384.f)
+                throw std::invalid_argument("Invalid paragraph leading");
+            DWRITE_TEXT_METRICS natural{};
+            check(shaped->GetMetrics(&natural), "Natural line metrics unavailable");
+            if (!natural.lineCount || natural.lineCount > 256)
+                throw Unsupported("Unsupported number of wrapped lines");
+            std::vector<DWRITE_LINE_METRICS> naturalLines(natural.lineCount);
+            UINT32 naturalCount = 0;
+            check(shaped->GetLineMetrics(naturalLines.data(), UINT32(naturalLines.size()), &naturalCount),
+                "Natural line baseline unavailable");
+            const float firstBaseline = naturalCount ? naturalLines.front().baseline : lineSpacing * .8f;
+            if (!std::isfinite(firstBaseline) || firstBaseline <= 0.f)
+                throw Unsupported("Invalid paragraph baseline");
+            check(shaped->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lineSpacing, firstBaseline),
+                "Paragraph line spacing unavailable");
+        }
+        return capture(*shaped.Get(), {}, styles, wrap);
     }
 
 public:
@@ -486,7 +525,7 @@ public:
         if (request.contains("bold") || request.contains("wraps"))
             throw std::invalid_argument("Table options apply to cell requests");
         const auto& lines = request.at("lines");
-        if (!lines.is_array() || lines.empty() || lines.size() > 96) throw std::invalid_argument("Invalid point text request");
+        if (!lines.is_array() || lines.empty() || lines.size() > 256) throw std::invalid_argument("Invalid point text request");
         const auto directory = std::filesystem::u8path(request.at("directory").get<std::string>());
         json results = json::array();
         size_t bytes = 0;

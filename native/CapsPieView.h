@@ -472,9 +472,11 @@ static void drawFooter(const std::vector<std::string>& messages,float y,bool avo
         height+=extent.y+(lines.empty()?0:gap);lines.push_back(text);
     }
     if(settings){
-        const float textRight=std::min(std::max(pos.x+8*scale,pieCenter.x-(width+2*padding)*.5f)+width+2*padding,right);
-        const float iconY=std::min(y,pos.y+size.y-std::max(height+2*padding,side)-8*scale);
-        ImGui::SetCursorScreenPos({roundf(textRight+padding),roundf(iconY)});
+        const float iconX=lines.empty()
+            ?std::clamp(pieCenter.x-side*.5f,pos.x+8*scale,std::max(pos.x+8*scale,pos.x+size.x-side-8*scale))
+            :std::min(std::max(pos.x+8*scale,pieCenter.x-(width+2*padding)*.5f)+width+2*padding,right)+padding;
+        const float iconY=std::min(y,pos.y+size.y-std::max(lines.empty()?side:height+2*padding,side)-8*scale);
+        ImGui::SetCursorScreenPos({roundf(iconX),roundf(iconY)});
         globalSettings.draw(scale);
     }
     if(lines.empty()){footerBounds={};return;}
@@ -699,7 +701,7 @@ static void drawPie() {
                 GradientNavigation::windowClass(foreground,L"OWL.DocumentWindow")))));
         menuTools.draw(scale,pieCenter,localEditing && !busyFeedback && !inputFocused && !maskPreviewStarted,hostForeground,photoshopPasteboardColor());
         if(!selfTest && !editorColors.sampleWindow)menuTools.applyCanvasCursor(window);
-        if(menuTools.mode!="typeset")drawFooter({document,menuTools.status(),menuTools.error},pos.y+size.y-60*scale);
+        if(menuTools.mode!="typeset")drawFooter({menuTools.error},pos.y+size.y-60*scale);
         return;
     }
     if(toolEnabled(0) && !shapeExclusiveEditor() && !shapeEyedropActive && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput &&
@@ -854,20 +856,11 @@ static void drawPie() {
         draw->AddRect(a,b,tint(ImGuiCol_Border),rounding,0,scale);
     }
     if(!editing)drawQuickGroups(selected,fac);
-    // Only show exceptional state; the normal pie has no tutorial banner.
-    const char* hint=panelKind==3 || inputFocused?"输入框编辑中":!canExecute() && !previewProgress.active?"当前不可执行":nullptr;
+    // Keep the pie clean: omit routine document/layer/preview status cards and only surface real errors.
     std::vector<std::string> messages;
-    if(panelKind!=4 && !document.empty())messages.push_back(document);
-    if(layerAware && panelKind!=4) {
-        const char* restriction=layerKind==0?"请重新打开菜单":layerBackground?"标签和排序需先解锁":
-            layerCrossParents?"跨父组多选，排序不可用":layerLocked?"排序不可用":"";
-        messages.push_back(layerTitle()+(restriction[0]?std::string(" · ")+restriction:""));
-    }
-    if(hint)messages.push_back(hint);
-    if(shapeEditor.ready() && shapeEditor.dirty && !previewProgress.active && !maskPreviewStarted)messages.push_back("调整待应用");
-    if(shapeEyedropActive)messages.push_back("屏幕取色：点击颜色；右键取消取色");
     if(shapeEditor.ready() && shapeEditor.copyFailed)messages.push_back("剪贴板暂时不可用，未复制颜色");
-    messages.push_back(taskStatus()+(taskFailed && !taskError.empty()?"\n"+taskError:""));
+    if(!taskRecovery.empty())messages.push_back(taskRecovery);
+    else if(taskHasResult && taskFailed)messages.push_back(taskStatus()+(!taskError.empty()?"\n"+taskError:""));
     float clearFooter=pieCenter.y+116.f*scale;
     if(!editing){
         for(const RECT* group:{&holdRows[1],&capsRows[0],&capsRows[9],&capsRows[10]}){
@@ -909,10 +902,10 @@ static void drawBusyFeedback() {
     }
     draw->AddCircle(pieCenter,12*scale,tint(ImGuiCol_Border),40,scale);
     draw->AddCircle(pieCenter,19*scale,tint(ImGuiCol_Border),40,scale);
-    const bool toolProgress=taskRecovery.empty() && menuTools.active &&
-        menuTools.pending && !menuTools.writeProgress.empty();
-    const auto status=toolProgress?menuTools.writeProgress:taskStatus();
-    drawFooter({panelKind==4?"":document,status+(taskFailed && !taskError.empty()?"\n"+taskError:"")},pieCenter.y+32*scale,false,false,true);
+    std::vector<std::string> busyMessages;
+    if(!taskRecovery.empty())busyMessages.push_back(taskRecovery);
+    else if(taskHasResult && taskFailed)busyMessages.push_back(taskStatus()+(!taskError.empty()?"\n"+taskError:""));
+    drawFooter(busyMessages,pieCenter.y+32*scale,false,false,true);
 }
 static void drawMenu() {
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->Pos);

@@ -208,7 +208,7 @@ class CapsInputTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as folder:
    for scope in ('layers','canvas','generic','home','text'):
     d=self.ready(folder);d.panel_context.current['kind']=scope;d.menu_context_pending=None
-    d.hide=Mock();d.menu_context_requester=Mock();d._menu_message.side_effect=lambda hwnd,msg,*a:0 if msg==0x801c else 1
+    d.hide=Mock();d.menu_context_requester=Mock();d._menu_message.side_effect=lambda hwnd,msg,*a,tolerant=False:0 if msg==0x801c else 1
     d._close_completed_menu();d.hide.assert_called_once_with(restore=True)
     d.menu_context_requester.assert_not_called();self.assertIsNone(d.menu_context_pending)
  def test_slow_result_file_never_holds_window_lock_or_overwrites_reopened_menu(self):
@@ -237,7 +237,7 @@ class CapsInputTests(unittest.TestCase):
    d._menu_message.assert_not_called()
  def test_hover_return_queues_once_and_waits_for_completed_fresh_snapshot(self):
   with tempfile.TemporaryDirectory() as folder:
-   d=self.ready(folder);d.hide=Mock();d.menu_context_requester=Mock();d._menu_message.side_effect=lambda hwnd,msg,*a:2 if msg==0x801c else 1
+   d=self.ready(folder);d.hide=Mock();d.menu_context_requester=Mock();d._menu_message.side_effect=lambda hwnd,msg,*a,tolerant=False:2 if msg==0x801c else 1
    d._close_completed_menu();d._close_completed_menu()
    self.assertTrue(d.menu_context_pending['hover_return']);d.hide.assert_not_called()
    request={'id':'test','session':'s','folder':Path(folder),'epoch':7,'deadline':time.monotonic()+10}
@@ -260,7 +260,7 @@ class CapsInputTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as folder:
    d=self.ready(folder);d.hide=Mock();d._menu_message.return_value=0
    d._close_completed_menu();d.hide.assert_not_called()
-   d._menu_message.side_effect=lambda hwnd,msg,*a:0 if msg==0x801c else 1;d.preview_input_guard={'release':True}
+   d._menu_message.side_effect=lambda hwnd,msg,*a,tolerant=False:0 if msg==0x801c else 1;d.preview_input_guard={'release':True}
    d._close_completed_menu();d.hide.assert_not_called()
    d.preview_input_guard=None;d.mask_preview=SimpleNamespace(closed=False)
    d._close_completed_menu();d.hide.assert_not_called()
@@ -298,7 +298,7 @@ class CapsInputTests(unittest.TestCase):
  def test_busy_caps_wake_uses_fresh_basic_and_keeps_optional_followup_in_new_epoch(self):
   with tempfile.TemporaryDirectory() as folder:
    d=self.ready(folder);d.hide=Mock();d.menu_context_requester=Mock();d.hold_active=True
-   d._menu_message.side_effect=lambda hwnd,msg,*a:1
+   d._menu_message.side_effect=lambda hwnd,msg,*a,tolerant=False:1
    d._close_completed_menu();d._close_completed_menu()
    self.assertTrue(d.menu_context_pending['busy_wake']);d.hide.assert_not_called()
    request={'id':'test','session':'s','folder':Path(folder),'epoch':7,'deadline':time.monotonic()+10}

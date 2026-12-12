@@ -3563,9 +3563,19 @@ int main(int argc,char** argv) {
             auto previous=photoshopProcesses;
             for (auto& p:photoshopProcesses) p={};
             HANDLE ended=CreateEventW(nullptr,TRUE,TRUE,nullptr);
+            check(ended!=nullptr);
             photoshopProcesses[0]={GetCurrentProcessId(),ended};
-            check(!photoshopProcessWindow(hwnd));
-            CloseHandle(ended);photoshopProcesses=previous;
+            // A stale entry is disposed by photoshopProcessWindow. A fresh
+            // query must identify the current executable, never trust the stale PID.
+            auto previousNegative=nonPhotoshopProcesses;
+            for(auto& p:nonPhotoshopProcesses)p={};
+            const auto queries=processQueries.load();
+            check(photoshopProcessWindow(hwnd)==expected);
+            check(processQueries.load()==queries+1);
+            for(auto& p:photoshopProcesses)if(p.handle)CloseHandle(p.handle);
+            for(auto& p:nonPhotoshopProcesses)if(p.handle)CloseHandle(p.handle);
+            nonPhotoshopProcesses=previousNegative;
+            photoshopProcesses=previous;syncVerifiedPsPids();
             DestroyWindow(hwnd);check(!photoshopProcessWindow(hwnd));
             UnregisterClassW(name,wc.hInstance);
         }

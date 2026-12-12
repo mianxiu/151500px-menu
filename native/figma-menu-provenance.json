@@ -547,7 +547,7 @@
       "operation": "type.weight",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-weight.svg",
-      "sha256": "84a948e666fb5bcc1c41b86c389027623d4d4531fdcfc1d1852a9ce61f359e25",
+      "sha256": "8b13acbb9de9b31cd3b929756369d74c71e7c6b4af7a0bafcd165393ce21c288",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
@@ -582,21 +582,21 @@
       "operation": "type.baseline",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-baseline.svg",
-      "sha256": "072d3c6cbb1cb6914241769e88682242e454c0d261e650e9dd2d777a59c534dd",
+      "sha256": "d6f76d3edb60391fe84c03633f424f36461a05212a6653c959fd5d4f2aedca3a",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
       "operation": "type.scale-x",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-scale-x.svg",
-      "sha256": "e181f360ce2e0c042c938d76fb6eead22cc234cfb41bd334402131e8f9dfb261",
+      "sha256": "c71c1d37e222d0e24fc13aefaa1df070f53a2334b56b1d55c202f925f103a70b",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
       "operation": "type.scale-y",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-scale-y.svg",
-      "sha256": "36f24d17a28fc8759dab0213a30695b836cd7a413d09f546621624d5ee128e26",
+      "sha256": "6f76227a5d9f17d378bcc4750bbaa40568d1e27a759278dfcfdb29cee2658c1b",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
@@ -659,7 +659,7 @@
       "operation": "type.decoration",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-decoration.svg",
-      "sha256": "34d9c635d54ce91386b25416ec21c3b455a5ccb320cf99a07a0330f57aae76ed",
+      "sha256": "8b0db6f047214d121ea39f66860227a331e911e90aaddbe527fc8b235b5087c5",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
@@ -757,49 +757,49 @@
       "operation": "typeset.restore-value",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/typeset-restore-value.svg",
-      "sha256": "df4f22a80bfc59476db1ef88aa6a7c83496a73eb052327f171a91ddd633d1a23",
+      "sha256": "abe369387e885a7899281ad36bea95d9796ba3ca062cd606a7c7c7f761780186",
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
     },
     {
       "operation": "type.case",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-case.svg",
-      "sha256": "94d521d8ec509b607964908769e4307a5ef20f03d42a2623dd43b06342b501b4",
+      "sha256": "7d73c902c42c8f1ebc890289a5603971c8886e860ccc119a0b5b399717d1a0ef",
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
     },
     {
       "operation": "type.super-subscript",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-super-subscript.svg",
-      "sha256": "d438debc02f70857bc177ea87a45a22ac44f311eed8aba78604e945d5d7d6b1f",
+      "sha256": "598c8d1aac5df502dc5b8cc2dc4398bee972f44203ecd19aeafaa67f0abe95e4",
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
     },
     {
       "operation": "type.underline",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-underline.svg",
-      "sha256": "8b5379663983f7dbca10b2af35912f56c5eedaf5590040e92fa72c9ee033a6f6",
+      "sha256": "6e2d89b989f9e938a19f3dba1d86fcf5927934865e983148a725079003dad038",
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
     },
     {
       "operation": "type.strikethrough",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-strikethrough.svg",
-      "sha256": "ff78934747245e26148a768600b28037e0aa907ad8d6c0fd506ff4bfb3fa34cf",
+      "sha256": "d16de8fb54c816d3891616939582a1e887aa89c4a70e342bd6795376cd1c5019",
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
     },
     {
       "operation": "type.italic",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-italic.svg",
-      "sha256": "38fb73b1648746bd14f580b10ce1f852b295f56bf89e1412b07f6c24c0ec68ec",
+      "sha256": "2f1939bfc74baf4377696568bd2c26b08c6524d6c835393fbd36e236153c0ba7",
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
     },
     {
       "operation": "type.ligature",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-ligature.svg",
-      "sha256": "721e132ebfffb1c8e29d3c1a7478b21bf5f2a6cb5249d6b7b0a27c2cfd996863",
+      "sha256": "e5257c394590e839bc3debb88f738a303886e7d23da6607b43e2e551d52d5534",
       "adaptation": "Familiar typesetting or view-control symbol redrawn on the project nine-unit grid"
     },
     {
@@ -848,62 +848,62 @@
       "operation": "type.figure-style",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-figure-style.svg",
-      "sha256": "9211d23bc5e8744d4850af2845a061fb82a652b9c2a1d331e05408929771bd13",
+      "sha256": "9365dc1bea23fd784be02d7eb77b11bc9238d2d09be57dd10ddb197ca349f36c",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
       "operation": "type.contextual-ligatures",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-contextual-ligatures.svg",
-      "sha256": "b4605b8b6e5c1e789c76ba0af03e2fce0f1b06445e0f12378d62309b3a79dcc2",
+      "sha256": "4842b429443a7ddd35ebbd828a7bb7f521acc39451056e90cafa0b59fe48d0b3",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
       "operation": "type.stylistic-alternates",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-stylistic-alternates.svg",
-      "sha256": "8150bb5a96de54c740a7ec2ec11ebfcf44d939fc19797b15acbc87c472cce314",
+      "sha256": "21135a6368c592062874fae2692ed2a5ddbb4ba2f5e6abcd72f520931ccf5dec",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
       "operation": "type.swash",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-swash.svg",
-      "sha256": "b32dbafb7d357e3af51fe4480a9d0e9be0923b0eb921f1a6a2fc1c1158e87695",
+      "sha256": "2d1b64599464d57426875fd1dfb0a9b5db1cf1e0d60111609269b038c25531c5",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
       "operation": "type.titling",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-titling.svg",
-      "sha256": "75c119a8f1dbbd995c3cf8e1ea4f2e3f35660242e6fe3bdea65284d13bae9d66",
+      "sha256": "14f4c34a269ff891a8f638d4a542f35dbc2ada75c9e4ec46582389d0b0c75a9f",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
       "operation": "type.ornaments",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-ornaments.svg",
-      "sha256": "0bb58268011c63b941201fc7df10f2522716960792a63a4cd37c6e0979797227",
+      "sha256": "7534f636feaee5fe8b26daccf253310176ab70f83af3ec6c9d27bfb524fad956",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
       "operation": "type.fractions",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-fractions.svg",
-      "sha256": "30554bb88bf206533ac80a2460b67efe21e04d788915c09cf9d945b5a2f97ace",
+      "sha256": "8b7dcf9d4a0ba47c66aa1d17251fa6cd7cca2797473ae280eb48f1370b538c51",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
       "operation": "type.ordinals",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/type-ordinals.svg",
-      "sha256": "82b85d2c3b46505d557668578aecd51c3feb27a6454c13fac0c91c3551278c10",
+      "sha256": "535946b9100e9ece6fefd168498468315a8953212e02516a907aefe2e842006a",
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     }
   ],
   "extension_source": {
     "file": "native/figma-inspired-icons.json",
-    "sha256": "930ca9555fd3104ce9adb39a24f2a6720a5b461223ef0a22b6757ba20513ea00",
+    "sha256": "610e21940e2c094f9a72058bbd7dcb22d15fefaa56fc550b830f6890b3ded11c",
     "reference_nodes": [
       "809:619",
       "346:6",

@@ -42,13 +42,13 @@ private:
     bool stop=false;
     std::vector<std::thread> workers;
     static constexpr size_t workerCount=3;
-    static constexpr size_t maxPending=64;
-    static constexpr size_t maxReady=128;
+    static constexpr size_t maxPending=96;
+    static constexpr size_t maxReady=192;
     static constexpr UINT notifyMessage=WM_APP+42;
 
     void pruneStaleLocked(){
         for(auto it=queued.begin();it!=queued.end();){
-            if(it->scope!=scope || it->frame+2<frame)it=queued.erase(it);
+            if(it->scope!=scope || it->frame+16<frame)it=queued.erase(it);
             else ++it;
         }
     }

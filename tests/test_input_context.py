@@ -9,7 +9,7 @@ class NativeContextTransportTests(unittest.TestCase):
     def test_both_thread_hooks_are_owned_and_partial_install_is_unwound(self):
         import os
         for queued in (0,222):
-            value=NativeImeContext.__new__(NativeImeContext);value.controls={};value.hooks={}
+            value=NativeImeContext(Mock())
             value.library=SimpleNamespace(_handle=7,InputContextHook=1,InputContextQueueHook=2)
             def published(hwnd,name):
                 if name.endswith('Owner.v1'):return os.getpid()
@@ -23,7 +23,9 @@ class NativeContextTransportTests(unittest.TestCase):
                 if queued:
                     self.assertEqual(value.control(sample),123)
                     self.assertEqual([c.args[0] for c in value.user.SetWindowsHookExW.call_args_list],[4,3])
-                    value.close();self.assertEqual([c.args[0] for c in value.user.UnhookWindowsHookEx.call_args_list],[111,222])
+                    value.extra_hooks[tuple(sample['identity'])]={8:333}
+                    value.close();self.assertEqual([c.args[0] for c in value.user.UnhookWindowsHookEx.call_args_list],[111,222,333])
+                    self.assertEqual(value.extra_hooks,{})
                 else:
                     with self.assertRaises(OSError):value.control(sample)
                     value.user.UnhookWindowsHookEx.assert_called_once_with(111)
@@ -53,7 +55,7 @@ class NativeContextTransportTests(unittest.TestCase):
     def context(self):
         value=NativeImeContext.__new__(NativeImeContext)
         value.user=SimpleNamespace(GetPropW=Mock(return_value=123));value.command=Mock(return_value=3)
-        value.frame_rejected={}
+        value.frame_rejected={};value.extra_hooks={}
         return value
 
     def test_nonce_mismatch_cannot_change_another_native_lease(self):
@@ -71,8 +73,10 @@ class NativeContextTransportTests(unittest.TestCase):
 
     def test_read_exposes_event_subscription_and_revision_without_mutation(self):
         value=self.context();value.control=Mock(return_value=7);value.command.return_value=99
-        sample={'root':1,'focus':2,'state':'unknown'}
+        sample={'root':1,'identity':[1,2,'created',3],'focus':2,'state':'unknown'}
+        value.extra_hooks[tuple(sample['identity'])]={8:333}
         result=value.read(sample)
+        self.assertEqual(result['second_channel_threads'],2)
         self.assertEqual(result['ime_open'],0);self.assertTrue(result['native_events'])
         self.assertTrue(result['tsf_disabled']);self.assertEqual(result['context_revision'],123)
         value.command.assert_called_once_with(7,1,2)
@@ -80,19 +84,19 @@ class NativeContextTransportTests(unittest.TestCase):
     def test_frame_endpoint_binding_is_confirmed_once_and_rebound_after_restart(self):
         value=self.context();value.control=Mock(return_value=7);value.frame_host=lambda:77;value.frame_bindings={}
         value.user.GetPropW=Mock(side_effect=lambda window,name:77 if name.endswith('FrameKey.Host.v1') else 123)
-        value.read({'root':1,'focus':2,'state':'unknown'});value.read({'root':1,'focus':2,'state':'unknown'})
+        value.read({'root':1,'identity':[1,2,'created',3],'focus':2,'state':'unknown'});value.read({'root':1,'identity':[1,2,'created',3],'focus':2,'state':'unknown'})
         self.assertEqual([c.args for c in value.command.call_args_list],[(7,9,77),(7,1,2),(7,1,2)])
         value.frame_host=lambda:88
-        rejected=value.read({'root':1,'focus':2,'state':'unknown'})
+        rejected=value.read({'root':1,'identity':[1,2,'created',3],'focus':2,'state':'unknown'})
         self.assertEqual((rejected['frame_binding'],rejected['ime']),('rejected',7))
         self.assertEqual(value.frame_bindings[7],77)
 
     def test_frame_binding_timeout_is_not_republished(self):
         value=self.context();value.control=Mock(return_value=7);value.frame_host=lambda:77;value.frame_bindings={}
         value.command.side_effect=[OSError('timeout'),3,3];value.user.GetPropW.return_value=0
-        self.assertEqual(value.read({'root':1,'focus':2})['frame_binding'],'pending')
+        self.assertEqual(value.read({'root':1,'identity':[1,2,'created',3],'focus':2})['frame_binding'],'pending')
         self.assertEqual(value.frame_bindings[7],('pending',77))
-        self.assertEqual(value.read({'root':1,'focus':2})['ime'],7)
+        self.assertEqual(value.read({'root':1,'identity':[1,2,'created',3],'focus':2})['ime'],7)
         self.assertEqual([c.args for c in value.command.call_args_list],[(7,9,77),(7,1,2),(7,1,2)])
 
     def test_reading_or_changed_layout_cannot_renew_unowned_context(self):

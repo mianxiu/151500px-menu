@@ -240,4 +240,7 @@ class NativeImeContext:
                 except Exception:pass  # The owner's timer retains responsibility for cleanup.
         for hooks in self.hooks.values():
             for hook in hooks:self.user.UnhookWindowsHookEx(hook)
+        for extra in self.extra_hooks.values():
+            for hook in extra.values():self.user.UnhookWindowsHookEx(hook)
+        self.extra_hooks.clear()
         self.hooks.clear()

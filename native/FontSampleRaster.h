@@ -4,8 +4,11 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -18,7 +21,38 @@ class FontSampleRaster {
     Ptr<IDWriteFactory3> write;
     Ptr<IDWriteFontSet> fonts;
     Ptr<IDWriteFontCollection1> systemCollection;
-    std::unordered_map<std::wstring,UINT32> postScriptIndex;
+    std::shared_ptr<const std::unordered_map<std::wstring,UINT32>> postScriptIndex;
+    static std::shared_ptr<const std::unordered_map<std::wstring,UINT32>> sharedPostScriptIndex(IDWriteFontSet* fontSet){
+        static std::mutex cacheLock;
+        static UINT32 cachedCount=0;
+        static std::shared_ptr<const std::unordered_map<std::wstring,UINT32>> cached;
+        const UINT32 total=fontSet->GetFontCount();
+        {
+            std::lock_guard guard(cacheLock);
+            if(cached && cachedCount==total)return cached;
+        }
+        auto built=std::make_shared<std::unordered_map<std::wstring,UINT32>>();
+        built->reserve(total);
+        for(UINT32 i=0;i<total;++i){
+            Ptr<IDWriteLocalizedStrings> psNames;
+            BOOL exists=FALSE;
+            if(FAILED(fontSet->GetPropertyValues(i,DWRITE_FONT_PROPERTY_ID_POSTSCRIPT_NAME,&exists,psNames.GetAddressOf())) || !exists || !psNames)
+                continue;
+            const UINT32 count=psNames->GetCount();
+            for(UINT32 j=0;j<count;++j){
+                UINT32 len=0;
+                if(FAILED(psNames->GetStringLength(j,&len)) || !len || len>512)continue;
+                std::wstring ps(len+1,L'\0');
+                if(SUCCEEDED(psNames->GetString(j,ps.data(),len+1))){
+                    ps.resize(len);
+                    built->try_emplace(std::move(ps),i);
+                }
+            }
+        }
+        std::lock_guard guard(cacheLock);
+        if(!cached || cachedCount!=total){cached=built;cachedCount=total;}
+        return cached;
+    }
     Ptr<ID2D1Factory> draw;
     Ptr<IWICImagingFactory> wic;
     Ptr<IWICBitmap> sampleBitmap;
@@ -43,25 +77,7 @@ class FontSampleRaster {
                    reinterpret_cast<IUnknown**>(write.ReleaseAndGetAddressOf()))) ||
            FAILED(write->GetSystemFontSet(fonts.ReleaseAndGetAddressOf())))return false;
         write->GetSystemFontCollection(false,systemCollection.ReleaseAndGetAddressOf(),false);
-        postScriptIndex.clear();
-        const UINT32 total=fonts->GetFontCount();
-        postScriptIndex.reserve(total);
-        for(UINT32 i=0;i<total;++i){
-            Ptr<IDWriteLocalizedStrings> psNames;
-            BOOL exists=FALSE;
-            if(FAILED(fonts->GetPropertyValues(i,DWRITE_FONT_PROPERTY_ID_POSTSCRIPT_NAME,&exists,psNames.GetAddressOf())) || !exists || !psNames)
-                continue;
-            const UINT32 count=psNames->GetCount();
-            for(UINT32 j=0;j<count;++j){
-                UINT32 len=0;
-                if(FAILED(psNames->GetStringLength(j,&len)) || !len || len>512)continue;
-                std::wstring ps(len+1,L'\0');
-                if(SUCCEEDED(psNames->GetString(j,ps.data(),len+1))){
-                    ps.resize(len);
-                    postScriptIndex.try_emplace(std::move(ps),i);
-                }
-            }
-        }
+        postScriptIndex=sharedPostScriptIndex(fonts.Get());
         return true;
     }
     bool initialize(){
@@ -90,7 +106,7 @@ class FontSampleRaster {
         auto [at,inserted]=draftFaces.try_emplace(name);
         auto& face=at->second;
         if(!inserted || name.empty())return face;
-        if(const auto indexed=postScriptIndex.find(name);indexed!=postScriptIndex.end()){
+        if(postScriptIndex)if(const auto indexed=postScriptIndex->find(name);indexed!=postScriptIndex->end()){
             Ptr<IDWriteFontFaceReference> reference;
             if(SUCCEEDED(fonts->GetFontFaceReference(indexed->second,reference.GetAddressOf())) &&
                reference->GetLocality()==DWRITE_LOCALITY_LOCAL &&

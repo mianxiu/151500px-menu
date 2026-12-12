@@ -90,14 +90,14 @@ public:
                     std::floor(em*scale*(2478.f/2048.f)),&baseCfg);
                 ImFontConfig merge; merge.MergeMode=true; merge.FontDataOwnedByAtlas=false;
                 io.Fonts->AddFontFromMemoryTTF(cjkBytes.data(),int(cjkBytes.size()),
-                    std::floor(em*scale*1.448f),&merge,glyphs.Data);
+                    std::floor(em*scale*1.448f),&merge,nullptr);
             } else if (fallbackLoaded) {
                 ImFontConfig baseCfg; baseCfg.FontDataOwnedByAtlas=false;
                 menuFonts[index]=io.Fonts->AddFontFromMemoryTTF(fallbackBytes.data(),int(fallbackBytes.size()),
-                    std::floor(em*scale),&baseCfg,glyphs.Data);
+                    std::floor(em*scale),&baseCfg,nullptr);
                 if (!menuFonts[index]) menuFonts[index]=io.Fonts->AddFontDefault();
             } else {
-                menuFonts[index]=io.Fonts->AddFontFromFileTTF(font.c_str(),std::floor(em*scale),nullptr,glyphs.Data);
+                menuFonts[index]=io.Fonts->AddFontFromFileTTF(font.c_str(),std::floor(em*scale),nullptr,nullptr);
                 if (!menuFonts[index]) menuFonts[index]=io.Fonts->AddFontDefault();
             }
             if(!supplementaryGlyphs.empty()){

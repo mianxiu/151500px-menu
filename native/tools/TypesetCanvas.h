@@ -156,11 +156,30 @@ inline bool MenuToolsPanel::breakWrappedLinesForSplit(){
     return true;
 }
 
+inline int MenuToolsPanel::findGroupForCaret(const std::vector<std::array<int,2>>& ranges,int pos){
+    int hit=-1;
+    for(size_t i=0;i<ranges.size();++i)
+        if(ranges[i][0]<=pos && pos<=ranges[i][1])hit=int(i);
+    return hit;
+}
+
 inline void MenuToolsPanel::replaceSplitFields(std::vector<std::array<int,2>> ranges){
-    // ImGui retains the active input's own buffer. Keep its group untouched
-    // until editing ends, then give the new ranges fresh widget identities.
+    // ImGui retains the active input's own buffer. When we can cleanly retarget
+    // the caret into the matching new box (not composing IME, not dragging, no
+    // range selection), split immediately with fresh widget IDs and focus it.
     if(groupFields!=ranges && groupFieldActive){
-        pendingGroupFields=std::move(ranges);pendingGroupGeneration=draftGeneration;
+        const int target=(!composingText() && !ImGui::GetIO().MouseDown[0] && selectionStart==selectionEnd)
+            ?findGroupForCaret(ranges,cursorPos):-1;
+        if(target<0){
+            pendingGroupFields=std::move(ranges);pendingGroupGeneration=draftGeneration;
+            return;
+        }
+        ++groupFieldRevision;
+        groupFields=std::move(ranges);groupDraft=draft;groupRule=splitRule();
+        pendingGroupFields.clear();pendingGroupGeneration=-1;
+        focusGroupAfterPaste=target;
+        pickingGroup=-1;
+        ImGui::ClearActiveID();
         return;
     }
     if(groupFields!=ranges)++groupFieldRevision;
@@ -172,7 +191,10 @@ inline void MenuToolsPanel::applyPendingSplitFields(){
     if(pendingGroupGeneration<0)return;
     if(pendingGroupGeneration!=draftGeneration || textTab!=3){
         pendingGroupFields.clear();pendingGroupGeneration=-1;
-    }else if(!groupFieldActive)replaceSplitFields(std::move(pendingGroupFields));
+    }else if(!groupFieldActive || (!composingText() && !ImGui::GetIO().MouseDown[0] &&
+             selectionStart==selectionEnd && findGroupForCaret(pendingGroupFields,cursorPos)>=0)){
+        replaceSplitFields(std::move(pendingGroupFields));
+    }
 }
 
 inline void MenuToolsPanel::replaceGroupText(size_t index,std::string_view text){
@@ -197,6 +219,7 @@ inline void MenuToolsPanel::drawGroupFields(ImVec2 at,float width,float em,ImU32
     auto* font=menuFont(MenuTextRole::Body);
     const auto& io=ImGui::GetIO();
     if(!io.MouseDown[0] || composingText())pickingGroup=-1;
+    bool anyChanged=false;
     for(size_t i=0;i<groupFields.size();++i){
         auto& range=groupFields[i];
         const int bytes=range[1]-range[0];
@@ -252,6 +275,7 @@ inline void MenuToolsPanel::drawGroupFields(ImVec2 at,float width,float em,ImU32
                 true,!styled,groupCallback,&cursor,true);
         },int(i));
         const bool changed=draftGeneration!=previousGeneration;
+        anyChanged|=changed;
         groupFieldActive|=active;
         if(active && focusGroupAfterPaste!=int(i)){
             selectionStart=range[0]+cursor.start;selectionEnd=range[0]+cursor.end;cursorPos=range[0]+cursor.cursor;
@@ -282,6 +306,17 @@ inline void MenuToolsPanel::drawGroupFields(ImVec2 at,float width,float em,ImU32
         ImGui::PopID();
     }
     ImGui::PopID();ImGui::PopID();ImGui::PopID();
+    if(anyChanged && !composingText() && !io.MouseDown[0]){
+        syncLocalSplitFields();
+        if(focusGroupAfterPaste>=0 && focusGroupAfterPaste<int(groupFields.size())){
+            // The replacement input has a fresh ID. Activate it on its first
+            // frame so the caret callback and incoming text use the new range.
+            ImGui::PushID("##canvas-split-fields");ImGui::PushID(draftBufferId);
+            ImGui::PushID(groupFieldRevision);ImGui::PushID(focusGroupAfterPaste);
+            ImGui::ActivateItemByID(ImGui::GetID("##group-text"));
+            ImGui::PopID();ImGui::PopID();ImGui::PopID();ImGui::PopID();
+        }
+    }
 }
 
 inline void MenuToolsPanel::loadViewSettings(const Json& value) {
@@ -958,6 +993,9 @@ inline bool MenuToolsPanel::editDraftWidget(float scale,const Draw& drawInput,in
         expected=before;expected.replace(first,last-first,clip.text);
     }
     const bool structuralEdit=indentCommand!=0 || ImGui::IsKeyPressed(ImGuiKey_Tab,ImGuiInputFlags_None,ImGuiKeyOwner_Any);
+    const bool liveList=mode=="typeset" && group<0 && !scopedListSaved && localListRange[0]<0 &&
+        textTab!=3 && listParagraphsManaged() && listMode!=2;
+    const std::string prevSnapshot=liveList?std::string(draft):std::string();
     const bool edited=drawInput();
     const bool focused=ImGui::IsItemActive();
     if(scopedStyles && ImGui::IsItemVisible() && !(GImGui->CurrentItemFlags&ImGuiItemFlags_Disabled)){
@@ -988,6 +1026,10 @@ inline bool MenuToolsPanel::editDraftWidget(float scale,const Draw& drawInput,in
         changedText();
         if(richPaste && expected==draft && sequence==GetClipboardSequenceNumber())
             applyClipboardStyles(clip.styles,first,int(clip.text.size()),false);
+        if(liveList && draft[0]){
+            const bool handledBackspace=edited && handleListMarkerBackspace(prevSnapshot,draft,first,last);
+            if(handledBackspace || draftNeedsListSync(prevSnapshot,draft))scheduleLiveList(false,0.0);
+        }
     }
     if(!edited && typingWidget==id && (!focused || selectionStart!=selectionEnd || cursorPos!=typingCaret))typingWidget=0;
     if(scopedStyles && !composingText() && !(GImGui->CurrentItemFlags&ImGuiItemFlags_Disabled) &&
@@ -1032,6 +1074,9 @@ inline bool MenuToolsPanel::editDraftWidget(float scale,const Draw& drawInput,in
             applyClipboardStyles(keep?clip.styles:target,lo,int(normalized.size()),plain);
             cursorPos=selectionStart=selectionEnd=lo+int(normalized.size());
             ++draftBufferId;restoreDraftFocus=group<0;ImGui::CloseCurrentPopup();
+            if(mode=="typeset" && group<0 && !scopedListSaved && localListRange[0]<0 &&
+               textTab!=3 && listParagraphsManaged() && listMode!=2 && draft[0])
+                scheduleLiveList(false,0.0);
         }
         ImGui::EndPopup();
     }
@@ -1108,11 +1153,17 @@ inline void MenuToolsPanel::drawTypesetViewport(float scale,ImVec2 bounds,float 
     const float findHeight=showFind?(wideFind?2.f:3.f)*(h+ImGui::GetStyle().ItemSpacing.y)+menuDenseGap*scale:0.f;
     ImGui::BeginGroup();
     const bool showCharacterBar=!tableObject && sourceStyles.is_object() && !revision.empty();
-    const float characterHeight=showCharacterBar?std::min(bodyHeight*.33f,4.85f*(h+gap)):0;
+    const int ribbonColumns=centerWidth>=820.f*scale?4:2;
+    const float ribbonHeading=menuFont(MenuTextRole::Secondary)->LegacySize;
+    const float ribbonRowGap=menuCompactGap*scale;
+    const float exactRibbonHeight=std::ceil(2.f*7.f*scale+ribbonHeading+4.f*h+4.f*ribbonRowGap+2.f*menuControlBorder*scale);
+    const bool ribbonFitsNoScroll=ribbonColumns==4 && exactRibbonHeight<=bodyHeight*.44f;
+    const float characterHeight=showCharacterBar?(ribbonFitsNoScroll?exactRibbonHeight:std::min(bodyHeight*.36f,exactRibbonHeight)):0;
     if(showCharacterBar){
-        MenuControls::PropertyRowSpacing spacing(scale);
-        ImGui::BeginChild("##layout-character-bar",{centerWidth,characterHeight},ImGuiChildFlags_Borders);
-        drawTypography(scale,TypographyRegion::character);
+        MenuControls::CharacterRibbonStyle ribbonStyle(scale);
+        const ImGuiWindowFlags ribbonFlags=ribbonFitsNoScroll?(ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse):ImGuiWindowFlags_None;
+        ImGui::BeginChild("##layout-character-bar",{centerWidth,characterHeight},ImGuiChildFlags_Borders,ribbonFlags);
+        drawTypography(scale,TypographyRegion::character,ribbonColumns);
         ImGui::EndChild();
     }
     ImGui::SetNextWindowScroll({0,0});

@@ -735,6 +735,16 @@ class CutMoveFocusTests(unittest.TestCase):
         self.desk.gui.PostMessage.assert_called_once()
         self.assertEqual(self.desk.require_layer_frame.call_count,2)
 
+    def test_hidden_stale_color_editor_does_not_block_cut_move(self):
+        self.desk.color_editor_active=True
+        self.desk.visible=False
+        ticket=self.check()
+        self.assertEqual(ticket,(120,311,9,128,33))
+        self.assertEqual(self.check(ticket),ticket)
+        self.desk.visible=True
+        with self.assertRaisesRegex(RuntimeError,'剪切移动的菜单或输入目标已改变'):
+            self.check()
+
     def test_refuse_foreign_foreground_wrong_owner_input_and_stale_epoch(self):
         self.fg=700
         with self.assertRaises(RuntimeError):self.check()
