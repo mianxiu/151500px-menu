@@ -9,6 +9,10 @@ inline constexpr wchar_t editorIdleProperty[]=L"PhotoshopMenu.GradientNavigation
 inline constexpr UINT cancelSample=WM_APP+34;
 inline constexpr UINT applyOverlay=WM_APP+48;
 inline constexpr UINT deleteStops=WM_APP+49;
+inline constexpr UINT navigationDown=WM_APP+91;
+inline bool navigationIntent(int key,bool modified){
+    return !modified && (key=='Z' || key=='R' || key==VK_SPACE || key=='F');
+}
 enum EditKey {Undo,Redo,SelectAll,Left,Right,CoarseLeft,CoarseRight,CompareDown,CompareUp,EditKeyCount};
 inline constexpr UINT editKeyFirst=WM_APP+81;
 inline int editKey(int vk,bool ctrl,bool shift,bool alt,bool win){

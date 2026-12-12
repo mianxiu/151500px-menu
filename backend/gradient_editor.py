@@ -325,12 +325,41 @@ class GradientEditor:
             response['message'] = 'CSS 渐变已载入本地草稿，应用后写入 Photoshop'
         return response
 
-    async def read_view(self, restore_tool=None, *, focus_return=False):
+    def held_navigation(self):
+        """Identify a held tool on this editor's focused Photoshop canvas."""
+        import ctypes
+        import win32api
+        gui = self.app.desktop.gui
+        user = ctypes.windll.user32
+        down = lambda key: win32api.GetAsyncKeyState(key) & 0x8000
+        if any(map(down, (16, 17, 18, 20, 32, 91, 92))):
+            return None
+        zoom, rotate = down(ord('Z')), down(ord('R'))
+        if zoom == rotate:
+            return None
+        front = gui.GetForegroundWindow()
+        image = user.GetPropW(self.hwnd, 'PhotoshopMenu.GradientNavigation.Image.v1')
+        if (not image or not gui.IsWindowVisible(image) or not gui.IsWindowVisible(self.hwnd) or
+                user.GetPropW(self.hwnd, 'PhotoshopMenu.GradientNavigation.EditorIdle.v1') != self.owner or
+                gui.GetAncestor(image, 2) != front or gui.GetAncestor(front, 3) != self.owner or
+                self.app.desktop.panel_context.focus_window(front) not in (image, gui.GetParent(image))):
+            return None
+        return 'zoomTool' if zoom else 'rotateTool'
+
+    async def read_view(self, restore_tool=None, *, focus_return=False, navigation=None):
         bridge = self.app.bridge
         body = VIEW_SCRIPT
         if restore_tool:
             body = ("(function(){var tool=app.currentTool, previous="+json.dumps(restore_tool)+";"
                     " if(tool!==previous && (tool==='zoomTool'||tool==='handTool'||tool==='rotateTool')) app.currentTool=previous;})();\n"+body)
+        if navigation:
+            tool, generation = navigation
+            if tool not in ('zoomTool','rotateTool') or not self.legacy_preview or not self.overlay_tool:
+                raise ValueError('无效的渐变临时导航工具')
+            # A modal preview can consume the first Z/R. Only supply the
+            # temporary tool if Photoshop still has the original one.
+            body = ("if(app.currentTool==="+json.dumps(self.overlay_tool)+")app.currentTool="+
+                    json.dumps(tool)+";\n"+body)
         script = guarded_script(body, self.target)
         def capture():
             self.require_focus()
@@ -356,6 +385,11 @@ class GradientEditor:
                 application = running_application(bridge._application, owner_pid)
             except PhotoshopComUnavailable:
                 return inspect_view()
+            if navigation:
+                self.require_focus()
+                if (self.view_generation != generation or self.phase != 'editing' or self.cancel_requested or
+                        self.held_navigation() != tool or photoshop_process_ids() != (owner_pid,)):
+                    return None
             value = checked_view(json.loads(application.DoJavaScript(script)))
             if photoshop_process_ids() != (owner_pid,):
                 raise RuntimeError('Photoshop 会话已改变')
@@ -853,6 +887,7 @@ class GradientEditor:
             if refresh and self.preview and not focus_return:
                 # The old host owns COM until the preview returns. End just the
                 # transient preview before an independent, fresh view read.
+                navigation = self.held_navigation() if tracking and self.legacy_preview and self.overlay_tool else None
                 self.preview.cancel()
                 await asyncio.wait_for(asyncio.shield(self.task), 8)
                 if generation != self.view_generation:
@@ -860,6 +895,12 @@ class GradientEditor:
                 if self.phase != 'editing':
                     raise RuntimeError('原渐变恢复未确认')
                 self.resume_preview_after_view = not self.legacy_preview
+                if navigation and not self.cancel_requested and self.held_navigation() == navigation:
+                    self.require_focus()
+                    require_available(self.app)
+                    async with self.app.operation_lock:
+                        if generation == self.view_generation and self.phase == 'editing' and not self.cancel_requested:
+                            await self.read_view(navigation=(navigation, generation))
             if tracking:
                 # Reading through COM while Space is held can interrupt Photoshop's temporary Hand tool.
                 await self.send({'type':'gradient.view','serial':serial,'tracking':True})

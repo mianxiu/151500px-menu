@@ -1212,6 +1212,31 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         editor.request.assert_awaited_once_with('gradient.update',{'draft':editor.draft},view_generation=editor.view_generation)
         editor.read_view.assert_awaited_once_with('moveTool')
 
+    async def test_legacy_navigation_requires_same_held_key_after_verified_rollback(self):
+        for held, after, changed in [('zoomTool','zoomTool',False), ('rotateTool','rotateTool',False),
+                                     ('zoomTool',None,False), ('zoomTool','rotateTool',False),
+                                     ('zoomTool','zoomTool',True), (None,None,False)]:
+            app=SimpleNamespace(operation_lock=asyncio.Lock())
+            editor=GradientEditor(app)
+            editor.phase,editor.overlay_tool,editor.legacy_preview='preview','moveTool',True
+            editor.require_focus=Mock()
+            editor.held_navigation=Mock(side_effect=[held,after])
+            editor.send=AsyncMock()
+            editor.read_view=AsyncMock()
+            preview=editor.preview=Mock()
+            async def rollback():
+                editor.phase,editor.preview='editing',None
+                if changed:
+                    editor.view_generation+=1
+            editor.task=asyncio.create_task(rollback())
+            with patch('backend.gradient_editor.require_available'):
+                await editor.request_view({'serial':1,'refresh':True,'tracking':True})
+            preview.cancel.assert_called_once_with()
+            if held and held==after and not changed:
+                editor.read_view.assert_awaited_once_with(navigation=(held,editor.view_generation))
+            else:
+                editor.read_view.assert_not_awaited()
+
     async def test_preview_feedback_requires_the_latest_verified_host_frame(self):
         editor=GradientEditor(None);editor.phase='preview';editor.send_state=AsyncMock()
         preview=editor.preview=SimpleNamespace(phase='preview',seq=4)

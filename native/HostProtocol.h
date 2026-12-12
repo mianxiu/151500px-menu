@@ -132,6 +132,11 @@ static void acceptGradientWindowEvent(const Json& event,const std::string& type)
         if(!gradientLayerVerifiedUntil)gradientLayerTint.hide();
     }else if(type=="gradient.focus" && gradientPanel.overlay){
         gradientFocusing=event.at("active").get<bool>();
+        // F supersedes the outstanding navigation read on the service side.
+        if(gradientFocusing && gradientPanel.viewWaiting){
+            ++gradientViewSerial;
+            gradientPanel.viewWaiting=gradientPassiveView=false;
+        }
         invalidateGradientView();
     }else if(type=="gradient.view" && event.at("serial")==gradientViewSerial){
         gradientPanel.viewWaiting=false;

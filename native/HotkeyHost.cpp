@@ -974,15 +974,19 @@ static bool gradientWorkspace(HWND hwnd,const Config& settings) {
     GetWindowThreadProcessId(settings.gradientOwner,&ownerPid);
     return pid && pid==ownerPid;
 }
-static bool gradientCanvasKeys(HWND foreground,const Config& settings){
-    if(settings.textInput || settings.editorInput || !gradientWorkspace(foreground,settings) ||
+static bool gradientCanvasFocused(HWND foreground,const Config& settings){
+    if(settings.editorInput || !gradientWorkspace(foreground,settings) ||
         GetPropW(settings.gradient,GradientNavigation::editorIdleProperty)!=settings.gradientOwner)return false;
     const HWND canvas=GradientNavigation::keyboardCanvas(settings.gradient,settings.gradientOwner);
     if(!canvas || GetAncestor(canvas,GA_ROOT)!=foreground)return false;
     GUITHREADINFO focus{};focus.cbSize=sizeof(focus);
     return GetGUIThreadInfo(GetWindowThreadProcessId(foreground,nullptr),&focus) &&
+        focus.hwndActive==foreground && !(focus.flags&0x1e) &&
         (focus.hwndFocus==canvas || focus.hwndFocus==GetPropW(settings.gradient,GradientNavigation::imageProperty)) &&
         !focus.hwndCaret && !focus.hwndMenuOwner && !focus.hwndCapture && !focus.hwndMoveSize;
+}
+static bool gradientCanvasKeys(HWND foreground,const Config& settings){
+    return !settings.textInput && gradientCanvasFocused(foreground,settings);
 }
 static bool gradientPointerScope(HWND foreground,HWND pointed,const Config& settings,bool beganInCanvas) {
     return (foreground==settings.gradient || gradientWorkspace(foreground,settings)) &&
@@ -1465,8 +1469,8 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             if(!down)gradientBlocked[key]=false;
             return 1;
         }
-        if(down && !repeated && foreground==config.gradient && !keys.modified() &&
-           !(input.flags&LLKHF_ALTDOWN) && (logical=='F' || logical=='Z' || logical=='R' || logical==VK_SPACE) &&
+        if(down && !repeated && foreground==config.gradient &&
+           GradientNavigation::navigationIntent(logical,keys.modified() || (input.flags&LLKHF_ALTDOWN)) &&
            gradientNavigationLocked(config) && !GradientNavigation::sampling(foreground) &&
            GetPropW(foreground,GradientNavigation::editorIdleProperty)==config.gradientOwner){
             if(const auto canvas=GradientNavigation::keyboardCanvas(foreground,config.gradientOwner)){
@@ -1506,6 +1510,15 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             const bool editing=gradientNavigationLocked(config);
             const bool frameActive=(keys.consumed['F'] || keys.frameNative) && !keys.searchConsumed && keys.framePhase==0;
             gradientFrame=editing && logical=='F' && (frameActive || keys.frameChord());
+            // A legacy preview owns Photoshop's thread. Wake the editor on
+            // key-down, before the first mouse gesture, without replaying input.
+            // Background textInput also means "monitor timed out". Only allow
+            // this notification on verified canvas focus, never a local edit.
+            if(editing && down && !repeated && !keys.held[VK_CAPITAL] &&
+               GradientNavigation::navigationIntent(logical,keys.modified() || (input.flags&LLKHF_ALTDOWN)) &&
+               !GradientNavigation::sampling(config.gradient) && gradientCanvasFocused(foreground,config))
+                PostMessageW(config.gradient,GradientNavigation::navigationDown,
+                    reinterpret_cast<WPARAM>(config.gradientOwner),reinterpret_cast<LPARAM>(foreground));
             if(down && logical==VK_ESCAPE && !frameActive && !(GetAsyncKeyState(VK_CONTROL)&0x8000) &&
                 !(input.flags&LLKHF_ALTDOWN) && !((GetAsyncKeyState(VK_LWIN)|GetAsyncKeyState(VK_RWIN))&0x8000)){
                 if(!repeated)PostMessageW(config.gradient,editing && GradientNavigation::sampling(config.gradient)?
@@ -3690,6 +3703,9 @@ int main(int argc,char** argv) {
             HWND dialog=CreateWindowW(L"STATIC",L"Photoshop dialog",WS_POPUP,0,0,10,10,hwnd,nullptr,wc.hInstance,nullptr);
             check(dialog && !gradientWorkspace(dialog,gradient));
             DestroyWindow(dialog);
+            for(int key:{int('Z'),int('R'),VK_SPACE,int('F')})
+                check(GradientNavigation::navigationIntent(key,false) && !GradientNavigation::navigationIntent(key,true));
+            check(!GradientNavigation::navigationIntent('T',false));
             check(GradientNavigation::key(VK_SPACE,true,false,false) &&
                 GradientNavigation::key('Z',false,false,false) &&
                 GradientNavigation::key('R',false,false,false) && !GradientNavigation::key('R',true,false,false) &&

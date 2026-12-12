@@ -613,6 +613,21 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         dragRelease.flush();
         if(!dragRelease.pending || dragRelease.dirty || dragRelease.released)
             throw std::runtime_error("Gradient release waited for the drag timer after ACK");
+        {
+            GradientPanel viewport=closable;
+            const auto originalDraft=viewport.draft;
+            viewport.span=256;viewport.start=1700;
+            viewport.keepColorVisible(false);
+            if(viewport.start!=0)throw std::runtime_error("Empty timeline did not reveal nearest color stop");
+            viewport.start=10;viewport.keepColorVisible(false,1);
+            if(viewport.start+viewport.span!=GradientPanel::end || viewport.draft!=originalDraft)
+                throw std::runtime_error("Timeline wheel could not cross a gap without editing the draft");
+            viewport.select(1,0,false,false);viewport.remove();
+            viewport.select(1,0,false,false);viewport.remove();
+            viewport.start=1200;viewport.keepColorVisible(true);
+            if(viewport.track(1).size()!=1 || viewport.start!=0)
+                throw std::runtime_error("Last reversed color stop was lost");
+        }
         const auto original=closable.draft;
         auto closeFrame=[&]{
             ImGui::NewFrame();ImGui::SetNextWindowFocus();closable.draw(true,true);ImGui::Render();finishPlatformFrame();

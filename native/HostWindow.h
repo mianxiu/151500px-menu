@@ -151,16 +151,24 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
     if(msg==GradientNavigation::editKeyFirst+GradientNavigation::CompareUp && gradientOwner.hwnd==reinterpret_cast<HWND>(wp)){
         gradientPanel.compare(false);return 0;
     }
-    if(localKey || msg==GradientNavigation::applyOverlay || msg==GradientNavigation::deleteStops){
+    const bool navigation=msg==GradientNavigation::navigationDown;
+    if(localKey || navigation || msg==GradientNavigation::applyOverlay || msg==GradientNavigation::deleteStops){
         const HWND front=GetForegroundWindow();
         if(front==reinterpret_cast<HWND>(lp) && gradientOwner.hwnd==reinterpret_cast<HWND>(wp) &&
            (front==hwnd || gradientOwner.foreground(front)) && IsWindowVisible(hwnd) &&
            gradientPanel.overlay && !gradientViewDirty && !gradientPanel.viewWaiting && !gradientLoadingEpoch &&
            !gradientDockMoving && gradientCanvas.active<0 && gradientPanel.gesture==GradientPanel::none &&
-           !GetCapture() && !GradientNavigation::sampling(hwnd) && !GradientNavigation::held() &&
+           !GetCapture() && !GradientNavigation::sampling(hwnd) && (navigation || !GradientNavigation::held()) &&
            ImGui::GetCurrentContext() && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput &&
            !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId)){
-            if(localKey && gradientPanel.editable()){
+            if(navigation){
+                if(gradientCanvas.legacyPreview && gradientPanel.phase=="preview" && !gradientFocusing &&
+                   GetPropW(hwnd,GradientNavigation::editorIdleProperty)==gradientOwner.hwnd &&
+                   GetAncestor(GradientNavigation::keyboardCanvas(hwnd,gradientOwner.hwnd),GA_ROOT)==front){
+                    invalidateGradientView();
+                    gradientRefreshAt=GetTickCount64();
+                }
+            }else if(localKey && gradientPanel.editable()){
                 switch(msg-GradientNavigation::editKeyFirst){
                 case GradientNavigation::Undo:gradientPanel.undoDraft(-1);break;
                 case GradientNavigation::Redo:gradientPanel.undoDraft(1);break;

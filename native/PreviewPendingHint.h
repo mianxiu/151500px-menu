@@ -9,6 +9,8 @@ class PreviewPendingHint {
     inline static bool active=false,dismissed=false;
     inline static bool testForegroundMissing=false;
     inline static int dpi=96,fontSize=0,paints=0;
+    inline static bool layoutDirty=true;
+    inline static std::wstring feedbackText;
     inline static POINT anchor{};
     inline static constexpr COLORREF background=menuTipBackground&0xffffff,text=menuTipText&0xffffff,progressTrack=menuTipProgressTrack&0xffffff;
     inline static COLORREF accent;
@@ -29,7 +31,7 @@ class PreviewPendingHint {
         std::wstring v(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),int(s.size()),v.data(),n);return v;
     }
     static std::wstring label(){
-        if(state.value("phase","")=="feedback")return wide(state.value("message",""));
+        if(state.value("phase","")=="feedback")return feedbackText;
         auto stage=state.value("stage",std::string());
         std::string s=stage=="unknown"?"等待原操作最终结果":stage=="release"?"释放点击保护":stage=="read"?"读取图层":stage=="write"?"写入调整":stage=="verify"?"核验图层":
             stage=="redraw"?"刷新画布":stage=="restore"?"恢复原值":stage=="restore-verify"?"核验恢复结果":
@@ -65,6 +67,7 @@ class PreviewPendingHint {
     static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         if(msg==WM_NCHITTEST)return HTTRANSPARENT;
         if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
+        if(msg==WM_DISPLAYCHANGE || msg==WM_SETTINGCHANGE || msg==WM_DPICHANGED)layoutDirty=true;
         if(msg==WM_TIMER){tick();return 0;}
         if(msg==WM_ERASEBKGND)return 1;
         if(msg==WM_PRINTCLIENT){paint(hwnd,reinterpret_cast<HDC>(wp));return 0;}
@@ -96,10 +99,14 @@ class PreviewPendingHint {
         }
         if(!IsWindow(owner) || IsIconic(owner) || !foregroundAllowed(fg,expected,actual) || (!testForeground && wcscmp(ownerClass,L"Photoshop")!=0)){trace(!fg?"foreground-unavailable":!IsWindow(owner)?"owner-invalid":IsIconic(owner)?"owner-minimized":"foreign-foreground");dismissed=true;hide();return;}
         if(dismissed)return;
-        auto getDpi=reinterpret_cast<UINT(WINAPI*)(HWND)>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));
+        static const auto getDpi=reinterpret_cast<UINT(WINAPI*)(HWND)>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));
         int next=getDpi?int(getDpi(owner)):96;if(next<96)next=96;
+        const int pixels=menuTipFontPixels(next);
+        // A static result has no animation. Keep the expiry and foreground
+        // checks above, without moving or repainting a visible, unchanged tip.
+        if(feedback && !layoutDirty && next==dpi && font && pixels==fontSize && IsWindowVisible(hint))return;
         dpi=next;
-        const int pixels=menuTipFontPixels(dpi);
+        layoutDirty=false;
         if(!font || pixels!=fontSize){fontSize=pixels;if(font)DeleteObject(font);font=createMenuTipFont(fontSize);}
         auto dc=GetDC(hint);auto old=SelectObject(dc,font);SIZE size{};auto s=label();GetTextExtentPoint32W(dc,s.c_str(),int(s.size()),&size);SelectObject(dc,old);ReleaseDC(hint,dc);
         int pad=menuTipPaddingPixels(dpi),diameter=MulDiv(int(menuCheckSize),dpi,96);
@@ -111,9 +118,35 @@ class PreviewPendingHint {
         RECT previous{};GetWindowRect(hint,&previous);
         if(previous.right-previous.left!=w || previous.bottom-previous.top!=h){int radius=MulDiv(int(figmaCornerRadius*2),dpi,96);SetWindowRgn(hint,CreateRoundRectRgn(0,0,w+1,h+1,radius,radius),FALSE);}
         // This is the only show path. It must never activate or expose the menu.
-        SetWindowPos(hint,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        if(!IsWindowVisible(hint) || !EqualRect(&previous,&rect))
+            SetWindowPos(hint,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        // A WS_EX_TRANSPARENT window's WM_PAINT can wait behind Photoshop.
+        // Present the verified result in this dispatch, without depending on
+        // the next timer or a later paint of the window underneath.
+        if(feedback){
+            if(HDC surface=GetDC(hint)){
+                HDC buffer=CreateCompatibleDC(surface);
+                HBITMAP bitmap=buffer?CreateCompatibleBitmap(surface,w,h):nullptr;
+                auto previousBitmap=bitmap?SelectObject(buffer,bitmap):nullptr;
+                bool presented=false;
+                if(previousBitmap){
+                    paint(hint,buffer);
+                    presented=BitBlt(surface,0,0,w,h,buffer,0,0,SRCCOPY)!=FALSE;
+                    SelectObject(buffer,previousBitmap);
+                }
+                if(bitmap)DeleteObject(bitmap);
+                if(buffer)DeleteDC(buffer);
+                if(!presented)paint(hint,surface);
+                ReleaseDC(hint,surface);
+                ValidateRect(hint,nullptr);
+            }else{
+                layoutDirty=true;
+                InvalidateRect(hint,nullptr,FALSE);
+            }
+        }else{
+            InvalidateRect(hint,nullptr,FALSE);UpdateWindow(hint);
+        }
         trace(!feedback && now()-renewed>1800?"producer-stale":"visible");
-        InvalidateRect(hint,nullptr,FALSE);UpdateWindow(hint);
     }
 public:
     static void update(const Json& v,HWND menuWindow,const ImGuiStyle& style){
@@ -124,6 +157,8 @@ public:
         if(nextEpoch!=epoch || phase=="feedback")dismissed=false;
         if(!active || state.value("stage",std::string())!=v.value("stage",std::string()) || state.value("done",0)!=v.value("done",0) || state.value("frame",0)!=v.value("frame",0))changed=now();
         epoch=nextEpoch;state=v;menu=menuWindow;owner=reinterpret_cast<HWND>(v.value("owner",uintptr_t(0)));
+        layoutDirty=true;
+        feedbackText=phase=="feedback"?wide(v.value("message","")):std::wstring{};
         anchor={v["anchor"][0].get<LONG>(),v["anchor"][1].get<LONG>()};renewed=now();active=true;
         accent=color(style.Colors[ImGuiCol_CheckMark]);
         if(!hint){
@@ -131,7 +166,7 @@ public:
             hint=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOPMOST,wc.lpszClassName,L"151500px-menu preview pending",WS_POPUP|WS_DISABLED,0,0,1,1,nullptr,nullptr,wc.hInstance,nullptr);
             if(!hint)return;SetLayeredWindowAttributes(hint,0,BYTE(menuTipBackground>>IM_COL32_A_SHIFT),LWA_ALPHA);
         }
-        SetTimer(hint,1,phase=="feedback"?150:50,nullptr);tick();
+        SetTimer(hint,1,phase=="feedback"?100:50,nullptr);tick();
     }
     static void shutdown(){hide();if(hint){DestroyWindow(hint);hint=nullptr;}if(font){DeleteObject(font);font=nullptr;}active=false;testForeground=nullptr;testForegroundMissing=false;testNow=0;serial=-1;epoch=-1;lastTrace.clear();}
     static void selfTest(const char* name){
@@ -196,6 +231,21 @@ public:
         if(IsWindowVisible(hint))throw std::runtime_error("Verified terminal did not clear stale waiting feedback");
         v["serial"]=10;v["phase"]="feedback";v["message"]="Error: host is in a modal state";
         update(v,nullptr,style);render("feedback");
+        const int initialPaints=paints;
+        for(int i=0;i<10;++i){testNow+=100;tick();}
+        if(paints!=initialPaints || !IsWindowVisible(hint))
+            throw std::runtime_error("Static feedback repainted without any change");
+        v["serial"]=11;v["message"]="Moved";v["anchor"]={300,250};
+        update(v,nullptr,style);
+        if(paints==initialPaints || label()!=L"Moved")throw std::runtime_error("Replacement feedback did not paint immediately");
+        testForegroundMissing=true;tick();
+        if(IsWindowVisible(hint))throw std::runtime_error("Static feedback ignored missing foreground");
+        testForegroundMissing=false;tick();
+        if(!IsWindowVisible(hint))throw std::runtime_error("Static feedback failed to resume");
+        testNow+=menuFeedbackDurationMs-1;tick();
+        if(!IsWindowVisible(hint))throw std::runtime_error("New feedback inherited old expiry");
+        ++testNow;tick();
+        if(active || IsWindowVisible(hint))throw std::runtime_error("Static feedback outlived its deadline");
         shutdown();DestroyWindow(underneath);
     }
 };

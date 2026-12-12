@@ -6,7 +6,7 @@
 
 struct GradientPanel {
     static constexpr int end=4096;
-    static constexpr int minWidth=560,maxWidth=900,overlayHeight=206;
+    static constexpr int minWidth=560,maxWidth=900,overlayHeight=188;
     static constexpr int pickerBodyWidth=216;
     static constexpr int pickerWidth=int(pickerBodyWidth+2*menuDenseGap);
     static constexpr int pickerHeight=247;
@@ -189,6 +189,7 @@ struct GradientPanel {
     bool dragged=false;
     float panStart=0,overviewOffset=0;
     enum OverviewDrag { viewportPan, viewportLeft, viewportRight } overviewDrag=viewportPan;
+    bool draggingOverview=false;
     std::array<uint32_t,2> boxBase{};
     ULONGLONG lastSent=0,noticeUntil=0;
     std::string noticeText,handleHint;
@@ -530,6 +531,23 @@ struct GradientPanel {
         selection={};selection[d.lane]=bit(d.current);anchorLane=d.lane;anchorIndex=d.current;
         if(d.lane==1){primaryColor=d.current;picker.key.clear();}cursor=position;paintChanged();
     }
+    // Constrain only the viewport. Never insert a stop or mutate the selected draft.
+    void keepColorVisible(bool reverse,int direction=0){
+        if(span>=end)return;
+        float left=-1,right=end+1;
+        for(const auto& stop:track(1)){
+            const int p=stop.at("location").get<int>();
+            const float x=reverse?end-p:p;
+            if(x<start)left=std::max(left,x);
+            else if(x>start+span)right=std::min(right,x);
+            else return;
+        }
+        // A wheel step must still be able to cross a gap wider than the view.
+        const bool useLeft=right>end || (left>=0 && (direction<0 ||
+            (!direction && start-left<=right-start-span)));
+        const float margin=span*.05f;
+        start=std::clamp(useLeft?left-margin:right-span+margin,0.f,end-span);
+    }
     void zoom(float factor,float anchor){
         const float next=std::clamp(span/factor,minSpan,float(end));
         start=std::clamp(start+std::clamp(anchor,0.f,1.f)*(span-next),0.f,end-next);span=next;
@@ -596,7 +614,8 @@ struct GradientPanel {
         const bool hovered=interactive && ImGui::IsItemHovered();
         const auto mouse=io.MousePos;
         auto x=[&](float pos){return left+(pos-start)*trackWidth/span;};
-        const bool reverse=paint().value("options",Json::object()).value("reverse",false);
+        const bool reverse=paint().contains("options") && paint().at("options").value("reverse",false);
+        const bool wheelPan=hovered && gesture==none && io.MouseWheel!=0 && io.KeyShift;
         auto stopX=[&](float pos){return x(reverse?end-pos:pos);};
         auto location=[&](float px){const int pos=std::clamp(int(std::lround(start+(px-left)*span/trackWidth)),0,end);return reverse?end-pos:pos;};
         auto laneAt=[&](float y){return y>=rows[0] && y<rows[0]+height?0:y>=rows[1] && y<rows[1]+height?1:-1;};
@@ -607,6 +626,8 @@ struct GradientPanel {
             if(io.KeyShift)start=std::clamp(start-io.MouseWheel*span*.1f,0.f,end-span);
             else zoom(std::pow(1.2f,io.MouseWheel),(mouse.x-left)/trackWidth);
         }
+        if(overlay && interactive && gesture==none && !draggingOverview)
+            keepColorVisible(reverse,wheelPan?(io.MouseWheel<0?1:-1):0);
         if(hovered && gesture==none && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)){
             gesture=pan;press=mouse;panStart=start;
         }else if(hovered && gesture==none && ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
@@ -627,7 +648,7 @@ struct GradientPanel {
         }
         if(interactive && gesture==pan){
             if(ImGui::IsMouseDown(ImGuiMouseButton_Middle))start=std::clamp(panStart-(mouse.x-press.x)*span/trackWidth,0.f,end-span);
-            else gesture=none;
+            else {gesture=none;if(overlay)keepColorVisible(reverse);}
         }else if(interactive && (gesture==move || gesture==box)){
             if(!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)){gesture=none;}
             else if(ImGui::IsMouseDown(ImGuiMouseButton_Left)){
@@ -742,10 +763,13 @@ struct GradientPanel {
                 overviewOffset=point>=start && point<=start+span?point-start:span*.5f;
             else overviewOffset=point-(overviewDrag==viewportLeft?start:start+span);
         }
-        if(ImGui::IsItemActive() && ImGui::IsMouseDown(0)){
+        const bool reverse=paint().contains("options") && paint().at("options").value("reverse",false);
+        const bool wasDragging=draggingOverview;
+        draggingOverview=ImGui::IsItemActive() && ImGui::IsMouseDown(0);
+        if(draggingOverview){
             if(overviewDrag==viewportPan)start=std::clamp(point-overviewOffset,0.f,std::max(0.f,end-span));
             else resizeOverview(overviewDrag,point-overviewOffset);
-        }
+        }else if(wasDragging && overlay)keepColorVisible(reverse);
         if((ImGui::IsItemHovered() && hoveredEdge!=viewportPan) || (ImGui::IsItemActive() && overviewDrag!=viewportPan))
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         else if(ImGui::IsItemHovered() && span<end){
@@ -763,7 +787,7 @@ struct GradientPanel {
         const float half=1.5f*scale,stroke=menuControlBorder*scale;
         for(const auto& stop:track(1)){
             const int location=stop.at("location").get<int>();
-            const float x=position(paint().value("options",Json::object()).value("reverse",false)?end-location:location);
+            const float x=position(reverse?end-location:location);
             const ImVec2 a={x-half,railA.y-stroke},b={x+half,railB.y+stroke};
             draw->AddRectFilled(a,b,swatch(stop,neutral),stroke);
             draw->AddRect(a,b,border,stroke,0,stroke);
@@ -1209,14 +1233,18 @@ struct GradientPanel {
                     ImGui::GetWindowDrawList()->AddCircleFilled({x+col*2*scale,y+row*3*scale},scale,ImGui::GetColorU32(ImGuiCol_TextDisabled));
             }
             if(!showParameters){
-                timelineZoom();ImGui::SameLine();nodeButtons();
+                timelineZoom();ImGui::SameLine(0,2*menuPanelGap*scale);nodeButtons();
                 if(paint().at("options").at("style")!="radial"){
-                    ImGui::SameLine();direction();ImGui::SameLine();
+                    const float angleX=closeX-fieldWidth*scale-ImGui::GetStyle().ItemSpacing.x;
+                    if(checkLayout && ImGui::GetItemRectMax().x+menuPanelGap*scale>angleX)
+                        throw std::runtime_error("Gradient stop actions overlap the angle control");
+                    ImGui::SameLine(0,std::max(menuPanelGap*scale,angleX-ImGui::GetItemRectMax().x));
+                    direction();ImGui::SameLine();
                     optionValue("##timeline-angle","angle",-360,360,.25f,"%.1f°");
                     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                         MenuControls::tip("双击输入角度，按 Enter 确认",scale);
                 }
-                if(checkLayout && ImGui::GetItemRectMax().x+menuCompactGap*scale>closeX)
+                if(checkLayout && ImGui::GetItemRectMax().x>closeX+side+1.f)
                     throw std::runtime_error("Gradient dock toolbar overlaps its close button");
                 timeline(scale);
                 overview();
@@ -1236,18 +1264,6 @@ struct GradientPanel {
             }
             if(showParameters)parameters();
             ImGui::EndDisabled();
-            ImGui::BeginDisabled(!canEdit || draft==baseDraft);
-            if(MenuControls::button("还原初始",scale,true))resetDraft();ImGui::EndDisabled();
-            ImGui::SameLine();ImGui::BeginDisabled(!canEdit || !live);
-            MenuControls::button("对比原图",scale,true);
-            if(ImGui::IsItemActivated())compare(true);
-            if(ImGui::IsItemDeactivated())compare(false);
-            ImGui::EndDisabled();ImGui::SameLine();
-            const auto hint=phase=="error"?message.c_str():fitArmed?"拖线拟合渐变 · Esc 取消":
-                GradientNavigation::sampling(window)?"点击画布取色 · Esc 取消":
-                viewBlocked?"等待 Photoshop 更新画布位置":GetTickCount64()<noticeUntil?noticeText.c_str():
-                !handleHint.empty()?handleHint.c_str():"空格平移 · Z 缩放 · R 旋转 · Enter 应用 · Esc 取消";
-            MenuControls::detailLine(hint,scale,0,phase=="error");
             {
                 const ImRect dockArea{at,{at.x+size.x,at.y+size.y}};
                 ImGui::BeginDisabled(!canEdit);
@@ -1257,6 +1273,27 @@ struct GradientPanel {
                 }
                 ImGui::EndDisabled();
             }
+            // Keep the action row stationary even with fewer than two rows of presets.
+            const float footerY=at.y+size.y-ImGui::GetStyle().WindowPadding.y-menuShortcutHeight*scale;
+            ImGui::SetCursorScreenPos({header.x,std::max(ImGui::GetCursorScreenPos().y,footerY)});
+            ImGui::BeginDisabled(!canEdit || draft==baseDraft);
+            if(MenuControls::button("还原初始",scale,true))resetDraft();ImGui::EndDisabled();
+            ImGui::SameLine();ImGui::BeginDisabled(!canEdit || !live);
+            MenuControls::button("对比原图",scale,true);
+            if(ImGui::IsItemActivated())compare(true);
+            if(ImGui::IsItemDeactivated())compare(false);
+            ImGui::EndDisabled();
+            const auto hint=phase=="error"?message.c_str():fitArmed?"拖线拟合渐变 · Esc 取消":
+                GradientNavigation::sampling(window)?"点击画布取色 · Esc 取消":
+                viewBlocked?"等待 Photoshop 更新画布位置":GetTickCount64()<noticeUntil?noticeText.c_str():
+                !handleHint.empty()?handleHint.c_str():"空格平移 · Z 缩放 · R 旋转 · Enter 应用 · Esc 取消";
+            {
+                MenuTextStyle secondary(MenuTextRole::Secondary);
+                const float width=ImGui::CalcTextSize(hint).x;
+                const float x=std::max(ImGui::GetItemRectMax().x+2*menuPanelGap*scale,closeX+side-width);
+                ImGui::SetCursorScreenPos({x,ImGui::GetItemRectMin().y+std::max(0.f,(side-ImGui::GetTextLineHeight())*.5f)});
+            }
+            MenuControls::detailLine(hint,scale,0,phase=="error");
             if(checkLayout && (ImGui::GetCursorPosY()-ImGui::GetStyle().ItemSpacing.y+ImGui::GetStyle().WindowPadding.y>size.y ||
                 ImGui::GetScrollMaxY()>0 || ImGui::GetScrollMaxX()>0))
                 throw std::runtime_error("Gradient controls exceeded the minimum client size: bottom="+std::to_string(ImGui::GetCursorPosY())+
