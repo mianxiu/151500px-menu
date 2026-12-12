@@ -1115,6 +1115,107 @@ static bool searchInputAllowed(const Config& cfg,HWND foreground) {
     if(wcscmp(name,L"Edit")==0 || wcscmp(name,L"RichEdit20W")==0 || wcscmp(name,L"RichEdit50W")==0 || wcscmp(name,L"ComboBox")==0)return false;
     return searchContextMatches(cfg,root,focus,inputEpoch);
 }
+// The control thread is the only writer. A PS notification alone cannot
+// request input: require a matching hardware press/release and a toggle edge.
+static constexpr ULONG_PTR capsRestoreTag=0x50584352u;
+static std::atomic<bool> sendingCapsRestore{false};
+struct CapsTarget {
+    HWND root=nullptr,focus=nullptr,control=nullptr;
+    ULONGLONG epoch=0;
+    bool matches(const CapsTarget& other) const {
+        return root && root==other.root && focus==other.focus && control==other.control && epoch==other.epoch;
+    }
+};
+struct CapsRecovery {
+    CapsTarget target{};
+    ULONGLONG sampled=0,started=0,release=0;
+    HANDLE device=nullptr;
+    DWORD stamp=0;
+    bool before=false,missed=false;
+    void reset(){*this={};}
+    void sample(CapsTarget here,ULONGLONG now,bool on) {
+        if(started)return;
+        target=here;sampled=now;before=on;
+    }
+    void press(CapsTarget here,ULONGLONG now,DWORD time,HANDLE hardware) {
+        if(!target.matches(here) || !sampled || now-sampled>600 || !time ||
+           DWORD(now)-time>200 || time-DWORD(sampled)>600 || (started && DWORD(time-stamp)>8 && DWORD(stamp-time)>8)) {
+            reset();return;
+        }
+        if(!started){started=now;stamp=time;}
+        if(hardware) {
+            if(device){reset();return;}
+            device=hardware;
+        } else missed=true;
+    }
+    void lift(HANDLE hardware,ULONGLONG now) {
+        if(!device || hardware!=device || release){reset();return;}
+        release=now;
+    }
+    bool take(CapsTarget here,ULONGLONG now,bool on,bool held) {
+        if(!started)return false;
+        if(!target.matches(here) || now-started>2000 || (release && now-release>250)) {
+            reset();return false;
+        }
+        if(!device || !missed || !release || held || on==before)return false;
+        reset();return true; // consume before SendInput, including partial/failing sends
+    }
+};
+static CapsRecovery capsRecovery;
+static bool capsBound(const Config& cfg) {
+    if(!cfg.enabled || !cfg.imeHook || cfg.textInput || cfg.editorInput || cfg.colorEditor ||
+       cfg.menuTools || !cfg.searchAllowed || cfg.typesetOpen)return false;
+    for(const auto& b:cfg.bindings)
+        for(int i=0;i<b.count;++i)if(b.keys[i]==VK_CAPITAL)return true;
+    return false;
+}
+static CapsTarget capsTarget() {
+    HWND fg=GetForegroundWindow();
+    if(!fg || fg!=controlConfig.searchRoot || !capsBound(controlConfig) ||
+       !photoshopProcessWindow(fg) || IsWindowVisible(controlConfig.overlay))return {};
+    Config latest;
+    AcquireSRWLockShared(&inputEvidenceLock);latest=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
+    if(!capsBound(latest) || latest.searchRoot!=fg || latest.searchFocus!=controlConfig.searchFocus ||
+       latest.searchEpoch!=controlConfig.searchEpoch || !searchInputAllowed(latest,fg))return {};
+    for(int key:{VK_CONTROL,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN})
+        if(rawKeyDown[key] || (GetAsyncKeyState(key)&0x8000))return {};
+    HWND ctrl=static_cast<HWND>(GetPropW(fg,L"PhotoshopMenu.InputContext.Window.v1"));
+    DWORD pid=0,owner=0,focusPid=0;
+    const auto thread=GetWindowThreadProcessId(fg,&pid);
+    GetWindowThreadProcessId(ctrl,&owner);
+    GetWindowThreadProcessId(latest.searchFocus,&focusPid);
+    GUITHREADINFO info{};info.cbSize=sizeof(info);
+    if(!ctrl || !thread || pid!=owner || pid!=focusPid || !GetGUIThreadInfo(thread,&info) ||
+       info.hwndFocus!=latest.searchFocus || GetPropW(ctrl,frameHostProp)!=frameEndpoint ||
+       reinterpret_cast<ULONG_PTR>(GetPropW(ctrl,L"PhotoshopMenu.InputContext.Owner.v1"))!=frameParent)return {};
+    return {fg,latest.searchFocus,ctrl,latest.searchEpoch};
+}
+static void pollCapsRecovery(ULONGLONG now) {
+    const auto here=capsTarget();
+    const bool held=rawKeyDown[VK_CAPITAL] || (GetAsyncKeyState(VK_CAPITAL)&0x8000);
+    const bool on=(GetKeyState(VK_CAPITAL)&1)!=0;
+    if(!capsRecovery.take(here,now,on,held)) {
+        if(!held)capsRecovery.sample(here,now,on);
+        return;
+    }
+    INPUT pair[2]{};
+    for(auto& event:pair) {
+        event.type=INPUT_KEYBOARD;
+        event.ki.wVk=VK_CAPITAL;
+        event.ki.dwExtraInfo=capsRestoreTag;
+    }
+    pair[1].ki.dwFlags=KEYEVENTF_KEYUP;
+    if(here.matches(capsTarget()) && (GetKeyState(VK_CAPITAL)&1)==int(on) &&
+       !(GetAsyncKeyState(VK_CAPITAL)&0x8000) && GetForegroundWindow()==here.root) {
+        sendingCapsRestore.store(true,std::memory_order_release);
+        const auto sent=SendInput(2,pair,sizeof(INPUT));
+        sendingCapsRestore.store(false,std::memory_order_release);
+        HookEvent ev{};ev.action=CapsState;ev.hwnd=here.root;ev.gapMs=GetTickCount64();
+        ev.attempted=true;ev.key=sent;ev.toggleOn=on;
+        GetWindowThreadProcessId(here.root,&ev.pid);
+        pushEvent(ev);
+    }
+}
 static void syncKeyAtomics() {
     capsPhysicalDown.store(keys.physical[VK_CAPITAL],std::memory_order_relaxed);
     capsConsumedState.store(keys.consumed[VK_CAPITAL],std::memory_order_relaxed);
@@ -1172,6 +1273,11 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
             const auto now=GetTickCount64();
             const int exactVk=resolveRawVKey(input.data.keyboard);
             const int rawVk=input.data.keyboard.VKey<256?int(input.data.keyboard.VKey):0;
+            if(exactVk==VK_CAPITAL && input.header.hDevice) {
+                if(isUp)capsRecovery.lift(input.header.hDevice,now);
+                else capsRecovery.press(capsTarget(),now,DWORD(GetMessageTime()),input.header.hDevice);
+            } else if(!isUp && (rawVk==VK_CONTROL || rawVk==VK_MENU || rawVk==VK_SHIFT ||
+                       exactVk==VK_LWIN || exactVk==VK_RWIN))capsRecovery.reset();
             if(exactVk>0 && exactVk<255) {
                 rawKeyDown[exactVk]=!isUp;
                 if(isUp) rawKeyUpTick[exactVk]=now; else rawKeyDownTick[exactVk]=now;
@@ -1213,6 +1319,8 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
             } else {
                 ev.key=VK_CAPITAL;
                 ev.time=static_cast<DWORD>(wParam);
+                const auto here=capsTarget();
+                if(here.control==control)capsRecovery.press(here,GetTickCount64(),ev.time,nullptr);
             }
             GetWindowThreadProcessId(fg,&ev.pid);
             GetClassNameW(fg,ev.windowClass,64);
@@ -1310,6 +1418,11 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         const auto& input=*reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
         const bool down=message==WM_KEYDOWN || message==WM_SYSKEYDOWN;
         const auto key=input.vkCode&255;
+        if(key==VK_CAPITAL && (input.flags&LLKHF_INJECTED) && input.dwExtraInfo==capsRestoreTag &&
+           sendingCapsRestore.load(std::memory_order_acquire)) {
+            if(down)recordKeyClaim(capsClaimShared,VK_CAPITAL,input.time,now,2);
+            return timing.next(code,message,data);
+        }
         // H-9: Increment per-VK atomic counter for every non-injected keydown
         // (including swallowed keys) and advance hookAnySeq on every keyboard callback.
         if(!(input.flags&LLKHF_INJECTED)) {
@@ -1897,6 +2010,11 @@ static void writeActions() {
                 continue;
             }
             if (action==CapsState) {
+                if(event.attempted) {
+                    line="{\"type\":\"caps.restore\",\"tick_ms\":"+std::to_string(event.gapMs)+
+                        ",\"pid\":"+std::to_string(event.pid)+",\"sent\":"+std::to_string(event.key)+
+                        ",\"toggle_before_send\":"+(event.toggleOn?"true":"false")+"}\n";
+                } else
                 line="{\"type\":\"caps.state\",\"tick_ms\":"+std::to_string(event.gapMs)+
                     ",\"toggle_on\":"+(event.toggleOn?"true":"false")+",\"previous\":"+(event.previousToggle?"true":"false")+
                     ",\"baseline\":"+(event.enabled?"true":"false")+",\"hwnd\":"+std::to_string(reinterpret_cast<uintptr_t>(event.hwnd))+
@@ -2051,6 +2169,53 @@ static void sampleCapsState(bool force=false) {
     }
 }
 static int selfTest() {
+    {
+        Config cfg;cfg.enabled=cfg.searchAllowed=true;
+        check(!capsBound(cfg));
+        cfg.bindings[0]={CutMove,{VK_CAPITAL,'X'},2};
+        check(capsBound(cfg));
+        for(bool* field:{&cfg.textInput,&cfg.editorInput,&cfg.menuTools,&cfg.colorEditor,&cfg.typesetOpen}) {
+            *field=true;check(!capsBound(cfg));*field=false;
+        }
+        cfg.imeHook=false;check(!capsBound(cfg));
+        const CapsTarget ps{HWND(1),HWND(2),HWND(3),4};
+        const HANDLE keyboardDevice=HANDLE(5);
+        for(bool on:{false,true})for(bool rawFirst:{false,true}) {
+            CapsRecovery r;
+            r.sample(ps,1000,on);
+            r.press(ps,1100,1100,rawFirst?keyboardDevice:nullptr);
+            check(!r.take(ps,1101,!on,false));
+            r.press(ps,1106,1102,rawFirst?nullptr:keyboardDevice);
+            check(!r.take(ps,1108,!on,false));
+            r.lift(keyboardDevice,1150);
+            check(!r.take(ps,1151,!on,true) && !r.take(ps,1152,on,false));
+            for(int i=0;i<4;i++) {
+                auto moved=ps;
+                if(i==0)moved.root=nullptr;
+                if(i==1)moved.focus=nullptr;
+                if(i==2)moved.control=nullptr;
+                if(i==3)moved.epoch++;
+                auto invalid=r;
+                check(!invalid.take(moved,1160,!on,false) && !invalid.take(ps,1170,!on,false));
+            }
+            auto expired=r;check(!expired.take(ps,1500,!on,false));
+            check(r.take(ps,1160,!on,false) && !r.take(ps,1170,!on,false));
+        }
+        for(int i=0;i<7;i++) {
+            CapsRecovery r;r.sample(ps,i==0?100:1000,false);
+            r.press(ps,1100,1100,keyboardDevice);
+            if(i!=1)r.press(ps,1150,i==2?1149:1100,nullptr);
+            if(i==3)r.press(ps,1150,1100,keyboardDevice);
+            if(i==4)r.reset(); // modifier or desktop switch
+            r.lift(i==5?HANDLE(6):keyboardDevice,i==6?3190:1160);
+            check(!r.take(ps,i==6?3200:1180,true,false));
+        }
+        CapsRecovery delayed;delayed.sample(ps,0xfffffff0ull,true);
+        delayed.press(ps,0x100000010ull,16,keyboardDevice);
+        delayed.lift(keyboardDevice,0x100000030ull);
+        delayed.press(ps,0x100000050ull,16,nullptr);
+        check(delayed.take(ps,0x100000060ull,false,false));
+    }
     using namespace GradientNavigation;
     check(editKey('Z',true,false,false,false)==Undo && editKey('Z',true,true,false,false)==Redo &&
           editKey('Y',true,false,false,false)==Redo && editKey('A',true,false,false,false)==SelectAll);
@@ -3291,6 +3456,7 @@ static int runRuntimeEntry(DWORD parent) {
             const auto stall=elapsed>100?(elapsed-100):0;
             if(stall>controlThreadGapPeakMs) controlThreadGapPeakMs=stall;
             previousFastTick=now;
+            if(capsRecovery.started || fastTicks%3==0)pollCapsRecovery(now);
             const auto rawSnap=snapshotAtomicCounts(rawDownCount);
             const auto hookSnap=snapshotAtomicCounts(hookDownCount);
             const auto currentSeq=hookAnySeq.load(std::memory_order_acquire);
@@ -3329,6 +3495,7 @@ static int runRuntimeEntry(DWORD parent) {
                 sampleCapsState();
             }
         } else if (message.message==resetAndRenewMessage) {
+            capsRecovery.reset();
             rawKeyDown.fill(false);
             deafness.reset(snapshotAtomicCounts(rawDownCount),snapshotAtomicCounts(hookDownCount));
             if(hookThread) PostThreadMessageW(hookThread,resetAndRenewMessage,message.wParam,message.lParam);

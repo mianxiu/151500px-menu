@@ -631,6 +631,11 @@ class Desktop:
                         self.status_changed()
                 elif event.get('type') == 'caps.tip':
                     self.update_shortcut_tip(bool(event.get('visible')))
+                elif event.get('type') == 'caps.restore':
+                    self.hook_event_log.append('hook.caps_restore_sent', pid=event.get('pid'),
+                                               sent=event.get('sent'), toggle_before_send=event.get('toggle_before_send'))
+                    if event.get('sent') != 2:
+                        logging.warning('CapsLock restore input incomplete, no retry: %s', event)
                 elif event.get('type') == 'caps.state':
                     logging.info('CapsLock system state: %s', event)
                     if (event.get('process_scope') and not event.get('baseline') and
