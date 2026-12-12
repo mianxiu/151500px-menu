@@ -505,7 +505,7 @@ inline void MenuToolsPanel::drawFontSample(const std::string& id,const std::wstr
             if(oldest==fontSamples.end())return;
         }
         if(!fontSampleScope)fontSampleScope=fontSampleWork().begin(GetWindow(window,GW_OWNER),window);
-        auto rendered=fontSampleWork().request(fontSampleScope,frame,id,wideText(id),sample,width,height,em);
+        auto rendered=fontSampleWork().request(fontSampleScope,frame,id,wideText,sample,width,height,em);
         if(!rendered)return;
         ++fontSampleDrawn;
         FontSample image;image.status=rendered->status;
@@ -534,7 +534,7 @@ inline void MenuToolsPanel::prefetchFontSample(const std::string& id,const std::
        fontSampleEm!=em || fontSampleDevice!=device)return;
     const auto frame=ImGui::GetFrameCount();
     if(!fontSampleScope)fontSampleScope=fontSampleWork().begin(GetWindow(window,GW_OWNER),window);
-    fontSampleWork().prefetch(fontSampleScope,frame,id,wideText(id),sample,fontSampleWidth,height,em);
+    fontSampleWork().prefetch(fontSampleScope,frame,id,wideText,sample,fontSampleWidth,height,em);
 }
 
 inline void MenuToolsPanel::setFont(const std::string& id){

@@ -29,7 +29,14 @@ class UxpManagementTests(unittest.TestCase):
             self.assertTrue(self.manager.status()['matches_builtin'])
             paths=[call.args[0] for call in stamp.call_args_list]
             self.assertIn(self.manager.plugin/'main.js',paths)
+            self.assertNotIn(self.manager.plugin/'src/layer-context.js',paths)
             self.assertEqual(len(paths),len(set(paths)))
+        module=self.manager.plugin/'src/layer-context.js'
+        previous=module.read_bytes()
+        module.write_bytes(previous+b'\n// changed')
+        self.assertFalse(self.manager.status()['matches_builtin'])
+        module.write_bytes(previous)
+        self.assertTrue(self.manager.status()['matches_builtin'])
         with (self.manager.plugin/'main.js').open('ab') as script:script.write(b'\n// changed')
         self.assertFalse(self.manager.status()['matches_builtin'])
     def test_install_disable_persist_export_and_uninstall_rollback(self):

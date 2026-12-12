@@ -96,6 +96,7 @@ class ObservationCacheTests(unittest.TestCase):
         bridge=UxpBridge(self.root/'tasks.json',self.root/'config.json');bridge.transport=self.transport
         source=self.folder/'layer-context.json'
         value={'schema':1,'session':'s','document_id':1,'layer_ids':[2],'kind':'pixel','mask':15,'quick_mask':127,'plugin_time_ms':time.time()*1000}
+        value['extras']=[{'nested':[77]}]
         source.write_text(json.dumps(value),'utf-8');read=Path.read_text;layer_reads=[]
         def counted(path,*args,**kwargs):
             if path==source:layer_reads.append(path)
@@ -106,7 +107,9 @@ class ObservationCacheTests(unittest.TestCase):
                 self.assertEqual(len(layer_reads),1)
                 checked.assert_called_once()
                 bridge.layer_context['layer_ids'].clear()
+                bridge.layer_context['extras'][0]['nested'].clear()
                 self.assertEqual(bridge.read_layer_context()['layer_ids'],[2])
+                self.assertEqual(bridge.layer_context['extras'][0]['nested'],[77])
                 with patch('backend.layer_context.time.time',return_value=time.time()+3):
                     self.assertEqual(bridge.read_layer_context()['mask'],0)
                 self.assertEqual(len(layer_reads),1)

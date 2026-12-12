@@ -1396,11 +1396,13 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         editor.phase='editing';editor.live=editor.legacy_preview=True
         editor.base=deepcopy(BASE);editor.draft=deepcopy(BASE)
         editor.draft['fill']['options']['angle']=75
-        editor.in_scope=Mock(return_value=True);editor.require_focus=Mock();editor.save=AsyncMock()
+        editor.in_scope=Mock(return_value=True);editor.require_focus=Mock()
         with patch('backend.gradient_editor.require_available') as available:
             await editor.request('gradient.update', {'draft':editor.draft})
         available.assert_not_called()
         self.assertIsNone(editor.preview)
+        self.assertIsNone(editor.draft_timer)
+        self.assertFalse(editor.draft_dirty)
 
     async def test_mode_switch_keeps_live_preview_and_uses_same_view(self):
         editor=GradientEditor(None)

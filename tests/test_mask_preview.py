@@ -36,6 +36,17 @@ class MaskPreviewTests(unittest.TestCase):
         self.assertEqual({k:value[k] for k in self.request},self.request)
         self.assertEqual([p.name for p in self.folder.iterdir()],[self.path.name])
 
+    def test_identical_drag_does_not_wake_writer_but_same_commit_does(self):
+        preview=MaskPreview(8,paint());preview.bind(self.folder,self.request)
+        wakes=[];preview.set_publish_notifier(lambda:wakes.append(preview.seq))
+        for _ in range(100):self.assertTrue(preview.update(paint(),immediate=True))
+        self.assertEqual((preview.seq,wakes),(1,[]))
+        with self.assertRaises(ValueError):preview.update({**paint(),'revision':'other'})
+        self.assertTrue(preview.update(paint(),commit=True))
+        preview.publish()
+        self.assertEqual((preview.seq,wakes),(2,[2]))
+        self.assertEqual(json.loads(self.path.read_text('utf-8'))['phase'],'commit')
+
     def test_terminal_commit_cannot_be_replaced_or_cancelled(self):
         preview=MaskPreview(8,paint());preview.bind(self.folder,self.request)
         preview.update(paint(25,40),commit=True)

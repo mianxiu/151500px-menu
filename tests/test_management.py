@@ -29,6 +29,16 @@ def package(number='1.1.0', corrupt=False):
 
 
 class ManagementTests(unittest.TestCase):
+    def test_builtin_status_verifies_one_package_and_rereads_on_next_query(self):
+        from backend.plugins import manifest
+        with tempfile.TemporaryDirectory() as directory:
+            plugins = Plugins(directory, ROOT/'jsx')
+            with patch('backend.plugins.manifest', wraps=manifest) as check:
+                for count in (1, 2):
+                    status = plugins.status()
+                    self.assertEqual(status['active']['version'], status['builtin'])
+                    self.assertEqual(check.call_count, count)
+
     def test_old_right_click_setting_cannot_reenable_photoshop_interception(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'settings.json'

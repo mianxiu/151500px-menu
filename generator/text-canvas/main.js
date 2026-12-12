@@ -7,6 +7,19 @@ const idPattern = /^[a-f0-9]{32}$/;
 const identityScript = "(function(){if(!app.documents.length)return '';var d=app.activeDocument,s=stringIDToTypeID,r=new ActionReference();r.putEnumerated(s('historyState'),s('ordinal'),s('targetEnum'));return [d.id,d.activeLayer.id,executeActionGet(r).getInteger(s('ID')),d.width.as('px'),d.height.as('px'),d.mode===DocumentMode.RGB&&d.bitsPerChannel===BitsPerChannelType.EIGHT?1:0].join('|');})()";
 const textGeometryScript = fs.readFileSync(path.join(__dirname, "text-geometry.jsx"), "utf8");
 
+// Read geometry in the same synchronous Photoshop call as the first identity.
+// Only validated integers enter JSX. Non-target and oversized documents stop
+// before the text descriptor read. The final identity check stays independent.
+function backgroundScript(doc,layer) {
+    if(!Number.isSafeInteger(doc) || !Number.isSafeInteger(layer))return identityScript;
+    return `(function(){
+        var key=${identityScript}, fields=key.split('|');
+        if(+fields[0]!==${doc} || +fields[1]!==${layer} || fields[5]!=='1' ||
+           !(fields[3]>0 && fields[4]>0 && fields[3]*fields[4]<=100000000))return key;
+        return key+'#'+${textGeometryScript.trim()};
+    })()`;
+}
+
 exports.init = function (generator) {
     let config;
     try {
@@ -55,7 +68,9 @@ exports.init = function (generator) {
                 throw Error("画布像素格式无效");
             if(active)throw Error("上一项背景读取仍在执行，请稍后重试背景");
             active=ownsRead=true;
-            const before = String(await generator.evaluateJSXString(identityScript,true));
+            const background=req.background===true;
+            const script=background?backgroundScript(req.doc,req.layer):identityScript;
+            const [before,frame=""]=String(await generator.evaluateJSXString(script,true)).split("#");
             const [doc,layer,history,width,height,rgb] = before.split("|").map(Number);
             trace.identity_ms=elapsed();
             if (doc !== req.doc || layer !== req.layer || !Number.isSafeInteger(history)){
@@ -67,7 +82,7 @@ exports.init = function (generator) {
                 result.error_code="limited";
                 throw Error(!rgb?"背景取图仅支持 RGB 8 位文档":"背景取图最多支持 1 亿像素的源画布");
             }
-            const background=req.background===true,maxDimension=background?2048:640;
+            const maxDimension=background?2048:640;
             const scale = Math.min(1,maxDimension/Math.max(width,height));
             const outW=Math.max(1,Math.round(width*scale)),outH=Math.max(1,Math.round(height*scale));
             const settings={inputRect:{left:0,top:0,right:width,bottom:height},outputRect:{left:0,top:0,right:outW,bottom:outH},clipToDocumentBounds:true,useICCProfile:"sRGB IEC61966-2.1",maxDimension};
@@ -95,9 +110,7 @@ exports.init = function (generator) {
                 if(b && [b.left,b.top,b.right,b.bottom].every(Number.isFinite))
                     box=[b.left/width,b.top/height,b.right/width,b.bottom/height];
                 if(selected.type==="textLayer"){
-                    const geometryStarted=elapsed();
-                    const geometry=String(await generator.evaluateJSXString(textGeometryScript,true)).split("|");
-                    trace.geometry_ms=elapsed()-geometryStarted;
+                    const geometry=frame.split("|");
                     const [x,y,w,h,em,r,g,blue]=geometry.slice(1).map(Number);
                     if(geometry.length===9&&[x,y,w,h,em,r,g,blue].every(Number.isFinite)&&em>0){
                         if(geometry[0]==="box" && w>0 && h>0)
@@ -143,11 +156,15 @@ exports.init = function (generator) {
                         pix.pixels.copy(pixels,start);
                         pixels.subarray(start,start+pix.pixels.length).swap32();
                     }else{
+                        const batch=pix.width>=outW*.875;
                         for(let y=0;y<pix.height;y++){
                             const dest=((originY+y)*outW+originX)*4,src=y*rowBytes;
                             pix.pixels.copy(pixels,dest,src,src+rowBytes);
-                            pixels.subarray(dest,dest+rowBytes).swap32();
+                            if(!batch)pixels.subarray(dest,dest+rowBytes).swap32();
                         }
+                        // Transparent padding consists entirely of zero bytes.
+                        // Batch adjacent rows when the crop fills most of the width.
+                        if(batch)pixels.subarray(originY*outW*4,(originY+pix.height)*outW*4).swap32();
                     }
                     format="bgra";
                 }else{

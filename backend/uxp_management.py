@@ -36,8 +36,13 @@ def _status_manifest(folder, stamps, previous):
 def _status_sources(folder, previous=False):
     # One coherent set of file identities for this status call only. Always
     # repeat the path/link checks on the next call and before any installation.
-    names=source_files(folder)
-    stamps={folder/name:file_stamp(folder/name) for name in names}
+    observations={}
+    names=source_files(folder,observations=observations)
+    stamps={}
+    for name in names:
+        path=folder/name
+        entry=observations.get(path)
+        stamps[path]=file_stamp(path) if entry is None else (entry.st_mtime_ns,entry.st_size,entry.st_ino)
     manifest=_status_manifest(folder,tuple(stamps.values()),previous)
     return manifest,names[1:],stamps
 

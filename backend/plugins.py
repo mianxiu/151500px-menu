@@ -34,9 +34,9 @@ def manifest(folder):
         content = (Path(folder) / name).read_bytes()
         if not content or hashlib.sha256(content).hexdigest() != data["sha256"][name]:
             raise ValueError("脚本校验失败：" + name)
-        content.decode("utf-8")
-    if (Path(folder) / FILES[2]).read_text(encoding="utf-8").count("/*%Bool%*/") != 1:
-        raise ValueError("移动脚本缺少唯一的方向参数标记")
+        text = content.decode("utf-8")
+        if name == FILES[2] and text.count("/*%Bool%*/") != 1:
+            raise ValueError("移动脚本缺少唯一的方向参数标记")
     return data
 
 
@@ -58,7 +58,10 @@ class Plugins:
         return self.root / "versions" / token
 
     def status(self):
-        return {"active": manifest(self.folder()), "builtin": manifest(self.builtin)["version"],
+        folder = self.folder()
+        active = manifest(folder)
+        builtin = active if folder == self.builtin else manifest(self.builtin)
+        return {"active": active, "builtin": builtin["version"],
                 "installed": self.state["active"] != "builtin", "can_rollback": bool(self.state["history"]),
                 "update": self.update}
 

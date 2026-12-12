@@ -706,12 +706,13 @@ class UxpBridge(PhotoshopBridge):
     def request_menu_context(self, epoch, *, shape_not_before_ms=None):
         if isinstance(self.transport,UxpTransport):folder,heartbeat=self.transport.menu_binding()
         else:folder,heartbeat=self._observe_transport()
-        if version(heartbeat.get('probe_version'))<(0,3,14):return None
+        probe=version(heartbeat.get('probe_version'))
+        if probe<(0,3,14):return None
         token=self._transport_token()
         # New plugins publish basic eligibility before optional paint metadata.
         # Allow a slow host to finish this read-only request without relaxing
         # snapshot freshness, request identity, or any mutation target checks.
-        lifetime=10 if version(heartbeat.get('probe_version'))>=(0,3,17) else 3
+        lifetime=10 if probe>=(0,3,17) else 3
         deadline=time.monotonic()+lifetime
         request={'id':secrets.token_hex(16),'session':heartbeat['session'],'token':token,'expires_at_ms':int(time.time()*1000)+lifetime*1000}
         if shape_not_before_ms is not None:
@@ -723,10 +724,11 @@ class UxpBridge(PhotoshopBridge):
             # only publication of this same, not-yet-accepted request; no new
             # ID, request replay, longer expiry or keyboard-hook wait.
             publish_request(temporary,folder/'menu-context-request.json')
-        finally:
-            if temporary.exists():temporary.unlink()
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
         return {'id':request['id'],'session':request['session'],'folder':folder,'epoch':epoch,'deadline':deadline,
-                'completion_deadline':deadline+20 if version(heartbeat.get('probe_version'))>=(0,3,39) else deadline}
+                'completion_deadline':deadline+20 if probe>=(0,3,39) else deadline}
 
     def cancel_menu_context(self, request):
         # Read-only observation cancellation, never an operation cancellation.
@@ -753,7 +755,7 @@ class UxpBridge(PhotoshopBridge):
             source=folder/'layer-context.json'
             stat=source.stat()
             if stat.st_size>32768:raise ValueError('Layer metadata exceeds limit')
-            key=(folder,heartbeat['session'],stat.st_mtime_ns,stat.st_size)
+            key=(folder,heartbeat['session'],stat.st_mtime_ns,stat.st_size,stat.st_ino)
             cached=getattr(self,'_layer_file_cache',None)
             if cached and cached[0]==key:
                 raw,checked=cached[1:]
@@ -765,10 +767,15 @@ class UxpBridge(PhotoshopBridge):
                 after=source.stat()
                 # A cached result belongs only to this stable file and session.
                 # Future-dated metadata must be eligible for a fresh check later.
-                if (after.st_mtime_ns,after.st_size)==(stat.st_mtime_ns,stat.st_size):
+                if (after.st_mtime_ns,after.st_size,after.st_ino)==key[2:]:
                     self._layer_file_cache=(key,raw,checked if checked.get('session')==heartbeat['session'] else None)
             # Callers can edit their own copy. An unchanged file never renews its age.
-            self.layer_context=copy.deepcopy(checked) if fresh(checked) else unavailable()
+            # Validated selections contain only integers. Copy even large
+            # selections in one pass, keeping arbitrary nested metadata private.
+            if fresh(checked):
+                self.layer_context={k:(v.copy() if k=='layer_ids' else copy.deepcopy(v)
+                                       if isinstance(v,(dict,list)) else v) for k,v in checked.items()}
+            else:self.layer_context=unavailable()
         except (OSError,ValueError,RuntimeError,KeyError,TypeError):
             # A reader may meet UXP's short overwrite window. Retain only a
             # recent snapshot from this exact plugin session, never an old host.

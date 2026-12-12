@@ -21,7 +21,7 @@ FILES = (*LEGACY_FILES, *MODULES)
 OWNED = (*FILES, 'probe-config.js')
 
 
-def check_module_paths(folder):
+def check_module_paths(folder, *, observations=None):
     """Do not follow a linked module directory or overwrite a linked file."""
     folder = Path(folder)
     for path in (folder/'src', *(folder/name for name in MODULES)):
@@ -33,6 +33,8 @@ def check_module_paths(folder):
             raise ValueError('插件模块路径不能包含链接：'+path.name)
         if not (stat.S_ISDIR(entry.st_mode) if path.name == 'src' else stat.S_ISREG(entry.st_mode)):
             raise ValueError('无效的插件模块路径：'+path.name)
+        if observations is not None and path.name!='src':
+            observations[path]=entry
 
 
 @lru_cache(maxsize=24)
@@ -47,11 +49,12 @@ def _source_files(labels, stamp):
     return (*LEGACY_FILES, *(name for name in MODULES if name in required))
 
 
-def source_files(folder):
+def source_files(folder, *, observations=None):
     folder = Path(folder)
-    check_module_paths(folder)
+    check_module_paths(folder,observations=observations)
     labels = folder/'labels.js'
     current = labels.stat()
+    if observations is not None:observations[labels]=current
     return _source_files(labels, (current.st_mtime_ns, current.st_ctime_ns, current.st_size, current.st_ino))
 
 

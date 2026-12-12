@@ -20,6 +20,7 @@ class LayerMovePanel {
     inline static HoverTipState timing;
     inline static TipVisual visual;
     inline static HFONT font=nullptr;
+    inline static SIZE button{},labelSize[2]{};
     inline static int epoch=0,hover=-1,pressed=-1,pixels=0,height=0;
     inline static int border=1,iconSize=0,iconGap=0;
     inline static std::wstring modeLabel;
@@ -386,7 +387,7 @@ class LayerMovePanel {
         const int textPx=MulDiv(int(std::lround(menuFontEms[menuFontIndex(MenuTextRole::Control)])),dpi,96);
         if(!font || textPx!=pixels){
             if(font)DeleteObject(font);
-            font=createMenuTipFont(textPx);pixels=textPx;
+            font=createMenuTipFont(textPx);pixels=textPx;button={};
         }
         border=std::max(1,int(std::lround(menuControlBorder*scale)));
         iconSize=int(std::lround(figmaBasicIconSize*scale));
@@ -399,15 +400,19 @@ class LayerMovePanel {
             ShowWindow(choices,SW_HIDE);ShowWindow(line,SW_HIDE);
             updateTip();return;
         }
-        HDC dc=GetDC(choices);auto old=SelectObject(dc,font);
-        SIZE button{};
-        for(int i=0;i<2;++i){
+        if(!button.cx){
+            HDC dc=GetDC(choices);auto old=SelectObject(dc,font);
             SIZE measured{};
-            GetTextExtentPoint32W(dc,labels[i],lstrlenW(labels[i]),&measured);
-            button.cx=std::max(button.cx,measured.cx);
-            button.cy=std::max(button.cy,measured.cy);
+            for(int i=0;i<2;++i){
+                if(!GetTextExtentPoint32W(dc,labels[i],lstrlenW(labels[i]),&labelSize[i])){
+                    measured={};break;
+                }
+                measured.cx=std::max(measured.cx,labelSize[i].cx);
+                measured.cy=std::max(measured.cy,labelSize[i].cy);
+            }
+            SelectObject(dc,old);ReleaseDC(choices,dc);
+            button=measured;
         }
-        SelectObject(dc,old);ReleaseDC(choices,dc);
         height=std::max(int(std::ceil(menuControlHeight*scale)),int(button.cy)+2*gap);
         row=locator.row(owner,uiTheme,false,panel,targets.size(),nullptr,true);
         const int width=button.cx+iconSize+iconGap+int(std::ceil((figmaBasicLeftPadding+figmaBasicRightPadding)*scale));
@@ -458,7 +463,8 @@ class LayerMovePanel {
         auto oldBrush=SelectObject(dc,GetStockObject(DC_BRUSH)),oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
         RoundRect(dc,area.left,area.top,area.right,area.bottom,diameter,diameter);
         SelectObject(dc,oldPen);SelectObject(dc,oldBrush);
-        SIZE size{};GetTextExtentPoint32W(dc,labels[index],lstrlenW(labels[index]),&size);
+        SIZE size=labelSize[index];
+        if(!button.cx)GetTextExtentPoint32W(dc,labels[index],lstrlenW(labels[index]),&size);
         const int x=(area.left+area.right-size.cx-iconSize-iconGap)/2;
         const int y=(area.top+area.bottom-iconSize)/2;
         const float unit=iconSize/figmaIconSize;

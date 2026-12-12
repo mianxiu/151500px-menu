@@ -60,6 +60,10 @@ class MaskPreview:
         with self.lock:
             if self.closed or self.execution_exited or self.phase != 'preview':
                 return False
+            # Drag events can quantize to the same mask or gradient. A commit
+            # always gets its own sequence, even when its paint is unchanged.
+            if not commit and value == self.paint:
+                return True
             self.paint = value
             self.seq += 1
             if commit:

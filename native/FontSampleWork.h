@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -25,7 +26,8 @@ private:
         HWND owner;
         int frame;
         std::string id;
-        std::wstring face,sample;
+        std::wstring sample;
+        std::wstring (*toWide)(std::string_view);
         int width,height;
         float em;
     };
@@ -73,8 +75,6 @@ private:
                     }
                     continue;
                 }
-                pruneStaleLocked();
-                if(queued.empty())continue;
                 size_t bestIdx=0;
                 int bestFrame=INT_MIN;
                 for(size_t i=0;i<queued.size();++i){
@@ -92,7 +92,10 @@ private:
                 Sample result{FontSampleRaster::Result::unavailable,{}};
                 if(SUCCEEDED(com)){
                     if(previousOwner!=job.owner){raster.setPhotoshopOwner(job.owner);previousOwner=job.owner;}
-                    result.status=raster.render(job.face,job.sample,job.width,job.height,job.em,result.pixels);
+                    // Convert only jobs actually rasterized, never repeated
+                    // requests for queued, running or already finished rows.
+                    const auto face=job.toWide(job.id);
+                    result.status=raster.render(face,job.sample,job.width,job.height,job.em,result.pixels);
                 }
                 guard.lock();
                 running.erase(runKey);
@@ -147,12 +150,13 @@ public:
         std::lock_guard guard(lock);
         if(ticket!=scope)return;
         frame=currentFrame;notifyPosted=false;
+        pruneStaleLocked();
         for(auto it=ready.begin();it!=ready.end();){
             if(it->second.frame+30<frame)it=ready.erase(it);
             else ++it;
         }
     }
-    void enqueueLocked(int priorityFrame,const std::string& id,std::wstring face,const std::wstring& sample,
+    void enqueueLocked(int priorityFrame,const std::string& id,std::wstring (*toWide)(std::string_view),const std::wstring& sample,
                        int width,int height,float em){
         if(running.count({scope,id}))return;
         for(auto& job:queued){
@@ -161,7 +165,6 @@ public:
                 return;
             }
         }
-        pruneStaleLocked();
         if(queued.size()>=maxPending){
             size_t worstIdx=0;
             int worstFrame=INT_MAX;
@@ -174,11 +177,11 @@ public:
             if(priorityFrame<=worstFrame)return;
             queued.erase(queued.begin()+worstIdx);
         }
-        queued.push_back({scope,owner,priorityFrame,id,std::move(face),sample,width,height,em});
+        queued.push_back({scope,owner,priorityFrame,id,sample,toWide,width,height,em});
         changed.notify_one();
     }
     std::optional<Sample> request(uint64_t ticket,int currentFrame,const std::string& id,
-                                  std::wstring face,const std::wstring& sample,int width,int height,float em){
+                                  std::wstring (*toWide)(std::string_view),const std::wstring& sample,int width,int height,float em){
         std::lock_guard guard(lock);
         if(ticket!=scope)return {};
         frame=currentFrame;
@@ -186,16 +189,16 @@ public:
             auto result=std::move(found->second);ready.erase(found);
             return result;
         }
-        enqueueLocked(currentFrame,id,std::move(face),sample,width,height,em);
+        enqueueLocked(currentFrame,id,toWide,sample,width,height,em);
         return {};
     }
     void prefetch(uint64_t ticket,int currentFrame,const std::string& id,
-                  std::wstring face,const std::wstring& sample,int width,int height,float em){
+                  std::wstring (*toWide)(std::string_view),const std::wstring& sample,int width,int height,float em){
         std::lock_guard guard(lock);
         if(ticket!=scope)return;
         if(ready.find(id)!=ready.end())return;
         // Lower priority than currently visible rows so visible samples always win.
-        enqueueLocked(currentFrame-1,id,std::move(face),sample,width,height,em);
+        enqueueLocked(currentFrame-1,id,toWide,sample,width,height,em);
     }
 };
 

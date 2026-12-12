@@ -1150,11 +1150,12 @@ class GradientEditor:
         return {'message': '渐变编辑已打开'}
 
     async def save(self, value):
-        if value != self.draft:
-            self.draft = value
-            self.draft_dirty = True
-            if self.draft_timer:self.draft_timer.cancel()
-            self.draft_timer = asyncio.get_running_loop().call_later(.3, self.schedule_flush)
+        if value == self.draft:return False
+        self.draft = value
+        self.draft_dirty = True
+        if self.draft_timer:self.draft_timer.cancel()
+        self.draft_timer = asyncio.get_running_loop().call_later(.3, self.schedule_flush)
+        return True
 
     def schedule_flush(self):
         self.draft_timer = None
@@ -1239,8 +1240,7 @@ class GradientEditor:
                     self.phase = 'closed'
                 await self.flush_draft()
                 return
-            changed = value != self.draft
-            await self.save(value)
+            changed = await self.save(value)
             commit = action == 'gradient.apply'
             if commit or acknowledge_css or args.get('pointerReleased') or not self.in_scope():await self.flush_draft()
             if not self.in_scope() and not commit:
