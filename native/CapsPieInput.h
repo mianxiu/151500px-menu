@@ -29,7 +29,7 @@ static int holdActionAt(POINT point) {
     if(panelKind==1 && canExecute() && PtInRect(&tableToolRow,point))return tableToolAction;
     if(toolEnabled(1) && PtInRect(&toolRow,point))return 71;
     if(!gradientLaunching && gradientMapMenuTarget() && PtInRect(&gradientMapToolRow,point))return gradientMapToolAction;
-    for(int i=0;i<int(capsRows.size());++i)if(capsEnabled(i) && PtInRect(&capsRows[i],point)){
+    for(int i=showHeldShortcuts()?0:capsBottomCount();i<int(capsRows.size());++i)if(capsEnabled(i) && PtInRect(&capsRows[i],point)){
         if(capsDividerAt(i,point))return -1;
         return 40+i;
     }
@@ -50,6 +50,7 @@ static int holdActionAt(POINT point) {
     return -1;
 }
 static void setHoldMode(bool enabled) {
+    capsTrigger=false;
     gradientMapMenuEpoch=0;
     globalSettings.visible=globalSettings.pending=globalSettings.saved=false;
     gradientOffered=gradientLaunching=gradientOfferFailed=false;
@@ -82,6 +83,7 @@ static void applyMenuOpenFlags(WPARAM wp,LPARAM lp) {
     tableSourceLayer=textSourceLayer && (wp&(1ull<<60))!=0;
     quickMask=static_cast<unsigned>((wp>>32)&127);
     contextMode=(wp&8)!=0;menuEpoch=lp;setHoldMode((wp&16)!=0);
+    capsTrigger=(wp&(1ull<<61))!=0;
     if(wp&(1ull<<59)){
         clipboardChoice.waiting=true;
         shapeEditor.prepare(Json{{"available",false}});

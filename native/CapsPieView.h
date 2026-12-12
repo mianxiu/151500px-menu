@@ -266,6 +266,7 @@ static const char* actionTipText(int action) {
     }
     if(action>=200 && action<200+shapeTipCount)return action==207 && shapeEditor.copiedAt && GetTickCount64()-shapeEditor.copiedAt<900?"已复制Hex颜色":shapeTipNames[action-200];
     if(action>=recentActionBase && action<recentActionBase+int(recentTips.size()) && panelKind==4)return recentTips[action-recentActionBase].c_str();
+    if(action>=40 && action<40+capsBottomCount() && !showHeldShortcuts())return nullptr;
     if(action>=40 && action<40+int(capsRows.size()))return capsLabels[action-40];
     if(action>=32 && action<39)return quickLabels[action-32];
     if(action>=4 && action<4+labelCount)return labelColors[action-4].name;
@@ -615,7 +616,7 @@ static void drawCapsBar() {
         }
         MenuControls::outline(d,{left,y},{left+total,y+height},scale);
     };
-    drawGroup(0,capsBottomCount()-1,0,rowVisible(1)?holdRows[1].bottom+menuControlPadding*scale:pieCenter.y+107*scale);
+    if(showHeldShortcuts())drawGroup(0,capsBottomCount()-1,0,rowVisible(1)?holdRows[1].bottom+menuControlPadding*scale:pieCenter.y+107*scale);
     if(individualSmartReady && panelKind!=3 && layerCount && layerKind){
         const float right=holdRows[1].left-quickGroupGap*scale;
         const auto& mask=shapeEditor.maskBounds;

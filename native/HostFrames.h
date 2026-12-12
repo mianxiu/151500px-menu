@@ -404,6 +404,7 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 if(layerPixelPreviewReady(previewCapability))throw std::runtime_error("Missing matrix field enabled search preview");
                 {
                     const bool oldCaps=capsReady,oldAware=layerAware;capsReady=layerAware=true;
+                    capsTrigger=true;
                     labelCount=8;redrawPresets();const auto legacy=holdRows[1],bar=capsRows[0];
                     labelCount=12;redrawPresets();
                     if(holdRows[1].left!=legacy.left || holdRows[1].right!=legacy.right || std::abs(holdRows[1].top+holdRows[1].bottom-legacy.top-legacy.bottom)>1 ||
@@ -411,7 +412,7 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                        capsRows[0].top<=bar.top || capsRows[0].top<holdRows[1].bottom+menuControlPadding*scale-1 || (footerBounds.w>footerBounds.y && footerBounds.y<=capsRows[0].bottom) ||
                        holdRows[1].right+menuControlPadding*scale>quickRows[0].left)
                         throw std::runtime_error("Three-row palette overlaps controls or moves its existing anchor: "+Json{{"bounds",{holdRows[1].top,holdRows[1].bottom,legacy.top,legacy.bottom}},{"bar",{capsRows[0].top,bar.top,capsRows[0].bottom}},{"footer",footerBounds.y},{"side",{holdRows[1].right,quickRows[0].left}},{"scale",scale}}.dump());
-                    capsReady=oldCaps;layerAware=oldAware;
+                    capsTrigger=false;capsReady=oldCaps;layerAware=oldAware;
                 }
                 labelCount=12;redrawPresets();pinned=true;
                 for(int i=0;i<labelCount;++i) {

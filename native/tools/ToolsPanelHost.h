@@ -440,7 +440,8 @@ struct MenuToolsPanel {
         nextCharacterStyles=std::move(state.typingStyles);nextCharacterAt=state.typingAt;
         draftList=std::move(state.list);draftListChanged=state.listChanged;
         if(draftList.is_object())syncListControls(draftList);
-        listAutoApplyPending=false;listPreserveFocus=false;
+        else if(draftListChanged)listMode=2;
+        listAutoApplyPending=false;listPreserveFocus=false;listReflowGeneration=-1;
         findSourceOrigins=std::move(state.sourceOrigins);findOriginAnchor=draft;
         selectionStart=selectionEnd=cursorPos=std::min(cursorPos,int(state.text.size()));
         while(cursorPos>0 && (static_cast<unsigned char>(draft[cursorPos])&0xc0)==0x80)--cursorPos;
@@ -482,11 +483,14 @@ struct MenuToolsPanel {
     Json styleChanges()const;
     void restoreList(const Json& value);
     void syncListControls(const Json& value);
-    void scheduleLiveList(bool preserveFocus,double delay=0.0);
+    void scheduleLiveList(bool preserveFocus,double delay=0.0,bool afterEdit=false);
+    void applyScheduledList();
     static bool lineHasListMarker(std::string_view line);
     static bool draftNeedsListSync(std::string_view before,std::string_view after);
     bool handleListMarkerBackspace(std::string_view oldText,std::string_view newText,int first,int last);
     bool listAutoApplyPending=false,listPreserveFocus=false;
+    int listReflowGeneration=-1;
+    bool listIndented=false;
     double listAutoApplyAt=0;
     int listMarker=0,listNumbering=0,indentCommand=0,selectionStart=0,selectionEnd=0,lastSelectionStart=0,lastSelectionEnd=0,cursorPos=0,draftBufferId=0;
     bool restoreDraftFocus=false;
@@ -564,9 +568,7 @@ struct MenuToolsPanel {
             if(!result.error.empty()){panel.error=result.error;requireText(panel.error);}
             else if(result.text!=data->Buf){
                 data->DeleteChars(0,data->BufTextLen);data->InsertChars(0,result.text.c_str());data->SelectionStart=result.start;data->SelectionEnd=result.end;data->CursorPos=result.cursor;
-                if(panel.mode=="typeset" && panel.listParagraphsManaged()){
-                    panel.listAutoApplyPending=true;panel.listAutoApplyAt=ImGui::GetTime();panel.listPreserveFocus=false;
-                }
+                panel.listIndented=true;
             }
         }
         const bool selectionChanged=panel.selectionStart!=data->SelectionStart || panel.selectionEnd!=data->SelectionEnd;
@@ -933,7 +935,7 @@ struct MenuToolsPanel {
             grouping[0]=0;splitLayout=source.find_first_of("\r\n")==std::string::npos?1:0;regroup();requireText(source);requireText(layerName);
             scopedStyles=false;setDraft(sourceDisplay);
             loadStyleRanges(result.value("style_ranges",Json(nullptr)));
-            draftList=nullptr;draftListChanged=false;
+            draftList=result.value("list_options",Json(nullptr));draftListChanged=false;
             if(result.contains("scoped_list_options"))restoreList(result.at("scoped_list_options"));
             else if(result.contains("list_options"))restoreList(result.at("list_options"));
             if(result.contains("list_warning")){error=result.at("list_warning").get<std::string>();requireText(error);}

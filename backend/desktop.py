@@ -2067,6 +2067,8 @@ class Desktop:
         if hold:
             flags |= (min(65534,anchor)+1)<<40 | int(editor_right)<<56
             flags |= int(self.settings.get('gradient_direct_overlay', True))<<57
+            if (self.settings.get('shortcuts') or {}).get('toggle') == 'capslock':
+                flags |= 1<<61
         if clipboard_only:flags |= 1<<59
         envelope={'epoch':self.menu_epoch,'flags':flags}
         if not clipboard_only:

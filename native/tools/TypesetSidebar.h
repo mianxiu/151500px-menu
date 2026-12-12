@@ -27,7 +27,15 @@ inline void MenuToolsPanel::restoreList(const Json& value) {
     textTab=4;
 }
 
-inline void MenuToolsPanel::scheduleLiveList(bool preserveFocus,double delay) {
+inline void MenuToolsPanel::applyScheduledList(){
+    // Only fold renumbering into the exact edit that requested it.
+    const bool reflow=listReflowGeneration==draftGeneration;
+    listAutoApplyPending=false;
+    applyToTextFrame(4);
+    listReflowGeneration=reflow?draftGeneration:-1;
+}
+
+inline void MenuToolsPanel::scheduleLiveList(bool preserveFocus,double delay,bool afterEdit) {
     if(scopedListSaved || !draft[0])return;
     if(listMode==0 && listMarker==6 && !listCustom[0])return;
     if(listMode==1){
@@ -35,9 +43,9 @@ inline void MenuToolsPanel::scheduleLiveList(bool preserveFocus,double delay) {
         if(end==listStart || *end!='\0' || n<1 || n>9999)return;
     }
     listPreserveFocus=preserveFocus;
+    listReflowGeneration=afterEdit?draftGeneration:-1;
     if(delay<=0.0 && !pending && !composingText() && kerningEdits.empty()){
-        listAutoApplyPending=false;
-        applyToTextFrame(4);
+        applyScheduledList();
     }else{
         listAutoApplyPending=true;
         listAutoApplyAt=ImGui::GetTime()+delay;
@@ -297,10 +305,16 @@ inline void MenuToolsPanel::continueTextResult(bool keepTool,bool focusDraft){
         Json nextList=nullptr;
         if(listMode!=2){
             nextList=Json::object();
-            for(const char* key:{"kind","marker","custom_marker","numbering","start"})nextList[key]=params.at(key);
+            for(const char* key:{"kind","marker","custom_marker","numbering"})nextList[key]=params.at(key);
+            // The preview accepts text input. History and saved list controls use integers.
+            nextList["start"]=listMode==1?int(std::strtol(listStart,nullptr,10)):1;
         }
         const bool nextChanged=nextList.is_object() || managedList;
-        if(value!=draft || draftList!=nextList || draftListChanged!=nextChanged)checkpointDraft();
+        if(listReflowGeneration!=draftGeneration && (value!=draft || draftList!=nextList || draftListChanged!=nextChanged)){
+            checkpointDraft();
+            if(mode=="typeset" || scopedStyles)undoDrafts.back().textSelection=std::array<int,3>{selectionStart,selectionEnd,cursorPos};
+        }
+        listReflowGeneration=-1;
         draftList=std::move(nextList);
         draftListChanged=nextChanged;
     }else if(value!=draft)checkpointDraft();
@@ -516,8 +530,7 @@ inline void MenuToolsPanel::drawListStyle(float scale,bool unified){
     if(unified)MenuControls::sectionHeading("列表",scale);
     if(unified){
         if(listAutoApplyPending && !pending && !composingText() && kerningEdits.empty() && ImGui::GetTime()>=listAutoApplyAt){
-            listAutoApplyPending=false;
-            applyToTextFrame(4);
+            applyScheduledList();
         }
         const bool listActive=listParagraphsManaged() || (directTextTool==4 && listMode!=2);
         const bool canEditList=!scopedListSaved && draft[0] && !(pending && !tableReadPending()) && !composingText() && kerningEdits.empty();
@@ -556,10 +569,11 @@ inline void MenuToolsPanel::drawListStyle(float scale,bool unified){
                 if(!changed.error.empty()){error=changed.error;requireText(error);}
                 else if(changed.text!=draft && changed.text.size()<sizeof(draft)){
                     checkpointDraft();++draftBufferId;
+                    undoDrafts.back().textSelection=std::array<int,3>{selectionStart,selectionEnd,cursorPos};
                     std::snprintf(draft,sizeof(draft),"%s",changed.text.c_str());
                     selectionStart=changed.start;selectionEnd=changed.end;cursorPos=changed.cursor;
                     changedText();
-                    scheduleLiveList(false);
+                    scheduleLiveList(false,0.0,true);
                 }
             }
             ImGui::EndDisabled();

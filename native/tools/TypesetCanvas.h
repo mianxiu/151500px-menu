@@ -996,6 +996,10 @@ inline bool MenuToolsPanel::editDraftWidget(float scale,const Draw& drawInput,in
     const bool liveList=mode=="typeset" && group<0 && !scopedListSaved && localListRange[0]<0 &&
         textTab!=3 && listParagraphsManaged() && listMode!=2;
     const std::string prevSnapshot=liveList?std::string(draft):std::string();
+    const std::array<int,3> priorSelection=active?
+        std::array<int,3>{state->GetSelectionStart(),state->GetSelectionEnd(),state->GetCursorPos()}:
+        std::array<int,3>{selectionStart,selectionEnd,cursorPos};
+    listIndented=false;
     const bool edited=drawInput();
     const bool focused=ImGui::IsItemActive();
     if(scopedStyles && ImGui::IsItemVisible() && !(GImGui->CurrentItemFlags&ImGuiItemFlags_Disabled)){
@@ -1019,8 +1023,10 @@ inline bool MenuToolsPanel::editDraftWidget(float scale,const Draw& drawInput,in
             newText.substr(0,at)==oldText.substr(0,at) && newText.substr(at+added)==oldText.substr(at) &&
             newText.substr(at,added).find_first_of("\r\n\t")==std::string_view::npos;
         const double now=ImGui::GetTime();
-        if(!typing || typingWidget!=id || typingCaret!=first || now-typingTime>=.6)
+        if(!typing || typingWidget!=id || typingCaret!=first || now-typingTime>=.6){
             checkpointDraft(group>=0?nullptr:styleAnchor.c_str());
+            if(liveList)undoDrafts.back().textSelection=priorSelection;
+        }
         typingWidget=typing?id:0;typingCaret=first+added;typingTime=now;
         if(group>=0 && edited)replaceGroupText(group,groupBuffer.data());
         changedText();
@@ -1028,7 +1034,7 @@ inline bool MenuToolsPanel::editDraftWidget(float scale,const Draw& drawInput,in
             applyClipboardStyles(clip.styles,first,int(clip.text.size()),false);
         if(liveList && draft[0]){
             const bool handledBackspace=edited && handleListMarkerBackspace(prevSnapshot,draft,first,last);
-            if(handledBackspace || draftNeedsListSync(prevSnapshot,draft))scheduleLiveList(false,0.0);
+            if(listIndented || handledBackspace || draftNeedsListSync(prevSnapshot,draft))scheduleLiveList(false,0.0,true);
         }
     }
     if(!edited && typingWidget==id && (!focused || selectionStart!=selectionEnd || cursorPos!=typingCaret))typingWidget=0;
@@ -1066,6 +1072,7 @@ inline bool MenuToolsPanel::editDraftWidget(float scale,const Draw& drawInput,in
             const int styleAt=lo==end && lo>start?int(ImTextFindPreviousUtf8Codepoint(draft,draft+lo)-draft):lo;
             const auto target=plain?clipboardStyles(styleAt,styleAt+1):TextStyleDraft::Runs{};
             checkpointDraft();
+            if(liveList)undoDrafts.back().textSelection=std::array<int,3>{selectionStart,selectionEnd,cursorPos};
             if(group>=0){
                 replaceGroupText(group,std::string_view(next).substr(start,end-start-(hi-lo)+normalized.size()));
                 focusGroupAfterPaste=group;
@@ -1076,7 +1083,7 @@ inline bool MenuToolsPanel::editDraftWidget(float scale,const Draw& drawInput,in
             ++draftBufferId;restoreDraftFocus=group<0;ImGui::CloseCurrentPopup();
             if(mode=="typeset" && group<0 && !scopedListSaved && localListRange[0]<0 &&
                textTab!=3 && listParagraphsManaged() && listMode!=2 && draft[0])
-                scheduleLiveList(false,0.0);
+                scheduleLiveList(false,0.0,true);
         }
         ImGui::EndPopup();
     }

@@ -3329,6 +3329,15 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         menuEpoch=originalEpoch;layerKind=2;testedActions.resize(actionCount);
     }
     setHoldMode(true);shapePanelOpen=true;holdMoved=true;numberFrame(ImGuiKey_None,false);
+    if(!IsRectEmpty(&capsRows[0]))throw std::runtime_error("Non-Caps trigger displayed the shortcut row");
+    capsTrigger=true;numberFrame(ImGuiKey_None,false);
+    const auto shortcut=capsRows[0];
+    pinned=true;
+    if(holdActionAt({(shortcut.left+shortcut.right)/2,(shortcut.top+shortcut.bottom)/2})==40 || actionTipText(40))
+        throw std::runtime_error("Pinned menu retained shortcut hit or tip before redraw");
+    numberFrame(ImGuiKey_None,false);
+    for(int i=0;i<capsBottomCount();++i)if(!IsRectEmpty(&capsRows[i]))throw std::runtime_error("Pinned menu retained shortcut row");
+    pinned=false;numberFrame(ImGuiKey_None,false);
     auto* shortcutFont=menuFont(MenuTextRole::Shortcut);
     for(int i=0;i<7;++i){
         const auto r=capsRows[i];POINT centre={(r.left+r.right)/2,(r.top+r.bottom)/2};
@@ -3354,7 +3363,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         finishHold({(r.left+r.right)/2,(r.top+r.bottom)/2});
         if(testedActions.size()!=before+1 || testedActions.back()!=capsActions[i])
             throw std::runtime_error("Upper step gesture must dispatch once");
-        setHoldMode(true);shapePanelOpen=true;holdMoved=true;numberFrame(ImGuiKey_None,false);
+        setHoldMode(true);capsTrigger=true;shapePanelOpen=true;holdMoved=true;numberFrame(ImGuiKey_None,false);
     }
     const auto capsRect=capsRows[0];const auto count=testedActions.size();
     renderedHit=40;holdFinished=false;finishHold({(capsRect.left+capsRect.right)/2,(capsRect.top+capsRect.bottom)/2});
@@ -3550,6 +3559,34 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         for(int mode=0;mode<3;++mode){menuTools.listMode=mode;const auto params=menuTools.textParams();if(params.at("operation")!="list" || params.at("kind")!=listKinds[mode])throw std::runtime_error("List operation parameters lost");}
         const Json savedList={{"kind","numbered"},{"marker","custom"},{"custom_marker","✓"},{"numbering","hierarchical"},{"start",7}};
         menuTools.restoreList(savedList);
+        {
+            auto history=std::make_unique<MenuToolsPanel>();
+            auto& h=*history;
+            h.mode="typeset";h.managedList=true;h.draftList=savedList;h.restoreList(savedList);
+            h.setDraft("7.\t甲\n8.\t乙");
+            h.selectionStart=3;h.cursorPos=h.selectionEnd=6;
+            h.listMode=0;h.listMarker=1;h.resultValue="•\t甲\n•\t乙";h.continueTextResult();
+            h.textTab=4;h.listMode=1;h.listNumbering=0;
+            std::snprintf(h.listStart,sizeof(h.listStart),"12");
+            h.resultValue="12.\t甲\n13.\t乙";h.continueTextResult();
+            h.checkpointDraft();h.setDraft("12.\t甲\n新\n13.\t乙");
+            h.textTab=4;h.listReflowGeneration=h.draftGeneration;
+            h.resultValue="12.\t甲\n13.\t新\n14.\t乙";h.continueTextResult();
+            if(h.undoDrafts.size()!=3)throw std::runtime_error("List renumbering created an intermediate history state");
+            h.restoreDraft(false);
+            if(std::string(h.draft)!="12.\t甲\n13.\t乙" || h.listMode!=1 || std::string(h.listStart)!="12")
+                throw std::runtime_error("List edit undo lost original numbering");
+            h.restoreDraft(false);
+            if(h.listMode!=0 || h.listMarker!=1 || std::string(h.draft)!="•\t甲\n•\t乙")
+                throw std::runtime_error("Undo lost bullet controls");
+            h.restoreDraft(false);
+            if(h.draftListChanged || h.listMode!=1 || h.listNumbering!=7 || std::string(h.listStart)!="7" ||
+               h.selectionStart!=3 || h.selectionEnd!=6 || h.cursorPos!=6 || std::string(h.draft)!="7.\t甲\n8.\t乙")
+                throw std::runtime_error("Undo lost original saved list or selection");
+            for(int i=0;i<3;++i)h.restoreDraft(true);
+            if(std::string(h.draft)!="12.\t甲\n13.\t新\n14.\t乙" || h.listMode!=1 || h.listNumbering!=0 ||
+               std::string(h.listStart)!="12" || !h.redoDrafts.empty())throw std::runtime_error("List redo diverged");
+        }
         if(menuTools.textTab!=4 || menuTools.listMode!=1 || menuTools.listMarker!=6 || menuTools.listNumbering!=7 || std::string(menuTools.listStart)!="7" || std::string(menuTools.listCustom)!="✓")throw std::runtime_error("Saved list options were not restored");
         menuTools.draftList=savedList;menuTools.draftListChanged=true;menuTools.textTab=0;
         if(menuTools.textParams().at("list_options")!=savedList)throw std::runtime_error("Continuing a list draft dropped options");

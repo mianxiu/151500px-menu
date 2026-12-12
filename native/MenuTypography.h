@@ -22,8 +22,7 @@ static int menuTipFontPixels(int dpi) {
     return MulDiv(int(menuFontEms[menuFontIndex(MenuTextRole::Secondary)]),dpi,96);
 }
 static int menuShortcutTipFontPixels(int dpi) {
-    const float em=std::max(8.5f,menuFontEms[menuFontIndex(MenuTextRole::Shortcut)]-1.f);
-    return std::max(9,int(std::lround(em*dpi/96.f)));
+    return MulDiv(int(menuFontEms[menuFontIndex(MenuTextRole::Shortcut)]),dpi,96);
 }
 static HFONT createMenuTipFont(int pixels) {
     return CreateFontW(-pixels,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,

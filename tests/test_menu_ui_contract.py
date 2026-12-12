@@ -41,10 +41,15 @@ class MenuUiContractTests(unittest.TestCase):
         self.assertIn('MenuTextRole::Shortcut',typography)
         host=(ROOT/'native/CapsPieView.h').read_text('utf-8')
         self.assertIn('MenuTextRole::Shortcut',host)
+        tip=(ROOT/'native/ShortcutCornerTip.h').read_text('utf-8')
+        for token in ('menuShortcutTipFontPixels', 'ImGuiCol_Button', 'ImGuiCol_Border', 'figmaCornerRadius', 'HTTRANSPARENT'):
+            self.assertIn(token,tip)
+        self.assertNotIn('menuTipBackground',tip)
         metrics=(ROOT/'native/MenuUiMetrics.h').read_text('utf-8')
         for name in ('menuShortcutHeight','menuShortcutMinWidth','menuShortcutTextInset'):
             self.assertIn(name,metrics)
             self.assertIn(name,host)
+            self.assertIn(name,tip)
 
     def test_native_views_cannot_choose_fixed_fonts_or_local_text_scales(self):
         for path in [*NATIVE.iterdir(),*tools_panel_sources()]:

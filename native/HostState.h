@@ -101,6 +101,8 @@ static int pieAnchorX=-1;
 static bool shapePanelRight=false;
 static bool pieReady=false;
 static bool pinned=false;
+static bool capsTrigger=false;
+static bool showHeldShortcuts(){return holdMode && capsTrigger && !pinned && !holdFinished;}
 static LPARAM menuEpoch=0;
 struct ShapeExpansion {
     LPARAM epoch=0;

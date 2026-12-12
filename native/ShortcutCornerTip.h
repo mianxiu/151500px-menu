@@ -5,7 +5,9 @@ class ShortcutCornerTip {
     inline static HWND tip=nullptr,owner=nullptr;
     inline static HFONT font=nullptr;
     inline static int fontPixels=0;
-    inline static int currentDpi=96;
+    inline static int stroke=1,diameter=0;
+    inline static std::vector<RECT> cells;
+    inline static COLORREF surface=0,border=0,ink=0;
     inline static std::vector<std::wstring> items;
     static std::wstring toWide(const std::string& text){
         if(text.empty())return {};
@@ -37,14 +39,11 @@ class ShortcutCornerTip {
         }
         return result;
     }
-    static COLORREF dividerColor(){
-        const COLORREF bg=menuTipBackground&0xffffff;
-        const COLORREF fg=menuTipText&0xffffff;
-        const auto mix=[](BYTE a,BYTE b){return BYTE((int(a)*68+int(b)*32)/100);};
-        return RGB(mix(GetRValue(bg),GetRValue(fg)),mix(GetGValue(bg),GetGValue(fg)),mix(GetBValue(bg),GetBValue(fg)));
+    static COLORREF color(ImGuiCol slot){
+        return ImGui::ColorConvertFloat4ToU32(ImGui::GetStyleColorVec4(slot))&0xffffff;
     }
     static bool foreground(){return owner && GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==owner && IsWindowEnabled(owner);}
-    static void place(){
+    static void place(bool refresh=false){
         if(!tip)return;
         if(!foreground() || items.empty()){ShowWindow(tip,SW_HIDE);return;}
         RECT canvas{};
@@ -59,38 +58,54 @@ class ShortcutCornerTip {
         }
         const float scale=ImGui_ImplWin32_GetDpiScaleForHwnd(owner);
         const int dpi=int(std::lround(scale*96));
-        currentDpi=dpi;
         const int margin=int(std::lround(MenuControls::PanelStyle::padding(scale)));
-        const int padX=std::max(6,MulDiv(8,dpi,96));
-        const int sepGap=std::max(5,MulDiv(6,dpi,96));
-        const int sepW=std::max(1,MulDiv(1,dpi,96));
+        const int maxWidth=std::max(1,int(canvas.right-canvas.left)-2*margin);
         const int em=menuShortcutTipFontPixels(dpi);
         if(!font || em!=fontPixels){
             if(font)DeleteObject(font);
             fontPixels=em;font=createMenuTipFont(em);
         }
-        HDC dc=GetDC(tip);auto old=SelectObject(dc,font);
-        int totalTextW=0,maxTextH=0;
-        for(size_t i=0;i<items.size();++i){
-            SIZE sz{};
-            GetTextExtentPoint32W(dc,items[i].c_str(),int(items[i].size()),&sz);
-            totalTextW+=int(sz.cx);
-            if(int(sz.cy)>maxTextH)maxTextH=int(sz.cy);
-            if(i+1<items.size())totalTextW+=2*sepGap+sepW;
+        const int pad=std::max(margin,int(std::lround(menuShortcutTextInset*scale)));
+        const int minimum=int(std::lround(menuShortcutMinWidth*scale));
+        const int line=std::max(1,int(std::lround(menuControlBorder*scale)));
+        const int round=int(std::lround(2*figmaCornerRadius*scale));
+        const auto bg=color(ImGuiCol_Button),edge=color(ImGuiCol_Border),fg=color(ImGuiCol_Text);
+        static int previousWidth=0,previousDpi=0,previousEm=0;
+        if(refresh || maxWidth!=previousWidth || dpi!=previousDpi || em!=previousEm ||
+           surface!=bg || border!=edge || ink!=fg){
+            surface=bg;border=edge;ink=fg;stroke=line;diameter=round;
+            previousWidth=maxWidth;previousDpi=dpi;previousEm=em;
+            cells.clear();
+            HDC dc=GetDC(tip);auto old=SelectObject(dc,font);
+            int height=int(std::lround(menuShortcutHeight*scale));
+            for(const auto& item:items){
+                SIZE sz{};
+                GetTextExtentPoint32W(dc,item.c_str(),int(item.size()),&sz);
+                height=std::max(height,int(sz.cy)+2*stroke);
+                cells.push_back({0,0,std::min(maxWidth,std::max(minimum,int(sz.cx)+2*pad)),0});
+            }
+            SelectObject(dc,old);ReleaseDC(tip,dc);
+            int x=0,y=0;
+            for(auto& cell:cells){
+                if(x+cell.right>maxWidth){x=0;y+=height;}
+                cell.left=x;cell.top=y;cell.right+=x;cell.bottom=y+height;
+                x=cell.right;
+            }
+            refresh=true;
         }
-        SelectObject(dc,old);ReleaseDC(tip,dc);
-        const int maxWidth=std::max(120,int(canvas.right-canvas.left)-2*margin);
-        const int w=std::min(totalTextW+2*padX,maxWidth);
-        const int h=std::max(maxTextH+MulDiv(8,dpi,96),MulDiv(20,dpi,96));
-        const int x=std::max(int(canvas.left)+margin,int(canvas.right)-w-margin);
+        int w=0;
+        for(const auto& cell:cells)w=std::max(w,int(cell.right));
+        const int h=cells.back().bottom;
+        const int x=int(canvas.right)-w-margin;
         const int y=std::max(int(canvas.top)+margin,int(canvas.bottom)-h-margin);
         RECT rect{};GetWindowRect(tip,&rect);
-        if(w!=rect.right-rect.left || h!=rect.bottom-rect.top){
-            int r=MulDiv(int(figmaCornerRadius*1.5f),dpi,96);
-            SetWindowRgn(tip,CreateRoundRectRgn(0,0,w+1,h+1,r,r),FALSE);
+        if(refresh){
+            HRGN region=CreateRoundRectRgn(0,0,w+1,h+1,diameter,diameter);
+            if(!SetWindowRgn(tip,region,FALSE))DeleteObject(region);
         }
-        SetWindowPos(tip,HWND_TOP,x,y,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-        InvalidateRect(tip,nullptr,FALSE);
+        if(refresh || x!=rect.left || y!=rect.top || !IsWindowVisible(tip))
+            SetWindowPos(tip,HWND_TOP,x,y,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        if(refresh)InvalidateRect(tip,nullptr,FALSE);
     }
     static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         switch(msg){
@@ -100,32 +115,21 @@ class ShortcutCornerTip {
         case WM_ERASEBKGND:return 1;
         case WM_PAINT:{
             PAINTSTRUCT ps{};auto dc=BeginPaint(hwnd,&ps);RECT r{};GetClientRect(hwnd,&r);
-            SetDCBrushColor(dc,menuTipBackground&0xffffff);FillRect(dc,&r,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-            auto old=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,menuTipText&0xffffff);
-            const int padX=std::max(6,MulDiv(8,currentDpi,96));
-            const int sepGap=std::max(5,MulDiv(6,currentDpi,96));
-            const int sepW=std::max(1,MulDiv(1,currentDpi,96));
-            const int height=r.bottom-r.top;
-            const int sepH=std::max(8,int(std::lround(height*0.48f)));
-            const int sepTop=(height-sepH)/2;
-            const COLORREF sepColor=dividerColor();
-            int x=r.left+padX;
-            const int limit=r.right-padX;
-            for(size_t i=0;i<items.size() && x<limit;++i){
-                SIZE sz{};
-                GetTextExtentPoint32W(dc,items[i].c_str(),int(items[i].size()),&sz);
-                const int avail=limit-x;
-                const int drawW=std::min(int(sz.cx),avail);
-                RECT cell{x,r.top,x+drawW,r.bottom};
-                DrawTextW(dc,items[i].c_str(),int(items[i].size()),&cell,DT_SINGLELINE|DT_LEFT|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
-                x+=drawW;
-                if(i+1<items.size() && x+sepGap+sepW+sepGap<limit){
-                    x+=sepGap;
-                    RECT bar{x,sepTop,x+sepW,sepTop+sepH};
-                    SetDCBrushColor(dc,sepColor);
-                    FillRect(dc,&bar,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-                    x+=sepW+sepGap;
+            auto brush=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+            SetDCBrushColor(dc,surface);FillRect(dc,&r,brush);
+            SetDCBrushColor(dc,border);
+            HRGN region=CreateRoundRectRgn(0,0,r.right+1,r.bottom+1,diameter,diameter);
+            FrameRgn(dc,region,brush,stroke,stroke);DeleteObject(region);
+            auto old=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,ink);
+            for(size_t i=0;i<items.size() && i<cells.size();++i){
+                RECT cell=cells[i];
+                if(cell.left){
+                    RECT rule{cell.left,cell.top,cell.left+stroke,cell.bottom};FillRect(dc,&rule,brush);
+                }else if(cell.top){
+                    RECT rule{0,cell.top,r.right,cell.top+stroke};FillRect(dc,&rule,brush);
                 }
+                if(i+1==cells.size() || !cells[i+1].left)cell.right=r.right;
+                DrawTextW(dc,items[i].c_str(),-1,&cell,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
             }
             SelectObject(dc,old);EndPaint(hwnd,&ps);return 0;
         }}
@@ -155,8 +159,8 @@ public:
             wc.lpszClassName=L"PhotoshopMenuShortcutCornerTip";RegisterClassW(&wc);
             tip=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_LAYERED,
                 wc.lpszClassName,L"",WS_POPUP,0,0,1,1,owner,nullptr,wc.hInstance,nullptr);
-            if(tip)SetLayeredWindowAttributes(tip,0,BYTE(menuTipBackground>>IM_COL32_A_SHIFT),LWA_ALPHA);
+            if(tip)SetLayeredWindowAttributes(tip,0,255,LWA_ALPHA);
         }
-        if(tip){place();SetTimer(tip,1,300,nullptr);}
+        if(tip){place(true);SetTimer(tip,1,300,nullptr);}
     }
 };
