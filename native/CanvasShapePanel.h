@@ -103,7 +103,7 @@ struct CanvasShapePanel {
     void positionDock(){
         if(!current() || !loaded || !IsWindowVisible(window) || !shapeToolsEnabled())return;
         POINT cursor{};
-        if(!GetCursorPos(&cursor))return;
+        if(!GetCursorPos(&cursor) || PointerSeam::transient(cursor))return;
         const auto owner=GetWindow(window,GW_OWNER),fg=GetForegroundWindow();
         if(!owner || (fg!=owner && fg!=window))return;
         RECT frame{};
@@ -290,7 +290,7 @@ struct CanvasShapePanel {
             if(!gradient() || !current()){publishExit(false);return;}
         }else drawCompact(pos,size,pad,gap,h);
         POINT point{};
-        if(!GetCursorPos(&point))return;
+        if(!GetCursorPos(&point) || PointerSeam::transient(point)){publishExit(false);return;}
         const auto fg=GetForegroundWindow(),owner=GetWindow(window,GW_OWNER);
         const bool foreground=fg==window || (owner && fg==owner && IsWindowEnabled(owner));
         const bool blocked=ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) || paints.gradientDragging || ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput ||

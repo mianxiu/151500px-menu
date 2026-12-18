@@ -298,6 +298,7 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
         if(click){
             if(!ClientToScreen(hwnd,&at))return 0;
         }else if(!GetCursorPos(&at))return 0;
+        if(!click && PointerSeam::transient(at)){gradientPanel.pendingInvitation=-1;return 0;}
         if(WindowFromPoint(at)!=hwnd){gradientPointerWasOutside=true;gradientPanel.pendingInvitation=-1;return 0;}
         if(!ScreenToClient(hwnd,&at))return 0;
         const int route=gradientPanel.invitationHit(at,click,GetTickCount64());
@@ -570,6 +571,18 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     // work when the hook is being renewed or the menu receives input directly.
     static bool rightCancelOwned=false;
     if(stabilityInspection && ((msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST) || (msg>=WM_KEYFIRST && msg<=WM_KEYLAST)))return 0;
+    static PointerSeam::MenuWarp warp;
+    if(msg==WM_SHOWWINDOW || msg==WM_KILLFOCUS || msg==WM_CAPTURECHANGED ||
+       (msg>=WM_LBUTTONDOWN && msg<=WM_MOUSELAST))warp={};
+    if(msg==WM_MOUSEMOVE && !selfTest && !gradientWindow){
+        POINT at{short(LOWORD(lp)),short(HIWORD(lp))};
+        if(!wp && hwnd==window && menuEpoch && pinned && holdMode && pieReady && !holdFinished &&
+           !taskBusy && !busyFeedback && !menuTools.active && !globalSettings.visible && !clipboardChoice.active &&
+           !canvasShape.active() && !shapeEyedropActive && !shapePanelOpen && !gradientLaunching &&
+           GetForegroundWindow()==hwnd && ClientToScreen(hwnd,&at))
+            warp.observe(hwnd,menuEpoch,holdOrigin,at);
+        else warp={};
+    }
     if(msg==WM_RBUTTONUP && rightCancelOwned){rightCancelOwned=false;return 0;}
     if(!gradientWindow && editorColors.sampleWindow &&
        editorColors.message(hwnd,msg,wp,lp,menuTools.active && !holdFinished && !taskBusy && !busyFeedback &&

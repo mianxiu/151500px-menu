@@ -146,6 +146,7 @@ static void drawMenuRingOutline(ImDrawList* draw,ImVec2 center,float scale) {
     draw->AddCircle(center,12*scale,tint(ImGuiCol_Border),40,scale);
     draw->AddCircle(center,radius,tint(ImGuiCol_Border),40,scale);
 }
+#include "PointerSeam.h"
 #include "ClipboardChoicePanel.h"
 static ClipboardChoicePanel clipboardChoice;
 #include "GlobalSettingsPanel.h"

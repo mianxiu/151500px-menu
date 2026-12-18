@@ -421,6 +421,10 @@ def evaluate(source,params):
     global _evaluator
     params=parameters(params)
     if not isinstance(source,str) or units(source)>20000 or '\0' in source:raise ValueError('原文无效或超过处理上限')
+    # A wrapped paragraph already has a complete UTF-16 mapping. This uses
+    # only bounded, fixed parsing, so it need not wait for the regex/diff worker.
+    if params['operation']=='split' and params['mode'] in ('lines','literal') and 'source_origins' in params:
+        return compute(source,params)
     if not _evaluation_lock.acquire(blocking=False):raise ValueError('文字预览计算中，本次未接受')
     try:
         if params['operation'] == 'find' and not params['regex']:

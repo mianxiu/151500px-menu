@@ -155,6 +155,23 @@ class TextPlanTests(unittest.TestCase):
         self.assertEqual(self.plan('ΟΣ','lower')['value'],'ος')
         self.assertEqual(self.plan('A\rB','join',separator=' · ')['value'],'A · B')
 
+    def test_mapped_split_does_not_wait_for_regex_or_diff(self):
+        from backend.text_plan import _evaluation_lock
+        source='甲😀甲😀'
+        args=dict(revision='r',draft='甲😀\n甲😀',operation='split',mode='lines',
+                  groups='1,2',separator='\n',layout='original',source_origins=[0,1,2,3,3,4,5,6])
+        with _evaluation_lock:
+            for mode in ('lines','literal'):
+                result=evaluate(source,{**args,'mode':mode})
+                self.assertEqual(result['origins'],args['source_origins'])
+                self.assertEqual(result['breaks'],[4,7])
+            with self.assertRaisesRegex(ValueError,'超出'):
+                evaluate(source,{**args,'source_origins':[0,1,2,3,3,4,5,7]})
+            with self.assertRaisesRegex(ValueError,'计算中'):
+                evaluate(source,{**args,'mode':'regex'})
+            with self.assertRaisesRegex(ValueError,'计算中'):
+                evaluate(source,{k:v for k,v in args.items() if k!='source_origins'})
+
     def test_split_trailing_blank_line_keeps_draft_boundary(self):
         for layout in ('original','lines'):
             p=self.plan('猫\r😀\r','split',mode='lines',groups='1，2，3',separator='',layout=layout)

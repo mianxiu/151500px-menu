@@ -368,7 +368,8 @@ struct MenuToolsPanel {
         std::vector<FontSampleRaster::DraftLayout> rows;
         int generation=-1,first=-1,last=-1;
         uint64_t deviceGeneration=0;
-        float width=0,em=0;
+        float width=0,em=0,pxPerPt=0;
+        ImU32 ink=0;
         bool ready=false;
     };
     // The deferred renderer retains the address of each group's rows for one frame.
@@ -380,7 +381,7 @@ struct MenuToolsPanel {
         std::string_view text;
     };
     static int groupCallback(ImGuiInputTextCallbackData* data);
-    bool shapeGroup(GroupLayout& layout,std::array<int,2> range,float width,float em,ImU32 ink=0);
+    bool shapeGroup(GroupLayout& layout,std::array<int,2> range,float width,float em,ImU32 ink=0,float pxPerPt=0);
     std::string splitRule()const;
     ImRect splitCanvasBounds{};
     bool hasSplitFields()const;
@@ -391,7 +392,7 @@ struct MenuToolsPanel {
     void replaceSplitFields(std::vector<std::array<int,2>> ranges);
     void applyPendingSplitFields();
     void replaceGroupText(size_t index,std::string_view text);
-    void drawGroupFields(ImVec2 at,float width,float em,ImU32 ink,float scale,bool reference=false);
+    void drawGroupFields(ImVec2 at,float width,float em,ImU32 ink,float scale,bool reference=false,float sourceWidth=0);
     DraftState draftState(const char* text)const {
         DraftState state{tableSnapshot,text,styleDraft,kerningEdits,draftBoxSize,draftBoxOffset,nextCharacterStyles,nextCharacterAt,draftList,draftListChanged};
         state.origin=textOrigin;

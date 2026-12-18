@@ -748,6 +748,7 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
         const char* modes[]={"按行分组","分隔符","正则分隔"};
         if(unified){
             const bool splitActive=textTab==3;
+            const float splitTop=ImGui::GetCursorScreenPos().y;
             int toggled=-1;
             MenuControls::textSegments("##split-mode",modes,scale,
                 [&](size_t i){return splitActive && splitMode==int(i);},
@@ -776,6 +777,12 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
                 }
                 const char* layouts[]={"保留位置","逐行排列"};
                 if(MenuControls::segments("##split-layout",layouts,splitLayout,scale))updateTool();
+                if(toggled>=0){
+                    // Reveal the layout choice without scrolling the active split mode out of reach.
+                    const auto& clip=ImGui::GetCurrentWindow()->InnerClipRect;
+                    const float bottom=ImGui::GetItemRectMax().y;
+                    if(bottom>clip.Max.y && bottom-splitTop<=clip.GetHeight())ImGui::SetScrollHereY(1.f);
+                }
             }
         }else{
             if(MenuControls::segments("##split-mode",modes,splitMode,scale)){

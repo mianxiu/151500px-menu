@@ -4,6 +4,27 @@
 static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     if (testedActions.size()!=labelTestActionCount+1 || testedActions.back()!="label.red")
         throw std::runtime_error("ImGui swatch click did not dispatch immediately");
+    {
+        const RECT left{-3840,0,0,2160},middle{0,0,3840,2160},right{3840,-16,7680,2144};
+        POINT edge{},inside{};
+        using Warp=PointerSeam::MenuWarp;
+        if(!Warp::route(middle,right,{3972,608},edge,inside) || !Warp::same(inside,{3842,608}) ||
+           !Warp::route(middle,left,{-81,608},edge,inside) || !Warp::same(inside,{-3,608}) ||
+           !Warp::route(middle,{0,2160,3840,4320},{80,2200},edge,inside) || !Warp::same(inside,{80,2162}) ||
+           Warp::route(middle,right,{3841,608},edge,inside) || Warp::route(middle,right,{3972,-5},edge,inside) ||
+           Warp::route(left,right,{3972,608},edge,inside) || Warp::route(middle,middle,{800,608},edge,inside))
+            throw std::runtime_error("Pinned menu warp outside a shared edge");
+        const auto neighbor=[&](POINT p){return PtInRect(&middle,p)!=FALSE;};
+        if(!PointerSeam::atJoin({-1,642},left,neighbor) ||
+           !PointerSeam::atJoin({3840,664},right,neighbor) ||
+           !PointerSeam::atJoin({30,0},middle,[](POINT p){return p.y==-1;}) ||
+           !PointerSeam::atJoin({30,2159},middle,[](POINT p){return p.y==2160;}) ||
+           PointerSeam::atJoin({3841,664},right,neighbor) ||
+           PointerSeam::atJoin({3840,-8},right,neighbor) ||
+           PointerSeam::atJoin({-1,642},{-3840,-16,7680,2160},neighbor) ||
+           PointerSeam::atJoin({-3840,642},left,neighbor))
+            throw std::runtime_error("Clipped monitor join mistaken for a stable pointer");
+    }
     auto r=labelRows[1];finishHold({(r.left+r.right)/2,(r.top+r.bottom)/2});
     if (testedActions.size()!=labelTestActionCount+1) throw std::runtime_error("Swatch click repeated on CapsLock release");
     auto composed=GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP;
@@ -1628,6 +1649,19 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             editor.styleDraft.set("color",{5,10},Json::array({220,30,20}));
             editor.styleDraft.set("color",{10,19},Json::array({15,55,210}));
             editor.textTab=3;editor.groupFields={{0,4},{5,19}};editor.groupDraft=editor.draft;editor.groupRule=editor.splitRule();
+            // Paragraph groups keep source metrics when the viewport is zoomed.
+            const float originalZoom=editor.canvasZoom;
+            editor.boxFontPixels=24;editor.docPxPerPt=2;
+            boxFrame();boxFrame();
+            auto& paragraphGroup=editor.groupLayouts.at(1);
+            if(!paragraphGroup.ready || paragraphGroup.width!=288 || paragraphGroup.em!=24 ||
+               paragraphGroup.pxPerPt!=2 || paragraphGroup.rows.empty())
+                throw std::runtime_error("Split padding changed the source paragraph width");
+            const auto shaped=paragraphGroup.rows.front().text;
+            editor.canvasZoom=originalZoom*.75f;boxFrame();
+            if(paragraphGroup.rows.empty() || paragraphGroup.rows.front().text.Get()!=shaped.Get())
+                throw std::runtime_error("Viewport zoom needlessly reflowed a split paragraph");
+            editor.canvasZoom=originalZoom;editor.boxFontPixels=editor.docPxPerPt=0;
             boxFrame();boxFrame();std::vector<ImGuiWindow*> groups;
             for(auto* w:GImGui->Windows)if(w->Active && strstr(w->Name,"##resize-text-test/") && strstr(w->Name,"##group-text")){
                 if(!strstr(w->Name,"##layout-canvas"))throw std::runtime_error("Split input escaped the canvas");

@@ -115,7 +115,8 @@ struct ClipboardChoicePanel {
         const auto ring=layout(center,scale,ImGui::GetWindowPos(),ImGui::GetWindowSize(),font,ImGui::GetFrameHeight());
         center=ring.center;
         POINT cursor{};
-        const bool canHover=enabled && GetCursorPos(&cursor) && GetForegroundWindow()==window;
+        const bool canHover=enabled && GetCursorPos(&cursor) && GetForegroundWindow()==window &&
+            !PointerSeam::transient(cursor);
         if(!locatedOrigin){initialOption=ring.hit(openedAt,scale);locatedOrigin=true;}
         const int under=canHover?ring.hit(cursor,scale):-1;
         if(canHover && initialOption>=0 && !PtInRect(&ring.items[initialOption],cursor))initialOption=-1;

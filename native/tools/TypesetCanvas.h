@@ -19,15 +19,17 @@ inline int MenuToolsPanel::groupCallback(ImGuiInputTextCallbackData* data){
     return 0;
 }
 
-inline bool MenuToolsPanel::shapeGroup(GroupLayout& layout,std::array<int,2> range,float width,float em,ImU32 ink){
+inline bool MenuToolsPanel::shapeGroup(GroupLayout& layout,std::array<int,2> range,float width,float em,ImU32 ink,float pxPerPt){
     auto* painter=scopedStyles?canvasGlyphTarget.prepare(device):nullptr;
     if(!painter)return false;
     if(layout.generation==draftGeneration && layout.deviceGeneration==canvasGlyphTarget.generation() &&
-       layout.first==range[0] && layout.last==range[1] && layout.width==width && layout.em==em)return layout.ready;
+       layout.first==range[0] && layout.last==range[1] && layout.width==width && layout.em==em &&
+       layout.pxPerPt==pxPerPt && layout.ink==ink)return layout.ready;
     layout.generation=draftGeneration;layout.deviceGeneration=canvasGlyphTarget.generation();
     layout.first=range[0];layout.last=range[1];layout.width=width;layout.em=em;
+    layout.pxPerPt=pxPerPt;layout.ink=ink;
     return layout.ready=shapeDraftRange(std::string_view(draft+range[0],range[1]-range[0]),range[0],styleDraft,false,
-        width,1048576.f,em,ink,true,*painter,layout.rows);
+        width,1048576.f,em,ink,true,*painter,layout.rows,pxPerPt);
 }
 
 inline std::string MenuToolsPanel::splitRule()const{return std::to_string(splitMode)+"|"+std::to_string(splitLayout)+"|"+grouping+"|"+separator;}
@@ -228,14 +230,25 @@ inline void MenuToolsPanel::replaceGroupText(size_t index,std::string_view text)
     for(size_t j=index+1;j<groupFields.size();++j){groupFields[j][0]+=delta;groupFields[j][1]+=delta;}
 }
 
-inline void MenuToolsPanel::drawGroupFields(ImVec2 at,float width,float em,ImU32 ink,float scale,bool reference){
+inline void MenuToolsPanel::drawGroupFields(ImVec2 at,float width,float em,ImU32 ink,float scale,bool reference,float sourceWidth){
     groupFieldActive=false;
     if(width<=0 || !hasSplitFields())return;
+    // A paragraph frame describes the content area. Add the border outside it
+    // and keep the same source-pixel layout through zoom, paint and hit testing.
+    const float inset=menuCompactGap*scale;
+    if(sourceWidth>0){
+        at.x-=inset;at.y-=inset;width+=2*inset;
+    }
     splitCanvasBounds=ImRect(at,at);
     ImGui::PushID("##canvas-split-fields");ImGui::PushID(draftBufferId);ImGui::PushID(groupFieldRevision);
-    const float inset=menuCompactGap*scale;
     const float frameGap=std::max(8.f*scale,inset*2.f);
     const float inner=std::max(1.f,width-2*inset);
+    const float layoutWidth=sourceWidth>0?sourceWidth:inner;
+    const float zoom=inner/layoutWidth;
+    const auto shape=[&](GroupLayout& layout,std::array<int,2> range){
+        return shapeGroup(layout,range,layoutWidth,sourceWidth>0?boxFontPixels:em,ink,
+                          sourceWidth>0?docPxPerPt:0.f) && !layout.rows.empty();
+    };
     auto* draw=ImGui::GetWindowDrawList();
     auto* font=menuFont(MenuTextRole::Body);
     const auto& io=ImGui::GetIO();
@@ -251,8 +264,8 @@ inline void MenuToolsPanel::drawGroupFields(ImVec2 at,float width,float em,ImU32
         std::memcpy(groupBuffer.data(),draft+range[0],bytes);groupBuffer[bytes]=0;
         const char* content=groupBuffer.data();
         auto& layout=groupLayouts[i];
-        const bool styled=shapeGroup(layout,range,inner,em,ink) && !layout.rows.empty();
-        float height=styled?layout.rows.back().bottom:font->CalcTextSizeA(em,FLT_MAX,inner,content,content+bytes).y;
+        const bool styled=shape(layout,range);
+        float height=styled?layout.rows.back().bottom*zoom:font->CalcTextSizeA(em,FLT_MAX,inner,content,content+bytes).y;
         if(!styled && bytes && content[bytes-1]=='\n')height+=em;
         height=std::max(em,height);
         height=std::ceil(height)+2*inset;
@@ -265,7 +278,7 @@ inline void MenuToolsPanel::drawGroupFields(ImVec2 at,float width,float em,ImU32
             const bool click=ImGui::IsMouseHoveringRect(origin,{origin.x+inner,end.y}) && ImGui::IsMouseClicked(0);
             if(click || pickingGroup==int(i)){
                 const int clicks=click?ImGui::GetMouseClickedCount(0):1;
-                const int hit=layoutByteAt(layout.rows,{io.MousePos.x-origin.x,io.MousePos.y-origin.y},cursor.text,cursor.cursor,clicks==1);
+                const int hit=layoutByteAt(layout.rows,{(io.MousePos.x-origin.x)/zoom,(io.MousePos.y-origin.y)/zoom},cursor.text,cursor.cursor,clicks==1);
                 if(click){
                     pickingGroup=int(i);
                     groupAnchor=io.KeyShift?(cursor.cursor==cursor.start?cursor.end:cursor.start):hit;
@@ -284,7 +297,7 @@ inline void MenuToolsPanel::drawGroupFields(ImVec2 at,float width,float em,ImU32
         }
         if(styled && ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
            ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseHoveringRect(origin,end)){
-            const int hit=range[0]+layoutByteAt(layout.rows,{io.MousePos.x-origin.x,io.MousePos.y-origin.y},cursor.text,cursor.cursor);
+            const int hit=range[0]+layoutByteAt(layout.rows,{(io.MousePos.x-origin.x)/zoom,(io.MousePos.y-origin.y)/zoom},cursor.text,cursor.cursor);
             if(hit<std::min(selectionStart,selectionEnd) || hit>std::max(selectionStart,selectionEnd) ||
                std::min(selectionStart,selectionEnd)<range[0] || std::max(selectionStart,selectionEnd)>range[1]){
                 selectionStart=selectionEnd=cursorPos=hit;cursor.hit=cursor.anchor=hit-range[0];
@@ -304,12 +317,12 @@ inline void MenuToolsPanel::drawGroupFields(ImVec2 at,float width,float em,ImU32
                 lastSelectionStart=std::min(selectionStart,selectionEnd);lastSelectionEnd=std::max(selectionStart,selectionEnd);
             }
         }
-        if(styled && (!changed || (shapeGroup(layout,range,inner,em,ink) && !layout.rows.empty()))){
+        if(styled && (!changed || shape(layout,range))){
             const auto units=[&](int byte){return byte>0?MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,
                 draft+range[0],std::min(byte,range[1]-range[0]),nullptr,0):0;};
             draw->PushClipRect(origin,end,true);
-            drawLayoutSelection(*draw,CanvasViewTransform({},0),origin,{1,1},ink,active,false,layout.rows,
-                inner,height-inset,units(cursor.start),units(cursor.end),units(cursor.cursor));
+            drawLayoutSelection(*draw,CanvasViewTransform({},0),origin,{zoom,zoom},ink,active,false,layout.rows,
+                layoutWidth,(height-inset)/zoom,units(cursor.start),units(cursor.end),units(cursor.cursor));
             draw->PopClipRect();
         }
         draw->AddRect(at,end,ImGui::GetColorU32(ImGuiCol_NavCursor,active?1.f:.48f),ImGui::GetStyle().FrameRounding,0,(active?1.5f:1.f)*menuControlBorder*scale);
@@ -1571,11 +1584,13 @@ inline void MenuToolsPanel::drawTypesetViewport(float scale,ImVec2 bounds,float 
         for(const auto point:textPoints)rotatedText.Add(point);
         if(splitCanvas){
             const auto start=canvasTextFrame?view.apply(textAt):view.apply(min);
-            const float width=std::max(h,canvasTextFrame?textEnd.x-textAt.x:imageSize.x);
+            const float sourceWidth=paragraphBox && hasParagraphMetrics() && scopedStyles
+                ?draftBoxSize[0]*(docPxPerPt>0.f?docPxPerPt:1.f):0.f;
+            const float width=std::max(sourceWidth>0?1.f:h,canvasTextFrame?textEnd.x-textAt.x:imageSize.x);
             const float em=canvasEm>0?std::clamp(canvasEm*imageSize.y,4.f,192.f):ImGui::GetFontSize();
             ImGui::PushClipRect(p,end,true);
             if(tableHit || navigating)ImGui::GetIO().MousePos={-FLT_MAX,-FLT_MAX};
-            drawGroupFields(start,width,em,canvasTextFrame?canvasInk:ImGui::GetColorU32(ImGuiCol_Text),scale,canvasReference);
+            drawGroupFields(start,width,em,canvasTextFrame?canvasInk:ImGui::GetColorU32(ImGuiCol_Text),scale,canvasReference,sourceWidth);
             if(tableHit || navigating)ImGui::GetIO().MousePos=pointer;
             ImGui::PopClipRect();
         }else if(editingOnCanvas() && (rotatedText.Overlaps(ImRect(p,end)) || wasTextActive || revealFindMatch)

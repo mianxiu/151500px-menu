@@ -23,6 +23,7 @@ static bool quickDividerAt(int i,POINT point) {
 static int holdActionAt(POINT point) {
     if(menuToolsVisible() || globalSettings.visible || clipboardChoice.active)return -1;
     if (shapeEyedropActive || !holdMode || !pieReady || holdFinished || pieAnimating || (!canExecute() && !shapeEditor.ready())) return -1;
+    if(PointerSeam::transient(point))return -1;
     float dx=point.x-pieCenter.x,dy=point.y-pieCenter.y;
     float ox=static_cast<float>(point.x-holdOrigin.x),oy=static_cast<float>(point.y-holdOrigin.y);
     // Edge clamping may put the invocation point on top of a swatch. Protect
