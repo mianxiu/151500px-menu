@@ -43,8 +43,10 @@ inline std::vector<std::array<int,2>> MenuToolsPanel::computeLocalSplitRanges()c
     if(splitMode==0){
         std::vector<int> lines;
         for(size_t i=0;i<text.size();++i)if(text[i]=='\n')lines.push_back(int(i)+1);
-        if(lines.empty() || lines.back()!=int(text.size()))lines.push_back(int(text.size()));
-        const std::string spec=grouping[0]?std::string(grouping):menuDefaultGroups(draft);
+        // A final newline still contributes a (blank) line to the grouping expression.
+        lines.push_back(int(text.size()));
+        std::string spec=grouping[0]?std::string(grouping):menuDefaultGroups(draft);
+        for(size_t i=0;(i=spec.find("，",i))!=std::string::npos;++i)spec.replace(i,3,",");
         int expected=1;
         size_t pos=0;
         bool ok=true;
@@ -109,42 +111,62 @@ inline void MenuToolsPanel::syncLocalSplitFields(){
 
 inline bool MenuToolsPanel::breakWrappedLinesForSplit(){
     const std::string_view current(draft);
-    if(current.empty() || current.find('\n')!=std::string_view::npos)return false;
-    if(localLayout.size()!=1 || !localLayout[0].text)return false;
+    if(!localDraftReady || localDraftGeneration!=draftGeneration || !localLayoutPlan.empty())return false;
+    // Preserve hard paragraph grouping whenever it already gives two or more groups.
+    // Blank paragraphs around a single wrapped paragraph must not disable splitting.
+    const size_t first=current.find_first_not_of(" \t\r\n");
+    if(first==std::string_view::npos || current.find('\n',first)<current.find_last_not_of(" \t\r\n"))return false;
+    const size_t index=std::count(current.begin(),current.begin()+first,'\n');
+    if(index>=localLayout.size())return false;
+    const auto& row=localLayout[index];
+    if(!row.text || row.marker.text)return false;
     UINT32 count=0;
-    localLayout[0].text->GetLineMetrics(nullptr,0,&count);
+    row.text->GetLineMetrics(nullptr,0,&count);
     if(count<2 || count>64)return false;
     std::vector<DWRITE_LINE_METRICS> metrics(count);
-    if(FAILED(localLayout[0].text->GetLineMetrics(metrics.data(),count,&count)) || count<2)return false;
+    if(FAILED(row.text->GetLineMetrics(metrics.data(),count,&count)) || count<2)return false;
     const auto unitBytes=textUnitPositions(current);
-    const int totalUnits=int(unitBytes.size())-2;
-    std::vector<std::pair<int,int>> lineSpans;
-    UINT32 u=0;
+    const UINT32 total=UINT32(unitBytes.size()-2);
+    if(row.start>total || row.length>total-row.start)return false;
+    std::vector<std::pair<UINT32,UINT32>> spans;
+    UINT32 u=row.start;
     for(UINT32 i=0;i<count;++i){
-        const UINT32 nextU=std::min<UINT32>(totalUnits,u+metrics[i].length);
-        const UINT32 contentEnd=nextU>u+metrics[i].trailingWhitespaceLength?nextU-metrics[i].trailingWhitespaceLength:nextU;
-        const int b0=unitBytes[std::min<int>(int(u),totalUnits)];
-        const int b1=unitBytes[std::min<int>(int(contentEnd),totalUnits)];
-        if(b1>b0)lineSpans.emplace_back(b0,b1);
-        u=nextU;
+        const auto& line=metrics[i];
+        if(!line.length || line.length>total-u || line.trailingWhitespaceLength>line.length)return false;
+        const UINT32 next=u+line.length;
+        // Retain the original prefix and suffix, including real paragraph breaks.
+        spans.emplace_back(i?u:0,i+1==count?total:next-line.trailingWhitespaceLength);
+        u=next;
     }
-    if(lineSpans.size()<2)return false;
+    if(u!=row.start+row.length)return false;
     std::string rebuilt;
-    rebuilt.reserve(current.size()+lineSpans.size());
-    std::vector<int> oldToNew(current.size()+1,0);
-    int prevOld=0;
-    for(size_t idx=0;idx<lineSpans.size();++idx){
-        const auto [b0,b1]=lineSpans[idx];
-        if(idx>0)rebuilt.push_back('\n');
-        const int newStart=int(rebuilt.size());
-        for(int k=prevOld;k<b0;++k)oldToNew[k]=newStart;
+    std::vector<int> oldToNew(current.size()+1);
+    // Track exact source units even for repeated words with different styles.
+    const bool mapped=!findSourceOrigins.empty();
+    if(mapped && (findOriginAnchor!=current || findSourceOrigins.size()!=total+1))return false;
+    const bool track=mapped || current==sourceDisplay;
+    const auto origin=[&](UINT32 n){return mapped?findSourceOrigins[n]:int(n);};
+    std::vector<int> origins;
+    UINT32 previous=0;
+    for(size_t i=0;i<spans.size();++i){
+        const auto [start,end]=spans[i];
+        if(i){
+            rebuilt.push_back('\n');
+            if(track)origins.push_back(origin(previous));
+        }
+        const int b0=unitBytes[start],b1=unitBytes[end],at=int(rebuilt.size());
+        for(int k=unitBytes[previous];k<b0;++k)oldToNew[k]=at;
         rebuilt.append(current.data()+b0,b1-b0);
-        for(int k=b0;k<=b1;++k)oldToNew[k]=newStart+(k-b0);
-        prevOld=b1;
+        for(int k=b0;k<=b1;++k)oldToNew[k]=at+(k-b0);
+        if(track)for(UINT32 k=start;k<end;++k)origins.push_back(origin(k));
+        previous=end;
     }
-    for(int k=prevOld;k<=int(current.size());++k)oldToNew[k]=int(rebuilt.size());
     if(rebuilt.size()>=sizeof(draft))return false;
     checkpointDraft();
+    if(track){
+        origins.push_back(origin(total));
+        findSourceOrigins=std::move(origins);findOriginAnchor=rebuilt;
+    }
     const auto remap=[&](int byte,bool){return oldToNew[std::clamp(byte,0,int(current.size()))];};
     if(scopedStyles){styleDraft.remap(remap);nextCharacterStyles.clear();nextCharacterAt=-1;editorStyleRange={-1,-1,-1,-1};}
     else if(styleBytes[0]>=0){styleBytes={remap(styleBytes[0],false),remap(styleBytes[1],true)};}
@@ -152,7 +174,6 @@ inline bool MenuToolsPanel::breakWrappedLinesForSplit(){
     std::memcpy(draft,rebuilt.c_str(),rebuilt.size()+1);
     ++draftBufferId;
     cursorPos=selectionStart=selectionEnd=0;
-    changedText();
     return true;
 }
 
@@ -1450,6 +1471,7 @@ inline void MenuToolsPanel::drawTypesetViewport(float scale,ImVec2 bounds,float 
         const ImVec2 inputEnd={min.x+draftFrame[2]*imageSize.x,min.y+draftFrame[3]*imageSize.y};
         ImVec2 textAt=inputStart,textEnd=inputEnd;
         std::array<ImVec2,5> handles{};
+        constexpr int gripMasks[]={1,2,3,4,6};
         const bool paragraphBox=!textKindChanged() && editingOnCanvas() && canvasWrap && sourceBoxSize[0]>0 && sourceBoxSize[1]>0 &&
             inputEnd.x>inputStart.x && inputEnd.y>inputStart.y;
         const bool resizable=!splitCanvas && paragraphBox && (!pending || pendingAction=="text.preview" || pendingAction=="text.proof");
@@ -1486,6 +1508,18 @@ inline void MenuToolsPanel::drawTypesetViewport(float scale,ImVec2 bounds,float 
                     if(std::abs(planePointer.x-textEnd.x)<=hit && (!gripHover || planePointer.x>=(textAt.x+textEnd.x)*.5f))gripHover=1;
                 }
                 if(planePointer.x>=textAt.x-hit && planePointer.x<=textEnd.x+hit && std::abs(planePointer.y-textEnd.y)<=hit)gripHover|=2;
+                // Keep the generous hit area outside the frame. Inside it, line starts
+                // and ends belong to the text unless the pointer is on a visible grip.
+                const float border=.5f*menuControlBorder*scale;
+                if(gripHover && planePointer.x>textAt.x+border && planePointer.x<textEnd.x-border &&
+                   planePointer.y>=textAt.y && planePointer.y<textEnd.y-border){
+                    gripHover=0;
+                    for(size_t i=0;i<(boxShiftSupported?handles.size():3);++i){
+                        const auto center=view.apply(handles[i]);
+                        if(std::abs(pointer.x-center.x)<=grip && std::abs(pointer.y-center.y)<=grip)
+                            gripHover=gripMasks[i];
+                    }
+                }
             }
             if(gripHover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
                 resizeHandle=gripHover;trackedResize=false;
@@ -1523,7 +1557,6 @@ inline void MenuToolsPanel::drawTypesetViewport(float scale,ImVec2 bounds,float 
             ImDrawFlags_Closed,menuControlBorder*scale);
         if(resizable)for(size_t i=0;i<(boxShiftSupported?handles.size():3);++i){
             const auto pos=view.apply(handles[i]);
-            constexpr int gripMasks[]={1,2,3,4,6};
             const float radius=grip*((resizeHandle?resizeHandle:gripHover)==gripMasks[i]?1.4f:1.f);
             draw->AddRectFilled({pos.x-radius,pos.y-radius},{pos.x+radius,pos.y+radius},ImGui::GetColorU32(ImGuiCol_PopupBg));
             const float inset=menuControlBorder*scale;

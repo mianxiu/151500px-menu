@@ -155,6 +155,13 @@ class TextPlanTests(unittest.TestCase):
         self.assertEqual(self.plan('ΟΣ','lower')['value'],'ος')
         self.assertEqual(self.plan('A\rB','join',separator=' · ')['value'],'A · B')
 
+    def test_split_trailing_blank_line_keeps_draft_boundary(self):
+        for layout in ('original','lines'):
+            p=self.plan('猫\r😀\r','split',mode='lines',groups='1，2，3',separator='',layout=layout)
+            self.assertEqual(p['group_ranges'],[[0,3],[4,8]])
+            self.assertEqual(p['breaks'],[2,5 if layout=='original' else 4])
+            if layout=='lines':self.assertEqual(p['draft_origins'],[0,1,2,3,5])
+
     def test_split_without_newlines_keeps_delimiters_and_maps_styles(self):
         p=self.plan('猫,😀,尾','split',mode='literal',groups='',separator=',',layout='lines')
         self.assertEqual(p['value'],'猫,\r😀,\r尾');self.assertEqual(p['breaks'],[3,7,8]);self.assertEqual(p['count'],3)

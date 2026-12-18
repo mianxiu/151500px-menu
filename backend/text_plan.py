@@ -346,7 +346,7 @@ def compute(source,params, *, selected_list=None, owned_list=None, list_updates=
                     mapped.append(origins[offsets[stop]])
                     draft_origins.append(offsets[stop])
                 end+=len(group)+(index<len(groups)-1);ends.append(end)
-            draft_origins.append(offsets[spans[-1][1]])
+            draft_origins.append(offsets[-1])  # End sentinel spans skipped trailing blank lines.
             mapped.append(mapped[-1]);origins=mapped;text='\n'.join(groups)
         elif any(end<len(text) and text[end-1]!='\n' for end in ends):
             raise ValueError('保留位置仅支持原有换行边界；不换行拆分请选择“逐行排列”')

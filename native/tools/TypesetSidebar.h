@@ -175,7 +175,8 @@ inline void MenuToolsPanel::drawTypesetAction(float scale,bool available,bool al
         table && tableWrap && !tableNativeTrial()?"当前画布无法核对自动换行表格的预览":
         table && tableWrap && (!tableNativeCurrent() || !tableNativePresented)?"请先生成并查看当前自动换行预览":
         table && !canWriteTable(available)?"请检查表格尺寸并输入有效内容":
-        split && vectorObject && !objectSplitSupported?"此文字对象需要核对可拆分的文字源":splitBlock?splitBlock:planId.empty()?"等待预览结果计算完成":
+        split && vectorObject && !objectSplitSupported?"此文字对象需要核对可拆分的文字源":splitBlock?splitBlock:
+        split && !pending && !textDirty && planId.empty() && !error.empty()?error.c_str():planId.empty()?"等待预览结果计算完成":
         "请检查当前草稿和预览结果";
     const float actionWidth=alignRight?ImGui::GetContentRegionAvail().x:0.f;
     const bool reserveSecondarySlot=alignRight && !vectorObject && !tablePlaced && (!newText || plainTextCreate);
@@ -759,7 +760,7 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
                 }else{
                     splitMode=toggled;
                     textTab=3;
-                    if(splitMode==0 && std::string_view(draft).find('\n')==std::string_view::npos)breakWrappedLinesForSplit();
+                    if(splitMode==0 && !grouping[0])breakWrappedLinesForSplit();
                     splitLayout=splitMode==0 && std::string_view(draft).find_first_of("\r\n")!=std::string_view::npos?0:1;
                     changedText();
                     syncLocalSplitFields();

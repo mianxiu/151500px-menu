@@ -1600,6 +1600,26 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 throw std::runtime_error("Region zoom did not preserve the draft on reverse drag");
             activateIcon(toolbar,"##canvas-zoom",2,"适合窗口");
             editor.tableCanvas={480,320,72};editor.cells={{"first","second"},{"third","fourth"}};
+            {
+                auto wrapped=std::make_unique<MenuToolsPanel>();
+                auto& t=*wrapped;
+                t.mode="typeset";t.scopedStyles=true;t.canvasWrap=true;t.textTab=3;
+                t.sourceDisplay="\nAlpha Alpha\n";
+                std::snprintf(t.draft,sizeof(t.draft),"%s",t.sourceDisplay.c_str());
+                t.styleDraft.set("size",{1,6},14);t.styleDraft.set("size",{7,12},16);
+                if(!t.layoutLocalDraft(60,300,14,false,IM_COL32_WHITE))
+                    throw std::runtime_error("Missing wrapped split test layout");
+                ++t.draftGeneration;
+                if(t.breakWrappedLinesForSplit())throw std::runtime_error("Split used stale draft metrics");
+                --t.draftGeneration;
+                if(!t.breakWrappedLinesForSplit() || std::string(t.draft)!="\nAlpha\nAlpha\n" ||
+                   t.findSourceOrigins!=std::vector<int>({0,1,2,3,4,5,6,7,8,9,10,11,12,13}))
+                    throw std::runtime_error("Wrapped split lost mixed styles or surrounding blank lines");
+                t.changedText();
+                std::snprintf(t.grouping,sizeof(t.grouping),"1，2，3，4");
+                if(t.computeLocalSplitRanges()!=std::vector<std::array<int,2>>{{1,6},{7,12}})
+                    throw std::runtime_error("Split preview disagreed with trailing blank line groups");
+            }
             // The split inputs must use the same shaped glyphs for paint, caret and edits.
             const auto priorGroupStyles=editor.styleDraft;
             const bool priorScopedStyles=editor.scopedStyles;
@@ -2015,6 +2035,12 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             const auto left=frame->Pos.x;
             const float y=frame->Pos.y+frame->Size.y*.5f;
             const auto oldBox=editor.draftBoxSize;
+            const float firstLine=frame->Pos.y+8*scale;
+            io.AddMousePosEvent(left+3*scale,firstLine);boxFrame();io.AddMouseButtonEvent(0,true);boxFrame();
+            if(editor.resizeHandle)throw std::runtime_error("The frame stole a text selection near the first character");
+            io.AddMousePosEvent(left+32*scale,firstLine);boxFrame();io.AddMouseButtonEvent(0,false);boxFrame();
+            if(editor.draftBoxSize!=oldBox || editor.draftBoxOffset!=0)
+                throw std::runtime_error("Selecting text changed the paragraph frame");
             io.AddMousePosEvent(left,y);boxFrame();io.AddMouseButtonEvent(0,true);boxFrame();
             if(editor.resizeHandle!=4 || editor.draftBoxSize!=oldBox)throw std::runtime_error("Text box left border changed on click");
             io.AddMousePosEvent(left+12*scale,y);boxFrame();io.AddMouseButtonEvent(0,false);boxFrame();

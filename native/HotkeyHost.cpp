@@ -1990,6 +1990,13 @@ static bool earlyShapePress(POINT at,ULONGLONG now){
 // The PSViewC parent handles native shape drags. Address it directly so
 // the real cursor never jumps and input cannot land on a different app.
 static HWND shapeDragView=nullptr,shapeDragOwner=nullptr;
+static POINT shapeDragStart{};
+// Photoshop sizes a live rectangle on move, not on button-up. A coalesced
+// last move must not leave the shape at the penultimate sample.
+template<class Send> static bool finishShapeDrag(POINT start,POINT end,Send send){
+    if((start.x!=end.x || start.y!=end.y) && !send(WM_MOUSEMOVE,end))return false;
+    return send(WM_LBUTTONUP,end);
+}
 static bool shapeButton(HWND view,UINT message,POINT at){
     if(!ScreenToClient(view,&at))return false;
     WPARAM flags=message==WM_LBUTTONUP?0:MK_LBUTTON;
@@ -2011,6 +2018,7 @@ static void deliverShapePress(const ShapeDrawInput::Gesture& press) {
     if(!GradientNavigation::windowClass(view,L"PSViewC") || !shapeButton(view,WM_LBUTTONDOWN,press.start))return;
     shapeDragView=view;
     shapeDragOwner=press.owner;
+    shapeDragStart=press.start;
     // Photoshop can enter sizing on the first move. Give it both a
     // threshold crossing and the exact endpoint even for a short flick.
     if(press.released && (std::abs(end.x-press.start.x)>8 || std::abs(end.y-press.start.y)>8) &&
@@ -2042,7 +2050,8 @@ static LRESULT CALLBACK pointer(int code,WPARAM message,LPARAM data) {
                GetAncestor(shapeDragView,GA_ROOT)!=shapeDragOwner || !photoshopProcessWindowFast(shapeDragView) ||
                message==WM_LBUTTONDOWN)stopShapeDrag();
             else if(message==WM_MOUSEMOVE || message==WM_LBUTTONUP){
-                if(!shapeButton(shapeDragView,UINT(message),mouse.pt))stopShapeDrag();
+                const auto send=[](UINT kind,POINT at){return shapeButton(shapeDragView,kind,at);};
+                if(!(up?finishShapeDrag(shapeDragStart,mouse.pt,send):send(WM_MOUSEMOVE,mouse.pt)))stopShapeDrag();
                 if(up)shapeDragOwner=shapeDragView=nullptr;
             }
         }
@@ -2605,6 +2614,12 @@ static int selfTest() {
     {
         const auto ps=reinterpret_cast<HWND>(1),image=reinterpret_cast<HWND>(2);
         ShapeDrawInput first;
+        std::vector<UINT> finish;
+        const auto collect=[&](UINT kind,POINT at){finish.push_back(kind);return at.x==80 && at.y==90;};
+        check((finishShapeDrag({10,20},{80,90},collect) && finish==std::vector<UINT>{WM_MOUSEMOVE,WM_LBUTTONUP}));
+        finish.clear();
+        check(finishShapeDrag({80,90},{80,90},collect) && finish==std::vector<UINT>{WM_LBUTTONUP});
+        check(!finishShapeDrag({10,20},{81,90},collect) && finish.size()==2);
         check(!first.press(image,{10,20},{}));
         first.update(3,ps,false,100);
         check(first.press(image,{10,20},{}) && first.release({80,90}));
