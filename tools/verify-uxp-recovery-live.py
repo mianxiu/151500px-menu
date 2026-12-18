@@ -39,7 +39,6 @@ async def main():
             bridge.transport.response_timeout=10
             before=int(app.DoJavaScript('app.activeDocument.layers.length'))
             binding=bridge.transport.call('capture')['target'] if frozen else None
-            read=bridge.transport.pending.read_result
             original_call=bridge.transport.call
             def injected_call(operation,**payload):
                 previous_timeout=bridge.transport.response_timeout
@@ -60,16 +59,19 @@ async def main():
                 else:raise AssertionError('Unknown result accepted a new task')
                 assert publication.call_count==(1 if frozen else 2), 'Optional read-only capture plus exactly one mutation'
                 assert wire.read_bytes()==original
-            deadline=time.monotonic()+5
-            while read() is None and time.monotonic()<deadline:await asyncio.sleep(.05)
-            assert read() is not None,'Actual plugin final receipt missing'
+                # Stop the original observer before making its receipt visible.
+                if restart:await bridge.close()
             if restart:
-                await bridge.close()
                 bridge=UxpBridge(folder/'tasks.json',config)
                 assert bridge.busy and bridge.tasks.get(task['id'])['restored']
             with patch.object(bridge.transport,'call',side_effect=AssertionError('Recovery must only read files')):
-                result=await bridge.reconcile_result()
-            assert not result['active'] and not bridge.busy
+                deadline=time.monotonic()+5
+                while bridge.busy and time.monotonic()<deadline:
+                    # After startup the service polls status. The live bridge
+                    # must release on its own even without a status request.
+                    if restart:await bridge.reconcile_result()
+                    await asyncio.sleep(.05)
+            assert not bridge.busy and not bridge.transport.pending.path.exists()
             confirmed=bridge.tasks.get(task['id'])
             assert confirmed['state']=='succeeded' and confirmed['reconciled']
             assert wire.read_bytes()==original

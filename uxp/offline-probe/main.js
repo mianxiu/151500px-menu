@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.258';
+const probeVersion = '0.3.261';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -1041,7 +1041,7 @@ async function probe(reason) {
     }
     // This executes after the awaited modal function (including its finally)
     // returned or rejected. Content rollback can still be unknown independently.
-    if(request.operation==='set_label' && ['shape.preview','layer.frame','text.proof',mapWriteCommand,'gradient.map'].includes(request.command))
+    if(request.operation==='set_label' && ['shape.preview','layer.frame','text.proof',mapWriteCommand,'gradient.map','gradient.effect'].includes(request.command))
       response.execution_exit={schema:1,engine:'uxp-modal',exited:true};
     response.completed_at_ms = Date.now();
     timings.operation_ms=Date.now()-operationStarted;

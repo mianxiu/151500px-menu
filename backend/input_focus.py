@@ -209,7 +209,7 @@ class InputFocus(InputLanguage):
             self.layer_move_origin=None
             self.mouse_focus=None
             self.current={'state':'unknown','root':0,'focus':0,'epoch':self.native_epoch}
-            self.report.update(self.current)
+            self.report.update(self.current,transform_tab=False)
         self.wake.set()
 
     def complete_verification(self,state,sample,serial,refresh=None):
@@ -244,7 +244,7 @@ class InputFocus(InputLanguage):
             self.layer_move_origin=None
             self.mouse_focus=None
             self.current={'state':'unknown','root':0,'focus':0,'epoch':self.native_epoch}
-            self.report.update(self.current)
+            self.report.update(self.current,transform_tab=False)
         self.wake.set()
         self.native_sync()
 
@@ -262,6 +262,7 @@ class InputFocus(InputLanguage):
             self.layer_move_origin=None
             self.mouse_focus=None
             self.current={'state':'unknown','root':0,'focus':0,'epoch':self.native_epoch}
+            self.report.update(self.current,transform_tab=False)
         self.native_sync()
 
     def refresh(self):
@@ -298,7 +299,7 @@ class InputFocus(InputLanguage):
             except Exception:pass  # A failed native sample leaves the normal worker to recheck.
             self.refresh()
 
-    def publish(self,state,sample,serial,move_focus=None,own_transition=False):
+    def publish(self,state,sample,serial,move_focus=None,own_transition=False,*,transform_tab=False):
         with self.lock:
             if serial!=self.serial:return
             self.mouse_focus=None
@@ -314,9 +315,10 @@ class InputFocus(InputLanguage):
                         self.mouse_focus=(*scope[:2],capture,stamp,prior[3],tick)
                     else:self.layer_move_origin=None
             value={'state':state,'root':sample.get('root',0),'focus':sample.get('focus',0),'epoch':self.native_epoch}
+            if transform_tab:value['transform_tab']=True
             changed=self.current!=value
             self.current=value
-            self.report.update(value)
+            self.report.update(value,transform_tab=transform_tab)
         if changed:self.native_sync()
 
     def run(self):
@@ -381,6 +383,8 @@ class InputFocus(InputLanguage):
                                (row.get(30003) in CONTAINERS or self.accessibility is None and self.snapshot()[3] is not None))
                     reconcile=getattr(self.desktop,'input_focus_reconcile',None)
                     if tool and 'created_at_ms' in tool and time.time()*1000-tool['created_at_ms']>2500:examined=None
+                    if isinstance(tool,dict) and tool.get('classID')=='distort' and time.monotonic()-tool_observed_at>2.5:
+                        examined=None  # On-demand tool replies may lack a timestamp.
                     if need_tool and key==examined and tool is None and not self.busy() and not sample.get('blocked') and reconcile and reconcile():examined=None
                     if need_tool and (key!=examined or refresh!=refreshed) and not self.busy() and not sample.get('blocked') and time.monotonic()>=tool_backoff_until:
                         examined=key;refreshed=refresh
@@ -406,11 +410,12 @@ class InputFocus(InputLanguage):
                         with self.lock:self.layer_move_origin=self.mouse_focus=None
                         continue
                     move_focus=None;own_transition=False
+                    row=sample.get('accessibility',{})
+                    tool_fresh=isinstance(tool,dict) and time.monotonic()-tool_observed_at<=2.5
+                    if tool_fresh and 'created_at_ms' in tool:
+                        tool_fresh=0<=time.time()*1000-tool['created_at_ms']<=2500
                     if state=='non-input' and getattr(self.desktop,'layer_move_active',False):
-                        row=sample.get('accessibility',{})
-                        tool_current=isinstance(tool,dict) and tool.get('isModal') is False and time.monotonic()-tool_observed_at<=2.5
-                        if tool_current and 'created_at_ms' in tool:
-                            tool_current=0<=time.time()*1000-tool['created_at_ms']<=2500
+                        tool_current=tool_fresh and tool.get('isModal') is False
                         if ((row.get(30003) not in CONTAINERS or tool_current) and
                                 control_state(row,sample.get('pid'),True,tool)=='non-input'):
                             try:
@@ -423,7 +428,16 @@ class InputFocus(InputLanguage):
                     elif state=='unknown' and self.menu_return(fresh,serial):state='non-input'
                     with self.lock:
                         if self.verification and refresh<self.verification[2]:continue
-                    self.publish(state,sample,serial,move_focus,own_transition)
+                    # PS 25 reports Free Transform as a modal "distort" tool.
+                    # Preserve the modal guard for other keys and IME policy.
+                    transform_tab=(state=='input' and tool_fresh and
+                        tool.get('classID')=='distort' and tool.get('isModal') is True and
+                        sample.get('workspace') and sample.get('class')=='PSViewC' and
+                        sample.get('state')=='unknown' and not fresh.get('blocked') and
+                        fresh.get('state')=='unknown' and row.get(30003)==50033 and
+                        row.get(30020)==sample.get('focus') and row.get(30040) is False and
+                        row.get(30033) is False and row.get(30043) is False)
+                    self.publish(state,sample,serial,move_focus,own_transition,transform_tab=transform_tab)
                     self.complete_verification(state,sample,serial,refresh)
                     if sample.get('state')=='outside' and fresh.get('state')=='outside':
                         delay=2  # The native foreground event wakes the worker immediately on return.

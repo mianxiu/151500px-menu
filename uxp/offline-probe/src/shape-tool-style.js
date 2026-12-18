@@ -18,14 +18,23 @@ function validateStyle(value,toolPaint) {
 function solid([red,grain,blue]) {
   return {_obj:'solidColorLayer',color:{_obj:'RGBColor',red,grain,blue}};
 }
+// PS 25.5 can report strokeEnabled even at 0 px. The panel represents
+// this as no stroke, with 1 px ready if the user explicitly enables it.
+function zeroStroke(options) {
+  const stroke=options?.shapeStyle?.strokeStyle;
+  const width=stroke?.strokeStyleLineWidth;
+  return stroke?.fillEnabled && width?._unit==='pixelsUnit' && width._value===0?
+    {enabled:stroke.strokeEnabled,content:stroke.strokeStyleContent}:null;
+}
 function readStyle(options,paint) {
   const shape=options?.shapeStyle,stroke=shape?.strokeStyle;
   if(typeof stroke?.fillEnabled!=='boolean' || typeof stroke.strokeEnabled!=='boolean' ||
      stroke.strokeStyleLineWidth?._unit!=='pixelsUnit')throw Error('未能读取形状工具设置');
+  const hidden=zeroStroke(options);
   return validateStyle({
     fill:stroke.fillEnabled?paint.read(shape.fillContents):null,
-    stroke:stroke.strokeEnabled?paint.read(stroke.strokeStyleContent):null,
-    width:stroke.strokeStyleLineWidth._value,
+    stroke:stroke.strokeEnabled && !hidden?paint.read(stroke.strokeStyleContent):null,
+    width:hidden?1:stroke.strokeStyleLineWidth._value,
     dash:stroke.strokeStyleLineDashSet?.length?'dashed':'solid'
   },paint);
 }
@@ -39,22 +48,26 @@ function optionsFor(style,old,paint) {
   }
   const existing=stroke.strokeStyleLineDashSet;
   const dash=style.dash==='solid'?[]:existing?.length?existing:[4,2].map(_value=>({_unit:'noneUnit',_value}));
+  const keepZero=!style.stroke && zeroStroke(old);
   return {_obj:'currentToolOptions',geometryToolMode:{_enum:'geometryToolMode',_value:'shape'},makeShapeLayers:true,
     shapeStyle:{...shape,fillContents:descriptor(style.fill,shape.fillContents),
-      strokeStyle:{...stroke,fillEnabled:!!style.fill,strokeEnabled:!!style.stroke,
-        strokeStyleLineWidth:{_unit:'pixelsUnit',_value:style.width},strokeStyleLineDashSet:dash,
-        strokeStyleContent:descriptor(style.stroke,stroke.strokeStyleContent)}}};
+      strokeStyle:keepZero?{...stroke,strokeStyleLineDashSet:dash}:
+        {...stroke,fillEnabled:!!style.fill,strokeEnabled:!!style.stroke,
+          strokeStyleLineWidth:{_unit:'pixelsUnit',_value:style.width},strokeStyleLineDashSet:dash,
+          strokeStyleContent:descriptor(style.stroke,stroke.strokeStyleContent)}}};
 }
-function matches(options,style,paint,expectedDash) {
+function matches(options,style,paint,expectedDash,hidden) {
   function color(raw,value) {
     if(!value)return true;
     return Array.isArray(value)?sameDescriptor(paint.read(raw),value):paint.matches(raw,value);
   }
   const multiple=v=>v?._unit==='noneUnit'?v._value:v;
   const shape=options?.shapeStyle,s=shape?.strokeStyle,dash=s?.strokeStyleLineDashSet || [];
-  return shapeMode(options) && s?.strokeEnabled===!!style.stroke && s.fillEnabled===!!style.fill &&
+  const keepZero=hidden && !style.stroke;
+  return shapeMode(options) && s?.fillEnabled===!!style.fill &&
+    (keepZero?sameDescriptor(zeroStroke(options),hidden):s.strokeEnabled===!!style.stroke) &&
     color(shape.fillContents,style.fill) && color(s.strokeStyleContent,style.stroke) &&
-    s.strokeStyleLineWidth?._unit==='pixelsUnit' && Math.abs(s.strokeStyleLineWidth._value-style.width)<.01 &&
+    s.strokeStyleLineWidth?._unit==='pixelsUnit' && Math.abs(s.strokeStyleLineWidth._value-(keepZero?0:style.width))<.01 &&
     sameDescriptor(dash.map(multiple),expectedDash.map(multiple));
 }
 function shapeMode(options){
@@ -146,7 +159,7 @@ function createToolStyle(ps,paint,tools) {
         }
         const value=readStyle(options,paint);
         await check();
-        snapshot={binding,id:request.id,value};
+        snapshot={binding,id:request.id,value,hidden:zeroStroke(options)};
         return {tool_style:value,style_source:request.id,restored:true};
       }finally{
         try{
@@ -184,7 +197,8 @@ function createToolStyle(ps,paint,tools) {
         original=await read();
         if(!shapeMode(original))throw Error('未能启用形状模式');
       }
-      if(style && !sameDescriptor(observed.value,readStyle(original,paint)))throw Error('形状设置已改变，请重新打开');
+      if(style && (!sameDescriptor(observed.value,readStyle(original,paint)) ||
+          !sameDescriptor(observed.hidden,zeroStroke(original))))throw Error('形状设置已改变，请重新打开');
       let dash=original.shapeStyle?.strokeStyle?.strokeStyleLineDashSet || [];
       if(style && !sameDescriptor(style,observed.value)){
         const next=optionsFor(style,original,paint);
@@ -212,7 +226,7 @@ function createToolStyle(ps,paint,tools) {
       await select(tool);
       const actual=await read();
       live(tool);
-      if(!shapeMode(actual) || style && !matches(actual,style,paint,dash))throw Error('形状工具设置回读不一致');
+      if(!shapeMode(actual) || style && !matches(actual,style,paint,dash,observed.hidden))throw Error('形状工具设置回读不一致');
       if(wrote)verifyDocument();
       return {shape_mode:true,...(style?{style_verified:true}:{}),...(detached?{selection_cleared:true}:{})};
     }catch(error){

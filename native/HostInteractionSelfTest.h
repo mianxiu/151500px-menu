@@ -2633,8 +2633,33 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             if(header.top!=canvasShape.bounds.top || header.left!=canvasShape.bounds.left)
                 throw std::runtime_error("Canvas channel moved while switching to gradient");
             if(canvasShape.value(0).at("opacity_stops").size()!=2)throw std::runtime_error("Missing tool gradient");
+            canvasShape.timelineBounds={10,40,570,92};
+            const POINT timeline{110,65},paintButton{110,26};
+            if(!canvasShape.gradient() || canvasShape.wantsEditor(timeline,false) ||
+               canvasShape.wantsEditor(paintButton,false) || canvasShape.wantsEditor(timeline,true) ||
+               !canvasShape.wantsEditor(timeline,false))
+                throw std::runtime_error("Gradient dock must expand on the timeline, not its paint buttons");
+            auto dock=canvasShape;
+            dock.dock=CanvasShapePanel::Dock::offer;
+            dock.entered=true;
+            const POINT canvas{dock.bounds.right+30,dock.bounds.top};
+            const auto original=dock.payload();
+            dock.leave(canvas,false,true);
+            dock.leave(canvas,true,true,true);
+            dock.leave(canvas,false,false,true);
+            if(count!=testedActions.size() || !dock.current() || dock.payload()!=original)
+                throw std::runtime_error("Gradient offer committed on movement or blocked press");
+            dock.leave(canvas,false,true,true);
+            dock.leave(canvas,false,true,true);
+            if(count+1!=testedActions.size() || testedActions.back()!=shapeToolActions[i] || testedGradientOpen!=original)
+                throw std::runtime_error("Gradient canvas press did not retain the original tool draft exactly once");
+            testedActions.pop_back();holdFinished=false;
             paints.patterns=Json::array({"Leaves"});paints.mode(2);numberFrame(ImGuiKey_None,false);
             if(canvasShape.value(0).at("name")!="Leaves")throw std::runtime_error("Missing tool pattern");
+            paints.mode(0);
+            if(canvasShape.payload()!=sample)throw std::runtime_error("Tool lost its solid fill");
+            paints.mode(1);
+            if(canvasShape.payload()!=original)throw std::runtime_error("Tool lost its gradient on switching back");
             paints.mode(0);
         }
         const POINT out{canvasShape.bounds.right+2,canvasShape.bounds.top};

@@ -2,6 +2,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const createLabels=require('../uxp/offline-probe/labels.js');
+const {effectPayload}=require('../uxp/offline-probe/src/core.js');
 
 const unit=(name,value)=>({_unit:name,_value:value});
 const enumeration=(name,value)=>({_enum:name,_value:value});
@@ -10,6 +11,15 @@ const stop=(location,red)=>({_obj:'colorStop',color:color(red),location,midpoint
   type:enumeration('colorStopType','userStop')});
 const transparency=(location,value)=>({_obj:'transferSpec',location,midpoint:50,opacity:unit('percentUnit',value)});
 const clone=structuredClone;
+
+for(const key of ['innerShadowMulti','dropShadowMulti']){
+  const slot={enabled:false,present:false,transferSpec:{_obj:'shapeCurveType',name:'线性'}};
+  assert.equal(effectPayload({[key]:[slot]})[key],undefined);
+  for(const change of [{present:true},{enabled:true},{transferSpec:{name:'线性',curve:[]}},{transferSpec:{name:'Private'}}]){
+    const list=[{...slot,...change}];
+    assert.equal(effectPayload({[key]:list})[key],list);
+  }
+}
 
 function fixture(historyIds=[88,89,90]) {
   const anchor={id:9,name:'Paint',isBackgroundLayer:false},sibling={id:10};
@@ -53,6 +63,10 @@ function fixture(historyIds=[88,89,90]) {
       return [...await this.batchPlay([descriptors[0]]),...await this.batchPlay([descriptors[1]])];
     }
     const [d]=descriptors;
+    if(events.includes('rollback') && flags.rollbackReadBusy && ['multiGet','get'].includes(d._obj)){
+      flags.rollbackReadBusy--;
+      throw Error('temporary read failure');
+    }
     if(d._obj==='multiGet'){
       assert.deepEqual(d._target._ref,[{_ref:'layer',_id:9},{_ref:'document',_id:7}]);
       if(d.extendedReference[0].length===3)return [clone(native)];
@@ -196,6 +210,7 @@ async function verifyDurableReceipt(rollbackLost) {
   const result=await submit(request),durable=JSON.parse(files.get('result-'+id+'.json'));
   assert.equal(result.phase,'failed');
   assert.equal(result.result_unknown,rollbackLost);
+  assert.deepEqual(result.execution_exit,{schema:1,engine:'uxp-modal',exited:true});
   assert.match(result.error,/叠加渐变或保留样式读回不符/);
   assert.deepEqual(phases,['accepted','failed']);
   assert.deepEqual(result,durable);
@@ -502,6 +517,30 @@ async function main() {
   assert.deepEqual(await ready.write(observed,edit(observed)),{verified:true,count:1,placement_moves:0,target:ready.target});
   assert.deepEqual(ready.events,['suspend','set','commit']);
   assert.deepEqual(ready.propertyReads,[]);
+  for(const changed of [false,true]){
+    const delayed=fixture(),start=await delayed.read();
+    delayed.flags.afterCommit=doc=>{
+      const states=doc.historyStates;
+      let first=true;
+      Object.defineProperty(doc,'historyStates',{get(){
+        if(first){first=false;return states.slice(0,-1);}
+        return states;
+      }});
+      if(changed)delayed.native().layerEffects.dropShadow.angle++;
+    };
+    const write=delayed.write(start,edit(start));
+    if(changed)await assert.rejects(write,error=>error.resultUnknown===true);
+    else assert.equal((await write).verified,true);
+    assert.deepEqual(delayed.events,['suspend','set','commit']);
+  }
+  {
+    const retry=fixture(),start=await retry.read();
+    retry.flags.reject=true;
+    retry.flags.rollbackReadBusy=2; // Both multiGet and its get-layer fallback.
+    await assert.rejects(retry.write(start,edit(start)),error=>!error.resultUnknown && /native error/.test(error.message));
+    assert.equal(retry.flags.rollbackReadBusy,0);
+    assert.deepEqual(retry.events,['suspend','set','rollback']);
+  }
   assert.deepEqual(ready.doc.historyStates.map(state=>state.id),[88,89,90,91]);
   const after=clone(ready.native()),oldEffect=before.layerEffects.gradientFill,newEffect=after.layerEffects.gradientFill;
   assert.deepEqual(newEffect.mode,oldEffect.mode);assert.deepEqual(newEffect.opacity,oldEffect.opacity);
@@ -558,6 +597,24 @@ async function main() {
   capped.flags.afterCommit=doc=>doc.historyStates.shift();
   assert.equal((await capped.write(atLimit,edit(atLimit))).verified,true);
   assert.deepEqual(capped.doc.historyStates.map(state=>state.id),[89,90,91]);
+
+  // Snapshots stay pinned above the rolling list of normal history states.
+  for(const snapshots of [1,2]) {
+    const pinned=fixture([85,86,87,88,89,90]);
+    pinned.doc.historyStates.forEach((state,i)=>{state.snapshot=i<snapshots;});
+    const observed=await pinned.read();
+    pinned.flags.afterCommit=doc=>doc.historyStates.splice(snapshots,1);
+    assert.equal((await pinned.write(observed,edit(observed))).verified,true);
+    assert.deepEqual(pinned.events,['suspend','set','commit']);
+    assert.equal(pinned.doc.historyStates.at(-2).id,90);
+  }
+  for(const [start,count] of [[0,1],[2,1],[1,2]]) {
+    const invalid=fixture([86,87,88,89,90]);
+    invalid.doc.historyStates.forEach((state,i)=>{state.snapshot=i===0;});
+    const observed=await invalid.read();
+    invalid.flags.afterCommit=doc=>doc.historyStates.splice(start,count);
+    await assert.rejects(invalid.write(observed,edit(observed)),error=>error.resultUnknown===true);
+  }
 
   const unreadable=fixture([88,89]),unbound=await unreadable.read();
   await assert.rejects(unreadable.write(unbound,edit(unbound)),error=>

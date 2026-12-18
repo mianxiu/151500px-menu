@@ -132,6 +132,8 @@ class PendingUxp:
                 value.get('capture_current') is not True):
             raise ValueError('Invalid clipboard receipt identity')
         if 'task_record' in value:self._validate_task_record(value)
+        if 'require_effect_exit' in value and (value['require_effect_exit'] is not True or 'effect_gradient_target' not in value):
+            raise ValueError('Invalid gradient overlay exit requirement')
         if 'effect_gradient_target' in value:
             target=value['effect_gradient_target']
             if (value['operation']!='set_label' or len(validate_target(target)['layer_ids'])!=1 or
@@ -217,7 +219,7 @@ class PendingUxp:
             return target==record['target']
         except (KeyError,ValueError):return False
 
-    def begin(self, request, folder, task_id, *, task=None):
+    def begin(self, request, folder, task_id, *, task=None, require_effect_exit=False):
         if self.value or self.error or self.path.exists():
             raise RuntimeError('上一项 UXP 操作结果待核对，未提交新任务')
         value = {key: request[key] for key in ('id', 'session', 'operation')}
@@ -226,6 +228,7 @@ class PendingUxp:
         if request.get('command')=='layer.thumbnail':value['thumbnail']=True
         if request.get('command')=='layer.moveToTarget':value['layer_move_count']=len(request['move']['source_ids'])
         if request.get('command')=='gradient.effect':value['effect_gradient_target']=request['target']
+        if require_effect_exit:value['require_effect_exit']=True
         if request.get('command')==gradient_map_diagnostic.COMMAND:
             value['gradient_map_write']=gradient_map_diagnostic.request_record(request)
         if request.get('command')==gradient_map.COMMAND:
@@ -272,6 +275,13 @@ class PendingUxp:
                     try:(Path(value['folder'])/('gradient-map-write-'+value['id']+'-permit.json')).unlink(missing_ok=True)
                     except OSError:pass  # An expired request-bound permit cannot authorize a new write.
 
+    @staticmethod
+    def _effect_exited(result):
+        from .plugins import version
+        marker=result.get('execution_exit')
+        return (marker==gradient_map.MODAL_EXIT and type(marker['schema']) is int and marker['exited'] is True
+                and version(result.get('probe_version'))>=(0,3,261))
+
     def read_result(self, allow_unknown=False):
         value = self.value
         if not value: return None
@@ -289,6 +299,14 @@ class PendingUxp:
             # not verified. Preserve the receipt bytes and fail closed locally.
             uncertain = result.get('result_unknown') or (result.get('phase') == 'failed' and
                 result.get('error') in ('预览回滚结果待核对', 'Error: 预览回滚结果待核对'))
+            if value.get('require_effect_exit'):
+                rejected=(result['phase']=='failed' and result.get('not_executed') is True and
+                          result.get('result_unknown') is False and result.get('result') is None and
+                          result.get('error')=='请求在执行前已过期；未修改 Photoshop')
+                if not rejected and (not self._effect_exited(result) or
+                        result.get('result_unknown',False) is not False or
+                        result['phase']=='failed' and result.get('result_unknown') is not False):
+                    uncertain=True
             if value.get('layer_move_count') is not None and result.get('phase')=='completed':
                 move=result.get('result')
                 if (not isinstance(move,dict) or move.get('verified') is not True or type(move.get('count')) is not int or
@@ -347,6 +365,9 @@ class PendingUxp:
         """
         value=self.value
         if not value or self.error:return False
+        if value.get('require_effect_exit'):
+            result=self.read_result(allow_unknown=True)
+            return bool(result and self._effect_exited(result))
         command=value.get('preview_command')
         if command not in ('shape.preview','shape.legacy.preview','layer.frame','text.proof'):return False
         identity={key:value[key] for key in ('id','session','operation')}

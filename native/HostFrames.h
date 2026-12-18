@@ -54,6 +54,7 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
             if(!pumpMessages())break;
             const ULONGLONG frameT1=GetTickCount64();
             sharedGradientOffer.poll();
+            if(!gradientWindow && !selfTest && canvasShape.active())canvasShape.positionDock();
             if(queuedTypesetResize.cx){
                 const auto size=queuedTypesetResize;queuedTypesetResize={};
                 resizeTargets(size.cx,size.cy);

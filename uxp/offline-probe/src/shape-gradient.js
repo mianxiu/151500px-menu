@@ -362,20 +362,54 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     const active=effectHistory(doc);
     const history=doc.historyStates,count=history?.length;
     if(!Number.isSafeInteger(count) || count<1)throw Error('叠加渐变历史顺序不可确认');
-    const states=Array.from({length:count},(_,index)=>history[index]?.id);
+    let snapshots=0;
+    const states=Array.from({length:count},(_,index)=>{
+      const state=history[index];
+      if(index===snapshots && state?.snapshot===true)snapshots++;
+      return state?.id;
+    });
     const index=states.indexOf(active);
     if(index<0 || states.some(id=>!Number.isSafeInteger(id) || id<=0) ||
       new Set(states).size!==count || history.length!==count || effectHistory(doc)!==active)
       throw Error('叠加渐变历史顺序不可确认');
-    return {active,atTip:index===states.length-1,applied:states.slice(0,index+1)};
+    return {active,atTip:index===states.length-1,applied:states.slice(0,index+1),snapshots};
   }
   function oneEffectHistoryStep(before,after) {
     const previous=after.applied.slice(0,-1);
     const trimmed=before.applied.length-previous.length;
-    // Applying from an undone state replaces its redo branch. A full history
-    // can also drop its single oldest entry when the new entry is appended.
+    // At the history limit Photoshop keeps the leading snapshots and drops
+    // the oldest ordinary state. The immediate undo target must still match.
     return after.atTip && !before.applied.includes(after.active) && previous.at(-1)===before.active &&
-      (trimmed===0 || trimmed===1) && previous.every((id,index)=>id===before.applied[index+trimmed]);
+      before.snapshots===after.snapshots && (trimmed===0 || trimmed===1) &&
+      previous.every((id,index)=>id===before.applied[index+(index<before.snapshots?0:trimmed)]);
+  }
+  // Only after resumeHistory returned. Keep the original modal scope and never
+  // repeat a set, commit or rollback while Photoshop refreshes its readback.
+  async function verifyEffectHistory(expected,index,before,path,committed,context) {
+    for(const delay of [0,40,120,240]){
+      if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+      if(committed && context.isCancelled)return false;
+      try {
+        const target=effectTarget(expected);
+        if(target.identity!==before.identity)return false;
+        if(!committed){
+          const restored=await readEffect(expected,null,{index});
+          if(restored.history===before.history && restored.signature===before.signature)return true;
+          continue;
+        }
+        const after=effectHistoryPath(target.doc);
+        if(!oneEffectHistoryStep(path,after)){
+          if(after.active!==path.active)return false;
+          continue;
+        }
+        // The first check immediately follows the verified write. If history
+        // lagged, also bind the newly visible step to the complete layer state.
+        if(!delay)return true;
+        const actual=await readEffect(expected,null,{index});
+        return !context.isCancelled && actual.history===after.active && actual.signature===committed.signature;
+      } catch(_) {} // A transient host read cannot prove either outcome.
+    }
+    return false;
   }
   function effectRowDiagnostic(row) {
     return {
@@ -1010,8 +1044,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           if(stats.cancelled || live.signature===before.signature){
             historyOpen=false;uncertain=true;
             await context.hostControl.resumeHistory(history,false);
-            const restored=await readEffect(expected,null,{index});
-            if(restored.history!==before.history || restored.signature!==before.signature)throw Error('叠加渐变恢复未确认');
+            if(!await verifyEffectHistory(expected,index,before,beforePath,null,context))throw Error('叠加渐变恢复未确认');
             uncertain=false;
             if(stats.rotation_exit)await refreshView.handoff(context,stats);
             return {verified:true,cancelled:!!stats.cancelled,rollback_verified:true,count:0,placement_moves:0,target:expected,preview:stats};
@@ -1019,9 +1052,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         }else await frame({fill:value.gradient});
         uncertain=true;historyOpen=false;effectObservation=null;
         await context.hostControl.resumeHistory(history,true);
-        const committed=effectTarget(expected);
-        if(context.isCancelled || !preview && !current() || committed.identity!==before.identity ||
-          !oneEffectHistoryStep(beforePath,effectHistoryPath(committed.doc)))
+        if(!preview && !current() || !await verifyEffectHistory(expected,index,before,beforePath,live,context))
           throw Error('叠加渐变提交后无法确认一次撤销的历史状态');
         uncertain=false;
         return {verified:true,count:1,placement_moves:0,target:expected,...(preview?{preview:stats}:{})};
@@ -1030,8 +1061,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           uncertain=true;
           try {
             await context.hostControl.resumeHistory(history,false);
-            const restored=await readEffect(expected,null,{index});
-            uncertain=restored.history!==before.history || restored.signature!==before.signature;
+            uncertain=!await verifyEffectHistory(expected,index,before,beforePath,null,context);
           } catch(_) {} // Keep uncertainty if rollback or readback is unavailable.
         }
         throw error;

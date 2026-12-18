@@ -368,6 +368,9 @@ class Desktop:
             "menu_tools": bool(self.visible and getattr(self,'menu_tools_active',False)),
             "search_non_input":search.get('state')=='non-input',
             "editor_input":bool(search.get('state')=='input' or (self.panel_context and (self.panel_context.current['kind'] == 'text' or self.panel_context.current.get('input_focused')))),
+            "transform_tab":bool(search.get('transform_tab') and search.get('state')=='input' and
+                                 self.panel_context and self.panel_context.current['kind']!='text' and
+                                 not self.panel_context.current.get('input_focused')),
             "search_root":search.get('root',0),"search_focus":search.get('focus',0),"search_epoch":search.get('epoch',0),
             "diagnostic_trace": bool(getattr(self,"diagnostic_trace",False)),
             "remote_compatibility": self.settings.get("remote_compatibility",False),

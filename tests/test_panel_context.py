@@ -70,6 +70,16 @@ class PanelContextTests(unittest.TestCase):
         d.input_language=SimpleNamespace(shortcut_context=lambda:self.fail('F must not read IME policy or recovery'))
         d._native_config();value=json.loads(d.native.stdin.write.call_args.args[0])
         self.assertTrue(value['text_input']);self.assertFalse(value['search_non_input'])
+        proof['transform_tab']=True
+        d._native_config();value=json.loads(d.native.stdin.write.call_args.args[0])
+        self.assertTrue(value.get('transform_tab'))
+        self.assertTrue(value['editor_input']);self.assertTrue(value['text_input'])
+        self.assertFalse(value['search_non_input'])
+        d.panel_context.current['input_focused']=True
+        d._native_config();value=json.loads(d.native.stdin.write.call_args.args[0])
+        self.assertFalse(value.get('transform_tab'))
+        d.panel_context.current['input_focused']=False
+        proof.pop('transform_tab')
         proof['state']='non-input';d._native_config();value=json.loads(d.native.stdin.write.call_args.args[0])
         self.assertTrue(value['search_non_input']);self.assertFalse(value['text_input']);self.assertEqual(value['search_root'],10)
         self.assertEqual(value['search_focus'],11);self.assertEqual(value['search_epoch'],100)

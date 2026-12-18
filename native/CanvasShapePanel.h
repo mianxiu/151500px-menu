@@ -6,6 +6,10 @@ struct CanvasShapePanel {
     LPARAM epoch=0;
     POINT anchor{};
     RECT bounds{};
+    enum class Dock { compact, offer, editor };
+    Dock dock=Dock::compact;
+    RECT compactFrame{},editorFrame{},timelineBounds{};
+    bool outsideRail=false;
     bool entered=false,loaded=false;
     ULONGLONG started=0;
     std::string error;
@@ -86,6 +90,51 @@ struct CanvasShapePanel {
     bool current() const {
         return active() && epoch==menuEpoch && holdMode && !holdFinished && shapeStyleReady && panelKind==1 && !inputFocused;
     }
+    bool gradient() const {
+        return loaded && enabled[channel] && paints.draft.at(channel?"stroke":"fill").at("kind")=="gradient";
+    }
+    bool wantsEditor(POINT cursor,bool blocked){
+        const bool inside=PtInRect(&timelineBounds,cursor);
+        if(!inside)outsideRail=true;
+        return outsideRail && inside && !blocked;
+    }
+    // Move the existing menu before the next ImGui frame. Only the visible
+    // rail owns input until the pointer enters it, leaving the canvas free.
+    void positionDock(){
+        if(!current() || !loaded || !IsWindowVisible(window) || !shapeToolsEnabled())return;
+        POINT cursor{};
+        if(!GetCursorPos(&cursor))return;
+        const auto owner=GetWindow(window,GW_OWNER),fg=GetForegroundWindow();
+        if(!owner || (fg!=owner && fg!=window))return;
+        RECT frame{};
+        Dock next=dock;
+        if(!gradient()){
+            if(dock==Dock::compact)return;
+            frame=compactFrame;
+            const auto work=gradientWorkArea(editorFrame);
+            const auto w=frame.right-frame.left,h=frame.bottom-frame.top;
+            const auto x=std::clamp(cursor.x-w/2,work.left,std::max(work.left,work.right-w));
+            const auto y=std::clamp(cursor.y-h/2,work.top,std::max(work.top,work.bottom-h));
+            frame={x,y,x+w,y+h};anchor=cursor;next=Dock::compact;
+        }else if(dock==Dock::compact){
+            if(!GetWindowRect(window,&compactFrame))return;
+            const auto dpi=UINT(std::lround(96*ImGui_ImplWin32_GetDpiScaleForHwnd(owner)));
+            editorFrame=gradientOfferFrame(owner,dpi);
+            frame=GradientPanel::dockTimeline(editorFrame,dpi,true);
+            timelineBounds={};
+            outsideRail=!PtInRect(&frame,cursor);
+            next=Dock::offer;
+        }else if(dock==Dock::offer && !IsRectEmpty(&timelineBounds) && wantsEditor(cursor,
+            WindowFromPoint(cursor)!=window || ((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000)!=0)){
+            frame=editorFrame;next=Dock::editor;
+        }else return;
+        publishExit(false);
+        if(!SetWindowPos(window,nullptr,frame.left,frame.top,frame.right-frame.left,frame.bottom-frame.top,
+                         SWP_NOACTIVATE|SWP_NOZORDER)){
+            holdFinished=true;send("hide");return;
+        }
+        dock=next;bounds=frame;entered=dock!=Dock::compact;
+    }
     void publishExit(bool ready){
         if(selfTest || !window)return;
         if(!ready){RemovePropW(window,shapeExitEpoch);return;}
@@ -96,15 +145,126 @@ struct CanvasShapePanel {
         if(SetPropW(window,shapeExitMin,lo) && SetPropW(window,shapeExitMax,hi))
             SetPropW(window,shapeExitEpoch,reinterpret_cast<HANDLE>(epoch));
     }
-    void leave(POINT cursor,bool blocked,bool foreground){
-        if(!current() || !loaded || !shapeToolsEnabled() || !foreground || IsRectEmpty(&bounds))return;
-        if(PtInRect(&bounds,cursor)){entered=true;return;}
-        if(!entered || blocked || !valid())return;
+    void apply(){
+        if(!current() || !loaded || !shapeToolsEnabled() || !valid())return;
         const auto action=shapeToolActions[tool];
         const auto params=payload();
         tool=-1;holdFinished=true;pieReady=false;
         send(action,params);
         setOpacity(0.f);
+    }
+    void leave(POINT cursor,bool blocked,bool foreground,bool canvasPress=false){
+        if(!current() || !loaded || !shapeToolsEnabled() || !foreground || IsRectEmpty(&bounds))return;
+        if(PtInRect(&bounds,cursor)){entered=true;return;}
+        if(!entered || blocked || (dock!=Dock::compact && !canvasPress))return;
+        apply();
+    }
+    int paintControls(ImVec2 at,bool inlineRow){
+        ImGui::SetCursorScreenPos(at);
+        const char* channels[]={"填充","描边"};
+        if(MenuControls::segments("##channel",channels,channel,scale,true)){
+            paints.channel=channel;paints.stop=0;syncHex();
+        }
+        const char* types[]={"无","纯色","渐变","图案"};
+        if(inlineRow)ImGui::SameLine(0,menuPanelGap*scale);
+        else ImGui::SetCursorScreenPos({at.x,at.y+(menuControlHeight+menuPanelGap)*scale});
+        int kind=enabled[channel]?shapePaintIndex(paints.current().at("kind"))+1:0;
+        if(MenuControls::segments("##paint",types,kind,scale,true)){
+            enabled[channel]=kind!=0;
+            if(kind && paints.current().at("kind")!=shapePaintKinds[kind-1])paints.mode(kind-1);
+            syncHex();
+        }
+        return kind;
+    }
+    void lineControls(float right){
+        const char* lines[]={"实线","虚线"};
+        if(MenuControls::segments("##dash",lines,dash,scale,true))enabled[1]=true;
+        ImGui::SameLine();
+        if(MenuControls::number("##width",width,right-ImGui::GetCursorScreenPos().x,.1f,.1,1000,"%.1f px"))enabled[1]=true;
+    }
+    void gradientControls(GradientPanel& g,const ImVec2& pos,const ImVec2& size){
+        const float gap=menuPanelGap*scale;
+        if(g.primaryColor<0 && !g.selection[0] && !g.selection[1])g.select(1,0,false,false);
+        if(!g.baseDraft.is_object())g.baseDraft=paints.draft;
+        g.types();
+        ImGui::SameLine(0,gap);
+        const char* modes[]={"时间轴","参数"};int mode=g.showParameters?1:0;
+        if(MenuControls::segments("##view",modes,mode,scale,true))g.showParameters=mode==1;
+        if(g.showParameters)g.parameters();
+        else{
+            ImGui::SameLine(0,gap);
+            ImGui::BeginDisabled(!g.canRemove());
+            if(MenuControls::button("删除",scale,true))g.remove();
+            ImGui::EndDisabled();
+            if(!ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput && !ImGui::GetIO().KeyMods &&
+               !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) && ImGui::IsKeyPressed(ImGuiKey_Delete,false))g.remove();
+            g.timeline(scale);
+            g.overview();
+            const ImRect area{pos,{pos.x+size.x,pos.y+size.y}};
+            if(PaintHistory::drawInlineStrip(g.paint(),scale,GradientPanel::rampColor,10,2,16.f,&area,true,
+                                             (menuGradientHandleSize+2*menuPanelGap)*scale)){
+                g.selection={};g.primaryColor=g.anchorLane=g.anchorIndex=-1;
+                g.picker.key.clear();g.paintChanged();
+            }
+        }
+        paints.gradientDragging=g.gesture!=GradientPanel::none;
+        const auto pad=MenuControls::PanelStyle::padding(scale,true);
+        ImGui::SetCursorScreenPos({pos.x+pad,pos.y+size.y-pad-menuShortcutHeight*scale});
+        if(MenuControls::primaryButton("应用"))apply();
+        ImGui::SameLine();
+        if(MenuControls::button("取消",scale,true)){holdFinished=true;send("hide");}
+        ImGui::SameLine(0,2*gap);
+        ImGui::TextDisabled("在画布上拖动绘制   Esc 取消");
+    }
+    void drawDock(ImVec2 pos,ImVec2 size){
+        MenuControls::PanelStyle compact(scale,true);
+        const float pad=MenuControls::PanelStyle::padding(scale,true);
+        const bool edit=dock==Dock::editor;
+        const float leftWidth=size.x-(edit?(GradientPanel::pickerWidth+menuPanelGap)*scale:0);
+        const ImVec2 body={pos.x+pad,pos.y+pad};
+        bounds={LONG(pos.x),LONG(pos.y),LONG(pos.x+size.x),LONG(pos.y+size.y)};
+        MenuControls::panelFrame(ImGui::GetWindowDrawList(),pos,{pos.x+leftWidth,pos.y+size.y},scale);
+        ImGui::SetCursorScreenPos(body);
+        ImGui::BeginChild("##tool-timeline",{leftWidth-2*pad,size.y-2*pad});
+        if(paintControls(body,true)!=2){ImGui::EndChild();return;}
+        if(edit){
+            ImGui::SameLine(0,menuPanelGap*scale);
+            lineControls(std::min(pos.x+leftWidth-pad,ImGui::GetCursorScreenPos().x+170*scale));
+        }else{
+            ImGui::SameLine(0,2*menuPanelGap*scale);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("移入渐变条编辑，或直接在画布上绘制");
+        }
+        // Embed the tool draft only. Never open a layer preview or publish
+        // gradient.update while editing the next shape's defaults.
+        auto& g=paints.gradients[channel];
+        g.overlay=true;g.channel=channel;g.embeddedPaint=&paints.current();
+        const auto method=g.paint().at("method");
+        if(!edit){
+            // Only the timeline expands. Keep the channel and paint buttons
+            // stationary for the entire pointer press and release.
+            g.timeline(scale,false);
+            const auto lo=ImGui::GetItemRectMin(),hi=ImGui::GetItemRectMax();
+            timelineBounds={LONG(lo.x),LONG(lo.y),LONG(hi.x),LONG(hi.y)};
+        }else gradientControls(g,pos,{leftWidth,size.y});
+        ImGui::EndChild();
+        if(edit){
+            const ImVec2 pickerAt={pos.x+leftWidth+menuPanelGap*scale,pos.y};
+            MenuControls::panelFrame(ImGui::GetWindowDrawList(),pickerAt,{pos.x+size.x,pos.y+size.y},scale);
+            ImGui::SetCursorScreenPos({pickerAt.x+pad,pickerAt.y+pad});
+            const float side=GradientPanel::pickerBodyWidth*scale;
+            ImGui::BeginChild("##tool-picker",{side,size.y-2*pad});
+            if(g.editingOpacity())g.opacityPicker(side);
+            else{
+                g.colorPicker(side);
+                g.colorValues();
+                g.hexField(side);
+            }
+            ImGui::EndChild();
+        }
+        if(method!=g.paint().at("method"))paints.methodExplicit[channel]=true;
+        if(g.dirty){g.dirty=false;paints.changed();}
+        g.embeddedPaint=nullptr;
     }
     void draw(ImVec2 pos,ImVec2 size){
         if(!current()){
@@ -125,36 +285,30 @@ struct CanvasShapePanel {
             return;
         }
         if(paints.patterns.empty() && !canvasPatterns.empty())paints.patterns=canvasPatterns;
-        const bool full=enabled[channel] && paints.current().at("kind")=="gradient";
-        // Reserve space for the largest editor before positioning the header. Switching
-        // channels must never move the clicked button out from under the pointer.
+        if(dock!=Dock::compact){
+            if(gradient())drawDock(pos,size);
+            if(!gradient() || !current()){publishExit(false);return;}
+        }else drawCompact(pos,size,pad,gap,h);
+        POINT point{};
+        if(!GetCursorPos(&point))return;
+        const auto fg=GetForegroundWindow(),owner=GetWindow(window,GW_OWNER);
+        const bool foreground=fg==window || (owner && fg==owner && IsWindowEnabled(owner));
+        const bool blocked=ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) || paints.gradientDragging || ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput ||
+            (GetAsyncKeyState(VK_LBUTTON)&0x8000) || (GetAsyncKeyState(VK_RBUTTON)&0x8000);
+        if(PtInRect(&bounds,point))entered=true;
+        publishExit(entered && valid() && !blocked && foreground && shapeToolsEnabled());
+        leave(point,blocked,foreground);
+    }
+    void drawCompact(ImVec2 pos,ImVec2 size,float pad,float gap,float h){
         const float base=menuPanelWidth*scale,standard=perceptualSquareSide(base)+5*(h+gap)+2*pad;
-        const auto& ui=ImGui::GetStyle();
-        const float gradientWidth=ImGui::CalcTextSize("参数删除重置中点感知").x+8*ui.FramePadding.x+
-            3*ui.ItemSpacing.x+ui.ScrollbarSize+2*gap;
-        const float wide=std::min(size.x-2*pad,std::max(base,gradientWidth));
-        const float inner=full?wide:base,w=inner+2*pad;
-        const float tallest=std::min(size.y-2*gap,standard+4*(h+gap));
-        const float x=std::clamp(float(anchor.x)-base*.5f-pad,pos.x,std::max(pos.x,pos.x+size.x-wide-2*pad));
-        const float y=std::max(std::clamp(float(anchor.y)-pad-h*.5f,pos.y,std::max(pos.y,pos.y+size.y-tallest)),
-            float(anchor.y)-standard+pad);
-        const float height=std::min(pos.y+size.y-y,full?tallest:standard);
+        const float inner=base,w=inner+2*pad;
+        const float x=std::clamp(float(anchor.x)-w*.5f,pos.x,std::max(pos.x,pos.x+size.x-w));
+        const float y=std::clamp(float(anchor.y)-pad-h*.5f,pos.y,std::max(pos.y,pos.y+size.y-standard));
+        const float height=std::min(pos.y+size.y-y,standard);
         bounds={LONG(x),LONG(y),LONG(x+w),LONG(y+height)};
         MenuControls::panelFrame(ImGui::GetWindowDrawList(),{x,y},{x+w,y+height},scale);
         ImGui::PushID("canvas-shape-options");
-        ImGui::SetCursorScreenPos({x+pad,y+pad});
-        const char* channels[]={"填充","描边"};
-        if(MenuControls::segments("##channel",channels,channel,scale,true)){
-            paints.channel=channel;paints.stop=0;syncHex();
-        }
-        const char* types[]={"无","纯色","渐变","图案"};
-        ImGui::SetCursorScreenPos({x+pad,y+pad+h+gap});
-        int kind=enabled[channel]?shapePaintIndex(paints.current().at("kind"))+1:0;
-        if(MenuControls::segments("##paint",types,kind,scale,true)){
-            enabled[channel]=kind!=0;
-            if(kind && paints.current().at("kind")!=shapePaintKinds[kind-1])paints.mode(kind-1);
-            syncHex();
-        }
+        const int kind=paintControls({x+pad,y+pad},false);
         const float body=y+pad+2*(h+gap);
         float row=y+height-pad-2*h-gap;
         ImGui::SetCursorScreenPos({x+pad,body});
@@ -167,34 +321,16 @@ struct CanvasShapePanel {
             if(accepted || ImGui::IsItemDeactivatedAfterEdit()){
                 parseShapeHex(hex,rgb);syncHex();
             }
-        }else if(kind==2){
-            if(ImGui::BeginChild("##tool-gradient",{inner,row-body-gap},ImGuiChildFlags_None,ImGuiWindowFlags_AlwaysVerticalScrollbar|ImGuiWindowFlags_HorizontalScrollbar)){
-                drawSimpleGradient(ImGui::GetContentRegionAvail().x,h,paints);
-            }
-            ImGui::EndChild();
         }else if(kind==3){
             drawPaintPatterns(paints,inner,false);
         }
         ImGui::PopID();
         ImGui::SetCursorScreenPos({x+pad,row});
-        const char* lines[]={"实线","虚线"};
-        if(MenuControls::segments("##dash",lines,dash,scale,true))enabled[1]=true;
-        ImGui::SameLine();
-        const float remaining=x+pad+inner-ImGui::GetCursorScreenPos().x;
-        if(MenuControls::number("##width",width,remaining,.1f,.1,1000,"%.1f px"))enabled[1]=true;
+        lineControls(x+pad+inner);
         ImGui::SetCursorScreenPos({x+pad,row+h+gap});
         MenuTextStyle small(MenuTextRole::Secondary);
         ImGui::TextDisabled("%s",valid()?"移出后绘制   Esc 取消":"请选择填充或描边");
         ImGui::PopID();
-        POINT point{};
-        if(!GetCursorPos(&point))return;
-        const auto fg=GetForegroundWindow(),owner=GetWindow(window,GW_OWNER);
-        const bool foreground=fg==window || (owner && fg==owner && IsWindowEnabled(owner));
-        const bool blocked=ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) || paints.gradientDragging || ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput ||
-            (GetAsyncKeyState(VK_LBUTTON)&0x8000) || (GetAsyncKeyState(VK_RBUTTON)&0x8000);
-        if(PtInRect(&bounds,point))entered=true;
-        publishExit(entered && valid() && !blocked && foreground && shapeToolsEnabled());
-        leave(point,blocked,foreground);
     }
 };
 static CanvasShapePanel canvasShape;

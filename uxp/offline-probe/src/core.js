@@ -13,7 +13,7 @@ function effectPayload(fx){
     for(const key of ['innerShadowMulti','dropShadowMulti']){
         const list=fx[key],shadow=list?.[0],curve=shadow?.transferSpec;
         if(Array.isArray(list)&&list.length===1&&shadow?.enabled===false&&shadow.present===false&&
-           ['Linear','$$/Contours/Defaults/Linear=Linear'].includes(curve?.name)&&Object.keys(curve).every(k=>k==='_obj'||k==='name'))delete payload[key];
+           ['Linear','线性','$$/Contours/Defaults/Linear=Linear'].includes(curve?.name)&&Object.keys(curve).every(k=>k==='_obj'||k==='name'))delete payload[key];
     }
     return payload;
 }

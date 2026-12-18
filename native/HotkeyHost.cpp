@@ -32,6 +32,7 @@ struct Config {
     HWND shapeDrawOwner=nullptr;
     ULONGLONG shapeDrawEpoch=0;
     bool shapeDrawReady=false;
+    bool transformTab=false;
     bool enabled=false, textInput=false,colorEditor=false,menuTools=false,diagnostic=false,remoteCompatibility=false,searchAllowed=false,editorInput=false,typesetOpen=false,imeHook=true,shortcutCornerTip=true; HWND overlay=nullptr,gradient=nullptr,gradientOwner=nullptr,textToolOwner=nullptr,guardOwner=nullptr,guardPanel=nullptr,searchRoot=nullptr,searchFocus=nullptr; ULONGLONG sequence=0,searchEpoch=0,menuAck=0; bool openingEscape=false; std::array<Binding,19> bindings{}; bool layerMoveActive=false; HWND layerMoveOwner=nullptr; ULONGLONG layerMoveEpoch=0; bool evidenceFresh=true,frameThread=false,capsMenuKeys=false; TextThumbnailObserver::Request thumbnail{}; };
 static TextThumbnailGesture::Clicks thumbnailClicks;
 static TextThumbnailObserver::Observer thumbnailObserver;
@@ -1182,17 +1183,23 @@ static bool searchContextMatches(const Config& cfg,HWND root,HWND focus,ULONGLON
     return cfg.searchAllowed && root && focus && root==cfg.searchRoot && focus==cfg.searchFocus &&
         cfg.searchEpoch==epoch;
 }
-static bool tabInputBlocked(const Config& cfg,HWND foreground) {
-    if(cfg.editorInput || cfg.colorEditor)return true;
+static bool transformTabMatches(const Config& cfg,HWND root,const GUITHREADINFO& info,const wchar_t* name,ULONGLONG epoch) {
+    return cfg.transformTab && cfg.searchEpoch==epoch && root && cfg.searchRoot==root &&
+        info.hwndFocus && cfg.searchFocus==info.hwndFocus && wcscmp(name,L"PSViewC")==0 &&
+        !info.hwndCaret && !info.hwndMenuOwner && !info.hwndMoveSize && !info.hwndCapture;
+}
+static bool tabInputBlocked(const Config& cfg,HWND foreground,bool bareTab=false) {
+    if(cfg.colorEditor || (cfg.editorInput && !(bareTab && cfg.transformTab)))return true;
     const auto thread=GetWindowThreadProcessId(foreground,nullptr);
     GUITHREADINFO info{};info.cbSize=sizeof(info);
-    if(!thread || !GetGUIThreadInfo(thread,&info))return false;
+    if(!thread || !GetGUIThreadInfo(thread,&info))return cfg.editorInput;
     if(info.hwndCapture || info.hwndMenuOwner || info.hwndMoveSize || info.hwndCaret)return true;
     if(info.hwndFocus) {
         wchar_t name[32]{};GetClassNameW(info.hwndFocus,name,32);
+        if(cfg.editorInput)return !transformTabMatches(cfg,GetAncestor(foreground,GA_ROOTOWNER),info,name,inputEpoch.load(std::memory_order_acquire));
         if(wcscmp(name,L"Edit")==0 || wcscmp(name,L"RichEdit20W")==0 || wcscmp(name,L"RichEdit50W")==0 || wcscmp(name,L"ComboBox")==0)return true;
     }
-    return false;
+    return cfg.editorInput;
 }
 static bool searchInputAllowed(const Config& cfg,HWND foreground) {
     if(cfg.textInput || cfg.colorEditor)return false;
@@ -1767,6 +1774,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         Config evidence;
         AcquireSRWLockShared(&inputEvidenceLock);evidence=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
         localConfig.textInput=evidence.textInput;localConfig.editorInput=evidence.editorInput;
+        localConfig.transformTab=evidence.transformTab;
         localConfig.searchAllowed=evidence.searchAllowed;localConfig.searchRoot=evidence.searchRoot;localConfig.searchFocus=evidence.searchFocus;localConfig.searchEpoch=evidence.searchEpoch;
         const bool visible=IsWindowVisible(config.overlay);
         localConfig.colorEditor=evidence.colorEditor && (menuWindow(foreground) || visible);
@@ -1810,7 +1818,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             // Verify live Win32 text/edit/caret controls so Tab passes through
             // to rename boxes, numeric inputs, and text edits, without failing
             // closed when background UXP focus observation is still pending.
-            if(tabInputBlocked(localConfig,foreground))localConfig.editorInput=true;
+            localConfig.editorInput=tabInputBlocked(localConfig,foreground,!keys.modified() && !keys.held[VK_CAPITAL]);
         }
         static OpeningMenu opening;
         static ULONGLONG nextRequest=ULONGLONG(GetCurrentProcessId())<<32;
@@ -2323,6 +2331,7 @@ static Config parse(const std::string& line) {
     next.textInput = data.value("text_input",false);
     next.searchAllowed = data.value("search_non_input",false);
     next.editorInput = data.value("editor_input",false);
+    next.transformTab = data.value("transform_tab",false);
     next.colorEditor = data.value("color_editor",false);
     next.menuTools = data.value("menu_tools",false);
     next.diagnostic = data.value("diagnostic_trace",false);
@@ -2925,6 +2934,19 @@ static int selfTest() {
         fallback.searchRoot=HWND(1);fallback.searchFocus=HWND(2);
         check(tabFallbackBound(fallback));
         fallback.editorInput=true;check(!tabFallbackBound(fallback));fallback.editorInput=false;
+        {
+            Config transform=fallback;transform.editorInput=transform.textInput=transform.transformTab=true;
+            transform.searchEpoch=12;
+            GUITHREADINFO live{};live.hwndFocus=transform.searchFocus;
+            check(transformTabMatches(transform,HWND(1),live,L"PSViewC",12));
+            check(!transformTabMatches(transform,HWND(1),live,L"Edit",12));
+            check(!transformTabMatches(transform,HWND(1),live,L"PSViewC",13));
+            check(!transformTabMatches(transform,HWND(3),live,L"PSViewC",12));
+            live.hwndCaret=live.hwndFocus;
+            check(!transformTabMatches(transform,HWND(1),live,L"PSViewC",12));
+            live.hwndCaret=nullptr;live.hwndFocus=HWND(3);
+            check(!transformTabMatches(transform,HWND(1),live,L"PSViewC",12));
+        }
         fallback.bindings[0].keys[0]=VK_CAPITAL;check(!tabFallbackBound(fallback));
         KeyMachine m;Action a=None;
         // Tab opens menu when idle, passes through with modifiers or in text/editor inputs.

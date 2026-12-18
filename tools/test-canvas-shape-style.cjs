@@ -52,6 +52,30 @@ async function run(){
     const first=await inspect();
     assert.equal(ps.app.currentTool.id,'moveTool');
     assert.deepEqual(first.tool_style,{fill:[107,72,84],stroke:null,width:1,dash:'solid'});
+    // Photoshop 25.5.1 can report an enabled stroke at exactly 0 px.
+    for(const strokeEnabled of [true,false]){
+      options=structuredClone(old);
+      const stroke=options.shapeStyle.strokeStyle;
+      stroke.strokeEnabled=strokeEnabled;
+      stroke.strokeStyleLineWidth._value=0;
+      stroke.strokeStyleContent=structuredClone(old.shapeStyle.fillContents);
+      const initial=structuredClone(stroke),before=sets;
+      const zero=await inspect();
+      assert.deepEqual(zero.tool_style,first.tool_style);
+      assert.equal(ps.app.currentTool.id,'moveTool');
+      await commit(zero.tool_style,()=>{});
+      assert.equal(sets,before);
+      await apply({...zero.tool_style,fill:[4,5,6]});
+      assert.deepEqual(options.shapeStyle.strokeStyle,initial);
+      assert.deepEqual((await inspect()).tool_style.fill,[4,5,6]);
+      options.shapeStyle.strokeStyle.strokeStyleLineWidth._value=1;
+      await assert.rejects(commit(style,()=>{}),/已改变/);
+      options.shapeStyle.strokeStyle.strokeStyleLineWidth._value=0;
+      await apply(style);
+      assert.deepEqual((await inspect()).tool_style,style);
+      ps.app.currentTool.id='moveTool';
+    }
+    sets=0;
     options=JSON.parse(JSON.stringify(old));
     options.shapeStyle.fillContents.color.red=200;
     await assert.rejects(commit(style,()=>{}),/已改变/);

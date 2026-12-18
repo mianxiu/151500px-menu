@@ -15,6 +15,74 @@ from tests.test_gradient_map import BASE as MAP_BASE, REVISION as MAP_REVISION
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_automatic_receipt_check_without_status_or_replay(self):
+        from backend.gradient_map import MODAL_EXIT
+        from tests.test_gradient_editor import BASE
+        pulse=self.folder/'probe-last.json'
+        heartbeat=json.loads(pulse.read_text('utf-8'))
+        heartbeat['probe_version']='0.3.261'
+        pulse.write_text(json.dumps(heartbeat),'utf-8')
+        target={'session':'one','document_id':1,'active_layer_id':2,'layer_ids':[2]}
+        with patch('backend.uxp_bridge.publish_request',wraps=publish_request) as publish:
+            with self.assertRaises(UxpResultUnknown):
+                await self.bridge.execute_gradient_effect('effect-1',BASE['fill'],frozen_target=target,
+                    focus_guard=lambda:None,before_dispatch=None)
+            journal=self.bridge.transport.pending.value
+            self.assertTrue(journal['require_effect_exit'])
+            task=journal['task_id']
+            receipt=dict(phase='failed',probe_version='0.3.261',execution_exit=MODAL_EXIT,result=None)
+            self.receipt(**receipt,error='uncertain',result_unknown=True)
+            await asyncio.sleep(.2)
+            self.assertTrue(self.bridge.busy)
+            self.receipt(**receipt,error='rollback verified',result_unknown=False)
+            await asyncio.wait_for(asyncio.shield(self.bridge._receipt_watch),2)
+            self.assertFalse(self.bridge.busy)
+            self.assertFalse(self.bridge.transport.pending.path.exists())
+            self.assertEqual(self.bridge.tasks.get(task)['state'],'failed')
+            self.assertEqual(publish.call_count,1)
+
+    async def test_gradient_exit_is_independent_of_verified_outcome(self):
+        from backend.gradient_map import MODAL_EXIT
+        pending=self.bridge.transport.pending
+        target={'session':'one','document_id':1,'active_layer_id':2,'layer_ids':[2]}
+        request={'id':'a'*32,'session':'one','operation':'set_label','command':'gradient.effect','target':target}
+        pending.begin(request,self.folder,'b'*32,require_effect_exit=True)
+        pending=PendingUxp(pending.path,pending.storage)
+        proof={'verified':True,'target':target,'count':1,'placement_moves':0}
+        self.receipt(probe_version='0.3.261',result=proof)
+        self.assertIsNone(pending.read_result())
+        for marker in [dict(MODAL_EXIT,exited=1),dict(MODAL_EXIT,schema=True),dict(MODAL_EXIT,engine='other')]:
+            self.receipt(probe_version='0.3.261',execution_exit=marker,result=proof)
+            self.assertIsNone(pending.read_result())
+        self.receipt(probe_version='0.3.261',execution_exit=MODAL_EXIT,phase='failed',error='missing outcome')
+        self.assertIsNone(pending.read_result())
+        self.receipt(probe_version='0.3.261',execution_exit=MODAL_EXIT,
+                     phase='failed',error='rollback uncertain',result_unknown=True)
+        self.assertTrue(pending.execution_has_exited())
+        self.assertIsNone(pending.read_result())
+        self.receipt(probe_version='0.3.261',execution_exit=MODAL_EXIT,result=proof)
+        self.assertEqual(pending.read_result()['result'],proof)
+        self.receipt(probe_version='0.3.261',phase='failed',not_executed=True,result_unknown=False,
+                     result=None,error='请求在执行前已过期；未修改 Photoshop')
+        self.assertEqual(pending.read_result()['phase'],'failed')
+
+    async def test_automatic_check_waits_for_worker_and_original_identity(self):
+        task=await self.unknown()
+        worker=asyncio.get_running_loop().create_future()
+        self.bridge._operation_future=worker
+        self.receipt()
+        await asyncio.sleep(.2)
+        self.assertTrue(self.bridge.busy)
+        self.receipt(session='other')
+        worker.set_result(None)
+        await asyncio.sleep(.35)
+        self.assertEqual(self.bridge.tasks.get(task)['state'],'result-unknown')
+        self.assertTrue(self.bridge.busy)
+        self.receipt()
+        await asyncio.wait_for(asyncio.shield(self.bridge._receipt_watch),2)
+        self.assertFalse(self.bridge.busy)
+        self.assertEqual(self.bridge.tasks.get(task)['state'],'succeeded')
+
     async def test_gradient_map_reconciles_only_the_exact_task_and_native_history(self):
         from backend.gradient_map import MODAL_EXIT
 

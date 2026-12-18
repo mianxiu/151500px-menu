@@ -10,6 +10,24 @@ from tests import test_input_language as fixtures
 
 
 class InputFocusTests(unittest.TestCase):
+    def test_transform_tab_is_scoped_to_the_noneditable_canvas(self):
+        self.start()
+        self.desktop.input_language_tool.return_value={'classID':'distort','isModal':True}
+        self.guard.refresh()
+        self.wait(lambda:self.guard.report.get('tool')=='distort')
+        proof=self.guard.shortcut_context()
+        self.assertEqual(proof['state'],'input')
+        self.assertTrue(proof.get('transform_tab'))
+        self.kind=50004
+        self.guard.wake.set()
+        self.wait(lambda:not self.guard.shortcut_context().get('transform_tab'))
+        self.assertEqual(self.guard.shortcut_context()['state'],'input')
+        self.kind=50033
+        self.desktop.input_language_tool.return_value={'classID':'typeCreateOrEditTool','isModal':True}
+        self.guard.refresh()
+        self.wait(lambda:self.guard.report.get('tool')=='typeCreateOrEditTool')
+        self.assertFalse(self.guard.shortcut_context().get('transform_tab'))
+
     def test_recent_authenticated_tool_state_precedes_pending_request(self):
         desktop=SimpleNamespace(input_tool_state=Mock(),input_language_tool=Mock())
         guard=InputFocus(desktop)

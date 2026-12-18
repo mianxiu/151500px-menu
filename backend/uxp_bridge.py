@@ -489,10 +489,12 @@ class UxpTransport:
                     raise RuntimeError('Photoshop 等待已过期，未提交请求')
                 if before_publish:before_publish()
                 if modifying:
-                    if self.task_history is None:self.pending.begin(request,folder,self.task_id)
-                    else:
+                    task=None
+                    if self.task_history is not None:
                         self.task_history.check_persistence()
-                        self.pending.begin(request,folder,self.task_id,task=self.task_history.get(self.task_id))
+                        task=self.task_history.get(self.task_id)
+                    self.pending.begin(request,folder,self.task_id,task=task,
+                        require_effect_exit=request.get('command')=='gradient.effect' and version(heartbeat.get('probe_version'))>=(0,3,261))
                 native_exit={'returned':False}
                 if preview is not None:
                     def execution_check():
@@ -675,6 +677,8 @@ class UxpBridge(PhotoshopBridge):
         self.layer_context_folder=None
         self._reconcile_lock=asyncio.Lock()
         self._terminal_reconcile=None
+        self._receipt_watch=None
+        self._stop_receipt_watch=asyncio.Event()
         self._recovery_feedback=''
         if self.transport.pending.value or self.transport.pending.error:
             self.busy=True
@@ -803,6 +807,24 @@ class UxpBridge(PhotoshopBridge):
         await self.reconcile_result()
         return await super().status(force)
 
+    async def _follow_receipt(self,journal):
+        # Cover the gap before the regular status poll. Never start another
+        # Photoshop call or cancel an in-progress durable history flush.
+        pending=self.transport.pending
+        try:
+            for delay in (.1,.3,.7,1.5):
+                if self.closed or pending.value is not journal:return
+                try:
+                    await asyncio.wait_for(self._stop_receipt_watch.wait(),delay)
+                    return
+                except asyncio.TimeoutError:pass
+                if self.closed or pending.value is not journal:return
+                if self.has_active_operation():continue
+                await self.reconcile_result()
+        except Exception:
+            logging.exception('Late UXP receipt retained for status reconciliation')
+        finally:self._receipt_watch=None
+
     async def _check_dispatch_history(self, channel):
         if (channel in (None,'uxp-local-files') and isinstance(self.transport,UxpTransport) and
                 self.transport.task_history is self.tasks):
@@ -817,6 +839,10 @@ class UxpBridge(PhotoshopBridge):
         try:result=await super()._execute_task(*args,**kwargs)
         except BaseException:
             await self.reconcile_result()
+            pending=self.transport.pending
+            if (not self.closed and isinstance(pending,PendingUxp) and pending.value and
+                    self._receipt_watch is None):
+                self._receipt_watch=asyncio.create_task(self._follow_receipt(pending.value))
             raise
         if not await self._defer_clipboard_reconcile(result):await self.reconcile_result()
         return result
@@ -849,7 +875,9 @@ class UxpBridge(PhotoshopBridge):
 
     async def close(self):
         self.closed=True
+        self._stop_receipt_watch.set()
         try:
+            if self._receipt_watch:await asyncio.shield(self._receipt_watch)
             if self._terminal_reconcile:await asyncio.shield(self._terminal_reconcile)
         finally:await super().close()
 
