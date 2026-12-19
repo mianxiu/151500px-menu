@@ -7,21 +7,13 @@ import logging
 import math
 import time
 from .input_language import InputLanguage,process_exited,read_layout_journal
-from .input_accessibility import control_state,CONTAINERS
+from .input_accessibility import control_state,CONTAINERS,type_tool
 from .settings import atomic_json
 from .input_context import NativeImeContext
 
 
 def ime_target(value):
     return value.get('identity'),value.get('ime'),value.get('layout'),value.get('context_nonce')
-
-
-TYPE_TOOLS=frozenset({'typeCreateOrEditTool','typeVerticalCreateOrEditTool',
-                      'typeCreateMaskTool','typeVerticalCreateMaskTool','typeMaskTool','typeVerticalMaskTool'})
-
-
-def type_tool(classID):
-    return isinstance(classID,str) and classID in TYPE_TOOLS
 
 
 class ImePolicy:

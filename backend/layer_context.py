@@ -63,6 +63,15 @@ def validate(value,session,now_ms=None):
         result['shape_editor']=shape if editor_matches(shape,value) and not value.get('locked') and not value.get('background') else {'available':False}
     return result
 
+def empty_canvas_target(value):
+    """Only a positive document snapshot can authorize tool defaults without a layer."""
+    if (isinstance(value,dict) and value.get('kind')=='none' and value.get('layer_ids')==[]
+            and isinstance(value.get('session'),str) and value['session']
+            and type(value.get('document_id')) is int and value['document_id']>0
+            and value.get('active_layer_id') is None and value.get('selection_count',0)==0):
+        return {'session':value['session'],'document_id':value['document_id'],'active_layer_id':None,'layer_ids':[]}
+
+
 def flags(value):
     """Packed into the existing single prepare message, with no new round trip."""
     value=value if fresh(value) else unavailable()
@@ -71,6 +80,7 @@ def flags(value):
             (min(255,len(value.get('layer_ids',[])))<<17) |
             (int(bool(value.get('locked')))<<25) |
             (int(value.get('same_parent') is False)<<26) |
+            (int(empty_canvas_target(value) is not None)<<27) |
             (value.get('quick_mask',0)<<32) | (int(value.get('text_source') is True)<<58) |
             (int(value.get('table_source') is True)<<60))
 
@@ -91,6 +101,10 @@ def require_menu_target(value,name,target):
         if name=='shape.pastePaint' and not value.get('shape_editor',{}).get('vector'):
             raise TaskCancelled('仅支持向形状图层粘贴填充与描边')
         if any(value.get(k)!=target.get(k) for k in ('session','document_id','layer_ids')):raise TaskCancelled('文档或图层选择已改变，请重新打开菜单；本次未修改图层')
+        return
+    if name in SHAPE_TOOLS and (empty:=empty_canvas_target(value)) is not None:
+        if any(k not in target or target[k]!=v for k,v in empty.items()):
+            raise TaskCancelled('画布或图层选择已改变，请重新打开菜单')
         return
     if name in CAPS_ACTIONS or name in SHAPE_TOOLS:
         if name=='convertSmartObjectsIndividually' and (not value or value.get('locked') or value.get('background')):

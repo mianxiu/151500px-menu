@@ -149,6 +149,17 @@ def typeset_bounds(ps_rect, work_rect, scale):
     return x+inset,y+inset,available_width-2*inset,available_height-2*inset
 
 
+def keyboard_menu_anchor(cursor, rect, work):
+    """Anchor a foreground keyboard invocation in the visible PS client."""
+    left,top=max(rect[0],work[0]),max(rect[1],work[1])
+    right,bottom=min(rect[2],work[2]),min(rect[3],work[3])
+    if left>=right or top>=bottom:
+        raise RuntimeError("Photoshop 工作区不在可见屏幕内")
+    if left<=cursor[0]<right and top<=cursor[1]<bottom:
+        return cursor
+    return (left+right)//2,(top+bottom)//2
+
+
 def pie_layout(ps_rect, work_rect, cursor, scale, home=False, color_editor=False, left_work=None, right_inset=None):
     width, height = round((920 if color_editor else 820 if home else 620)*scale), round((620 if color_editor else 440 if home else 500)*scale)
     # The color editor is left of the radial controls. Reserve asymmetric
@@ -368,6 +379,8 @@ class Desktop:
             "menu_tools": bool(self.visible and getattr(self,'menu_tools_active',False)),
             "search_non_input":search.get('state')=='non-input',
             "editor_input":bool(search.get('state')=='input' or (self.panel_context and (self.panel_context.current['kind'] == 'text' or self.panel_context.current.get('input_focused')))),
+            "focus_input":search.get('state')=='input',
+            "caps_text_input":bool(search.get('state')=='input' and search.get('caps_text_input')),
             "transform_tab":bool(search.get('transform_tab') and search.get('state')=='input' and
                                  self.panel_context and self.panel_context.current['kind']!='text' and
                                  not self.panel_context.current.get('input_focused')),
@@ -2007,8 +2020,14 @@ class Desktop:
             floating = self.gui.GetWindowRect(self.gui.GetAncestor(hovered, 2))
             rect = (min(rect[0], floating[0]), min(rect[1], floating[1]),
                     max(rect[2], floating[2]), max(rect[3], floating[3]))
+        # The physical pointer may still be on the other display after a
+        # keyboard focus switch. Never infer a layer or canvas from that point.
+        # Expanded icon docks can have their own popup class inside the
+        # workspace. Preserve their normal, live panel hit test.
+        off_host_key = False
         if not (rect[0] <= cursor[0] < rect[2] and rect[1] <= cursor[1] < rect[3]):
-            if not keyboard_anchor:raise RuntimeError("鼠标需要位于 Photoshop 窗口内")
+            off_host_key = bool(hold and trigger_tick and not _inspection and not over_workspace)
+            if not (keyboard_anchor or off_host_key):raise RuntimeError("鼠标需要位于 Photoshop 窗口内")
         # Floating docks may authorize the trigger, but their enclosing rectangle
         # can include another application. Place the popup in the main PS client.
         try:
@@ -2035,8 +2054,10 @@ class Desktop:
             monitor = win32api.MonitorFromWindow(root, c.MONITOR_DEFAULTTONEAREST)
             work = win32api.GetMonitorInfo(monitor)["Work"]
             scale = (monitor_dpi(monitor) or u.GetDpiForWindow(root) or 96) / 96
+        if off_host_key:
+            cursor = keyboard_menu_anchor(cursor,rect,work)
         panel = _inspection['panel'] if _inspection else (
-            self.panel_context.snapshot(hwnd) if self.panel_context and not clipboard_only else {'kind': 'generic'})
+            self.panel_context.snapshot(hwnd) if self.panel_context and not clipboard_only and not off_host_key else {'kind': 'generic'})
         self.menu_layer_context=None
         if self.layer_context_provider and not clipboard_only and panel.get('kind')!='home':
             from .layer_context import fresh,unavailable
@@ -2276,7 +2297,9 @@ class Desktop:
             if prepared is None:return
             value,shape=prepared
             if not fresh(value):return
-            if value.get('kind') in ('unknown','none'):return
+            from .layer_context import empty_canvas_target
+            if value.get('kind') in ('unknown','none') and not (
+                    pending.get('canvas_read') and empty_canvas_target(value)):return
             if pending.get('applied_phase')=='basic' and any(
                     value.get(key)!=(self.menu_layer_context or {}).get(key) for key in ('session','document_id','layer_ids')):
                 self.menu_context_pending=None;return

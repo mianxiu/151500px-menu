@@ -541,7 +541,7 @@ static void drawQuickGroups(int selected,float fac) {
     }
 }
 static void drawShapeTools(POINT cursor) {
-    if(panelKind!=1 || !shapeToolsReady || !layerAware || !layerCount || !layerKind)return;
+    if(!shapeToolsVisible())return;
     const auto saved=ImGui::GetCursorScreenPos();
     auto* draw=ImGui::GetWindowDrawList();
     const int count=int(shapeToolRows.size())-(shapeStyleReady?0:1);

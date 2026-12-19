@@ -1023,6 +1023,17 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.bridge.execute('tool.rectangle',frozen_target=self.target)
         self.assertNotIn('tool_style',self.bridge.transport.call.call_args.kwargs)
         self.bridge._application.assert_not_called()
+    async def test_empty_canvas_target_is_limited_to_tool_commands(self):
+        target=dict(self.target,layer_ids=[],active_layer_id=None)
+        self.bridge.transport.call.side_effect=lambda op,**kw: {'result':dict(verified=True,tool='penTool',restored=True,shape_mode=True)}
+        for read in (True,False):
+            await self.bridge.execute('tool.pen',frozen_target=target,inspect_tool=read)
+            sent=self.bridge.transport.call.call_args.kwargs['target']
+            self.assertEqual(sent['layer_ids'],[])
+            self.assertIsNone(sent['active_layer_id'])
+        with self.assertRaises(ValueError):self.bridge._bind_menu_target(target)
+        with self.assertRaises(ValueError):self.bridge._bind_menu_target(dict(target,active_layer_id=2),canvas_tool=True)
+
     async def test_canvas_shape_read_and_shape_pen_use_current_target(self):
         style={'fill':[107,72,84],'stroke':None,'width':1,'dash':'solid'}
         def respond(operation,**kw):

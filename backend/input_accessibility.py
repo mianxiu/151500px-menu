@@ -10,6 +10,14 @@ NON_INPUT=frozenset({50000,50001,50002,50005,50006,50007,50008,50009,50010,
 CONTAINERS=frozenset({50025,50030,50032,50033})
 
 
+TYPE_TOOLS=frozenset({'typeCreateOrEditTool','typeVerticalCreateOrEditTool',
+                      'typeCreateMaskTool','typeVerticalCreateMaskTool','typeMaskTool','typeVerticalMaskTool'})
+
+
+def type_tool(classID):
+    return isinstance(classID,str) and classID in TYPE_TOOLS
+
+
 def control_state(row,pid,workspace=False,tool=None):
     if (type(row.get(30002)) is not int or row.get(30002)!=pid or type(row.get(30003)) is not int or
         row.get(30008) is not True or row.get(30010) is not True or row.get(30022) is not False):

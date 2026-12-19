@@ -90,7 +90,7 @@ static void applyMenuOpenFlags(WPARAM wp,LPARAM lp) {
     shapeDirectGradient=(wp&(1ull<<57))!=0;
     panelKind=(wp&32)?4:static_cast<int>(wp&3);inputFocused=(wp&4)!=0;
     layerAware=(wp&64)!=0;layerMask=(wp>>8)&15;layerKind=(wp>>12)&15;
-    layerBackground=(wp&(1u<<16))!=0;layerCount=(wp>>17)&255;
+    layerBackground=(wp&(1u<<16))!=0;layerCount=(wp>>17)&255;emptyCanvasSelection=(wp&(1ull<<27))!=0;
     layerLocked=(wp&(1u<<25))!=0;layerCrossParents=(wp&(1u<<26))!=0;
     textSourceLayer=(wp&(1ull<<58))!=0;
     tableSourceLayer=textSourceLayer && (wp&(1ull<<60))!=0;

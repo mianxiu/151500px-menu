@@ -690,7 +690,7 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 if(resume || (!hoverReturn && !busyWake && (shapeEditor.dirty || holdFinished || busyFeedback)))return FALSE;
                 const auto flags=value.value("flags",uint64_t(0));
                 layerAware=true;layerMask=(flags>>8)&15;layerKind=(flags>>12)&15;
-                layerBackground=(flags&(1u<<16))!=0;layerCount=(flags>>17)&255;
+                layerBackground=(flags&(1u<<16))!=0;layerCount=(flags>>17)&255;emptyCanvasSelection=(flags&(1ull<<27))!=0;
                 layerLocked=(flags&(1u<<25))!=0;layerCrossParents=(flags&(1u<<26))!=0;quickMask=(flags>>32)&127;
                 textSourceLayer=(flags&(1ull<<58))!=0;
                 tableSourceLayer=textSourceLayer && (flags&(1ull<<60))!=0;

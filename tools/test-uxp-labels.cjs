@@ -12,6 +12,16 @@ async function main() {
     suspendHistory:async()=>{historyStarts++;return 1;},resumeHistory:async(id,commit)=>{if(!commit)rollback++;}
   }})}};
   const api=create(ps,'session'); const target=await api.capture();
+  const empty={...target,layer_ids:[],active_layer_id:null};
+  const draw={target:empty,command:'tool.rectangle',expires_at_ms:Date.now()+10000};
+  ps.app.currentTool={id:'rectangleTool'};
+  await assert.rejects(api.setLabel(draw),/target changed/);
+  doc.activeLayers=[];
+  assert.equal((await api.setLabel(draw)).verified,true);
+  await assert.rejects(api.setLabel({...draw,target:{...empty,active_layer_id:30}}));
+  await assert.rejects(api.setLabel({...draw,target:{...empty,document_id:99}}));
+  await assert.rejects(api.setLabel({...draw,target:{...empty,session:'old'}}));
+  doc.activeLayers=doc.layers;
   const request={target,color:'red',expires_at_ms:Date.now()+10000};
   await assert.rejects(api.setLabel({...request,target:{...target,session:'old'}}));
   await assert.rejects(api.setLabel({...request,target:{...target,document_id:99}}));

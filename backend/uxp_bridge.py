@@ -345,6 +345,9 @@ class UxpTransport:
                         version(heartbeat.get('probe_version'))<(0,3,257) or
                         (payload.get('target') or {}).get('session')!=heartbeat.get('session')):
                     raise RuntimeError('形状工具设置需要当前 Photoshop 会话加载 UXP 0.3.257')
+                if payload.get('command') in SHAPE_TOOLS and (payload.get('target') or {}).get('layer_ids')==[] and (
+                        version(heartbeat.get('probe_version'))<(0,3,263) or payload['target'].get('session')!=heartbeat.get('session')):
+                    raise RuntimeError('未选择图层时，形状工具需要当前 Photoshop 会话加载 UXP 0.3.263')
                 if payload.get('command') in SHAPE_TOOLS and version(heartbeat.get('probe_version'))<(0,3,107):
                     raise RuntimeError('形状工具需要更新并重启PS加载UXP0.3.107')
                 if payload.get('command')=='layer.focus' and (version(heartbeat.get('probe_version'))<(0,3,57) or payload.get('target',{}).get('session')!=heartbeat.get('session')):
@@ -1081,15 +1084,17 @@ class UxpBridge(PhotoshopBridge):
             except ValueError as error:raise UxpResultUnknown('快捷键目标收据待核对；不重发') from error
         return {**self._captured_target,'instance_binding':self._captured_app}
 
-    def _bind_menu_target(self,target,focus_guard=None):
+    def _bind_menu_target(self,target,focus_guard=None,*,canvas_tool=False):
         guard=focus_guard or self.focus_guard
         if guard:guard()
         if (not isinstance(target,dict) or not isinstance(target.get('session'),str) or not target['session'] or
             type(target.get('document_id')) is not int or target['document_id']<=0 or
-            not isinstance(target.get('layer_ids'),list) or len(target['layer_ids'])!=1 or
-            type(target['layer_ids'][0]) is not int or target['layer_ids'][0]<=0 or
-            target.get('active_layer_id')!=target['layer_ids'][0]):
-            raise ValueError('Invalid frozen single-layer menu target')
+            not isinstance(target.get('layer_ids'),list)):
+            raise ValueError('Invalid frozen menu target')
+        if not (canvas_tool and target['layer_ids']==[] and 'active_layer_id' in target and target['active_layer_id'] is None):
+            if (len(target['layer_ids'])!=1 or type(target['layer_ids'][0]) is not int or target['layer_ids'][0]<=0 or
+                    target.get('active_layer_id')!=target['layer_ids'][0]):
+                raise ValueError('Invalid frozen single-layer menu target')
         self._captured_target={key:target[key] for key in ('session','document_id','active_layer_id','layer_ids')}
         self._captured_target['layer_ids']=list(target['layer_ids'])
         self._captured_app=target['session']
@@ -1105,7 +1110,7 @@ class UxpBridge(PhotoshopBridge):
             capture=None
             if frozen_target is not None:
                 frozen={**frozen_target,'layer_ids':list(frozen_target.get('layer_ids',[]))}
-                capture=lambda:self._bind_menu_target(frozen)
+                capture=lambda:self._bind_menu_target(frozen,canvas_tool=True)
             return await self._execute_task(action,before_dispatch,capture=capture,
                                             execute=lambda _:self._execute(action,tool_style=style,inspect_tool=inspect_tool,style_source=style_source))
         if action in READ_ONLY_PAINT_COPY:
@@ -1118,6 +1123,8 @@ class UxpBridge(PhotoshopBridge):
             # session/document/active selection inside its modal before writes;
             # another capture IPC would only rediscover the same identity.
             frozen={**frozen_target,'layer_ids':list(frozen_target.get('layer_ids',[]))}
+            if action in SHAPE_TOOLS:
+                return await self._execute_task(action,before_dispatch,capture=lambda:self._bind_menu_target(frozen,canvas_tool=True))
             binder=self._bind_batch_mask_target if (action in ('shape.pastePaint','pasteStyle') or action in PAINT_CLIPBOARD and action.startswith('shape.paste')) and len(frozen['layer_ids'])>1 else self._bind_menu_target
             return await self._execute_task(action,before_dispatch,capture=lambda:binder(frozen))
         if capture_current and action in DIRECT_CAPS:

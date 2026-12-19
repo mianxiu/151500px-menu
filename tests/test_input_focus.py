@@ -28,6 +28,26 @@ class InputFocusTests(unittest.TestCase):
         self.wait(lambda:self.guard.report.get('tool')=='typeCreateOrEditTool')
         self.assertFalse(self.guard.shortcut_context().get('transform_tab'))
 
+    def test_caps_lock_belongs_to_text_input_only_while_editing(self):
+        self.start()
+        self.wait(lambda:self.guard.shortcut_context()['state']=='non-input')
+        for tool,modal,allow in [('typeCreateOrEditTool',False,False),('distort',True,False),
+                                 ('typeVerticalCreateOrEditTool',True,True),('moveTool',True,False),
+                                 ('typeCreateOrEditTool',True,True),('typeCreateOrEditTool',False,False)]:
+            self.desktop.input_language_tool.return_value={'classID':tool,'isModal':modal}
+            self.guard.refresh()
+            self.wait(lambda:self.guard.report.get('tool')==tool and self.guard.report.get('tool_modal') is modal)
+            self.assertEqual(bool(self.guard.shortcut_context().get('caps_text_input')),allow)
+            self.assertEqual(self.guard.report['caps_text_input'],allow)
+        self.kind=50004
+        self.guard.wake.set()
+        self.wait(lambda:self.guard.shortcut_context().get('caps_text_input'))
+        self.capture=22
+        self.guard.wake.set()
+        self.wait(lambda:self.guard.shortcut_context()['state']=='unknown')
+        self.assertFalse(self.guard.shortcut_context().get('caps_text_input'))
+        self.assertFalse(self.guard.report['caps_text_input'])
+
     def test_recent_authenticated_tool_state_precedes_pending_request(self):
         desktop=SimpleNamespace(input_tool_state=Mock(),input_language_tool=Mock())
         guard=InputFocus(desktop)

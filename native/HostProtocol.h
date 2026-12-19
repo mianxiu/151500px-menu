@@ -332,7 +332,8 @@ static void accept(const Json& event) {
         applyLabelColors(data.value("label_colors",Json()));
         {int major=0,minor=0,patch=0;std::sscanf(ps.value("uxp_version",std::string()).c_str(),"%d.%d.%d",&major,&minor,&patch);documentSortReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=64);individualSmartReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=65);capsReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=16);}
         {int major=0,minor=0,patch=0;std::sscanf(ps.value("uxp_version",std::string()).c_str(),"%d.%d.%d",&major,&minor,&patch);layerSearchReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=57);textSplitReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=59);shapeToolsReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=107);
-         shapeStyleReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=257);}
+         shapeStyleReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=257);
+         emptyCanvasReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=263);}
         canvasPatterns=ps.contains("tool_patterns") && ps.at("tool_patterns").is_array()?ps.at("tool_patterns"):Json::array();
         recentReady=ps.value("uxp_ready",false) && ps.value("uxp_version",std::string())!="0.3.1";
         {int major=0,minor=0,patch=0;std::sscanf(ps.value("uxp_version",std::string()).c_str(),"%d.%d.%d",&major,&minor,&patch);

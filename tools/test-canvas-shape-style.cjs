@@ -30,7 +30,10 @@ async function run(){
         assert.equal(d.selectionModifier?._value,doc.activeLayers.length?'addToSelection':undefined);
         doc.activeLayers.push({id:d._target[0]._id});return [{}];
       }
-      if(d._obj==='get')return [{currentToolOptions:options}];
+      if(d._obj==='get'){
+        if(tool==='penTool')assert.equal(ps.app.currentTool.id,shared);
+        return [{currentToolOptions:options}];
+      }
       if(d._obj==='select'){ps.app.currentTool.id=d._target[0]._ref;return [{}];}
       assert.equal(d._obj,'set');assert.deepEqual(d._target,[{_ref:shared}]);
       assert.equal(ps.app.currentTool.id,shared);
@@ -108,6 +111,21 @@ async function run(){
       assert.equal((await run({target},tool,()=>{})).shape_mode,true);
       assert.equal(options.geometryToolMode._value,'shape');
       assert.equal(ps.app.currentTool.id,'penTool');
+    }
+    if(tool==='penTool'){
+      ps.app.currentTool.id='rectangleTool';
+      options=structuredClone(old);
+      options.shapeStyle.strokeStyle.strokeStyleContent={_obj:'unsupportedHiddenColor'};
+      const empty={...target,active_layer_id:null,layer_ids:[]};
+      doc.activeLayers=[];
+      const preview=await run({id:'empty',inspect_tool:true,target:empty},tool,()=>{});
+      assert.equal(preview.tool_style.stroke,null);
+      assert.equal(ps.app.currentTool.id,'rectangleTool');
+      const applied=await run({target:empty,style_source:'empty',tool_style:style},tool,()=>{});
+      assert.equal(applied.style_verified,true);
+      assert.equal(applied.selection_cleared,undefined);
+      assert.deepEqual(doc.activeLayers,[]);
+      doc.activeLayers=[{id:5}];
     }
     options=old;vector=true;
     const displayed=await inspect();

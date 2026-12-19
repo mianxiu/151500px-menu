@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from backend.main import Application
-from backend.desktop import Desktop, pie_layout
+from backend.desktop import Desktop, keyboard_menu_anchor, pie_layout
 from backend.photoshop_bridge import PhotoshopBridge
 
 
@@ -16,6 +16,15 @@ def pie_bounds(*args, **kwargs):
 
 
 class MenuFocusTests(unittest.TestCase):
+    def test_keyboard_anchor_uses_visible_client_without_warping_pointer(self):
+        work=(-1920,0,0,1040)
+        client=(-2200,100,-100,1200)
+        self.assertEqual(keyboard_menu_anchor((280,200),client,work),(-1010,570))
+        self.assertEqual(keyboard_menu_anchor((-250,330),client,work),(-250,330))
+        with self.assertRaises(RuntimeError):
+            keyboard_menu_anchor((80,20),(0,0,800,600),work)
+
+
     def test_shape_press_requires_verified_current_menu_and_workspace(self):
         desktop=Desktop('http://localhost',lambda action:None)
         desktop.gui=Mock()

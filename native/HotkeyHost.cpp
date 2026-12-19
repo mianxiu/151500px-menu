@@ -28,11 +28,29 @@ static const char* names[] = {"", "toggle", "hide", "select", "color", "moveToTo
 static_assert(std::size(names) == static_cast<size_t>(RenameLayer) + 1, "Action enum and names[] must stay aligned");
 struct Binding { Action action=None; std::array<int,6> keys{}; int count=0; };
 static ShapeDrawInput shapeDraw;
+// Compiled by the settings reader, never by the low-level callback. A custom
+// chord ending in either key must still use the ordinary longest-match logic.
+struct PrimaryBindings {
+    int toggle=0;
+    bool capsPrefix=false,customTab=false,customCaps=false;
+    void compile(const std::array<Binding,19>& bindings) {
+        *this={};
+        for(const auto& b:bindings){
+            if(!b.count)continue;
+            if(b.action==Toggle && b.count==1)toggle=b.keys[0];
+            else if(b.keys[b.count-1]==VK_TAB)customTab=true;
+            else if(b.keys[b.count-1]==VK_CAPITAL)customCaps=true;
+            for(int i=0;i+1<b.count;++i)if(b.keys[i]==VK_CAPITAL)capsPrefix=true;
+        }
+    }
+};
 struct Config {
+    PrimaryBindings primary;
+    bool focusInput=false;
     HWND shapeDrawOwner=nullptr;
     ULONGLONG shapeDrawEpoch=0;
     bool shapeDrawReady=false;
-    bool transformTab=false;
+    bool transformTab=false,capsTextInput=false;
     bool enabled=false, textInput=false,colorEditor=false,menuTools=false,diagnostic=false,remoteCompatibility=false,searchAllowed=false,editorInput=false,typesetOpen=false,imeHook=true,shortcutCornerTip=true; HWND overlay=nullptr,gradient=nullptr,gradientOwner=nullptr,textToolOwner=nullptr,guardOwner=nullptr,guardPanel=nullptr,searchRoot=nullptr,searchFocus=nullptr; ULONGLONG sequence=0,searchEpoch=0,menuAck=0; bool openingEscape=false; std::array<Binding,19> bindings{}; bool layerMoveActive=false; HWND layerMoveOwner=nullptr; ULONGLONG layerMoveEpoch=0; bool evidenceFresh=true,frameThread=false,capsMenuKeys=false; TextThumbnailObserver::Request thumbnail{}; };
 static TextThumbnailGesture::Clicks thumbnailClicks;
 static TextThumbnailObserver::Observer thumbnailObserver;
@@ -176,6 +194,10 @@ struct KeyMachine {
         }
         return true;
     }
+    void toggleMenu(int key,bool visible,bool colorEditor,Action& action,ULONGLONG now) {
+        if(visible){pending=-1;action=colorEditor?Toggle:Hide;}
+        else {pending=key;used=false;pressTime=now;action=HoldBegin;}
+    }
     bool event(int raw,bool down,bool scope,const Config& cfg,bool visible,Action& action,ULONGLONG now=0,bool reserveOnly=false) {
         action=None; if (raw<0 || raw>=256) return false;
         int key=alias(raw); bool repeated=physical[raw]; physical[raw]=down;
@@ -194,7 +216,7 @@ struct KeyMachine {
         // Deliberate native Caps toggle. The original down, repeats and up
         // retain the same owner even if a modifier, focus or settings change.
         if(key==VK_CAPITAL && down && !repeated && scope && !reserveOnly && cfg.enabled &&
-           !cfg.textInput && !visible && nativeCapsRequested(cfg)){
+           !visible && ((!cfg.textInput && nativeCapsRequested(cfg)) || (cfg.capsTextInput && !modified()))){
             nativeCaps=true;
             return false;
         }
@@ -240,6 +262,24 @@ struct KeyMachine {
            !cfg.editorInput && !visible && !modified() && !held[VK_CAPITAL]){
             consumed[key]=true;action=CancelLayerMove;return true;
         }
+        // Decide the first plain press once. Repeats and releases above keep
+        // that decision independent of later focus and binding publications.
+        if(!modified() && (key==VK_TAB || key==VK_CAPITAL)){
+            const auto& map=cfg.primary;
+            if(map.toggle==key && !(key==VK_TAB?map.customTab:map.customCaps)){
+                if(key==VK_TAB && (visible?cfg.menuTools:cfg.editorInput))return false;
+                consumed[key]=true;
+                toggleMenu(key,visible,cfg.colorEditor,action,now);
+                return true;
+            }
+            if(key==VK_CAPITAL && map.capsPrefix && !map.customCaps){
+                consumed[key]=true;
+                if(cfg.enabled && cfg.shortcutCornerTip && !visible && !cfg.editorInput){
+                    capsTipActive=true;action=CapsTipShow;
+                }
+                return true;
+            }
+        }
         const bool menuKeys=cfg.capsMenuKeys && visible;
         if(key=='F' && cfg.imeHook && cfg.frameThread && (frameChord() || screenChord()) && !visible)return false;
         if(key=='F' && ((!visible && frameChord()) || (held[VK_CONTROL] && (!held[VK_SHIFT] || !visible) && !held[VK_MENU] && !held[VK_LWIN] && !held[VK_RWIN] && !held[VK_CAPITAL]))) {
@@ -254,6 +294,7 @@ struct KeyMachine {
                 ((!visible && cfg.editorInput) || (visible && cfg.menuTools))) continue;
             bool hasCapsPrefix=false;
             for (int i=0;i<b.count;++i) if (b.keys[i]==VK_CAPITAL) hasCapsPrefix=true;
+            if(hasCapsPrefix && nativeCaps)continue; // Windows owns this press even after editing ends.
             if (!menuKeys && ((hasCapsPrefix ? cfg.editorInput : cfg.textInput) || (cfg.colorEditor && visible)) &&
                 ((b.action>=Select && b.action<=Bottom) || b.action>=SelectAbove)) continue;
             if (b.action==CutMove && !menuKeys && (!cfg.searchAllowed || !cfg.evidenceFresh || cfg.textInput || cfg.editorInput))continue;
@@ -273,10 +314,7 @@ struct KeyMachine {
         }
         if (match) {
             consumed[key]=true;
-            if (match->action==Toggle) { if (!repeated) {
-                if (visible) {pending=-1;action=cfg.colorEditor?Toggle:Hide;}
-                else {pending=key;used=false;pressTime=now;action=HoldBegin;}
-            } }
+            if (match->action==Toggle)toggleMenu(key,visible,cfg.colorEditor,action,now);
             else {
                 if (pending!=-1) used=true;
                 if (!repeated) {
@@ -391,6 +429,12 @@ static std::array<ULONGLONG,256> rawKeyDownTick{};
 static std::array<std::atomic<uint64_t>,256> hookDownCount{};
 static std::array<std::atomic<uint64_t>,256> rawDownCount{};
 static std::atomic<uint64_t> hookAnySeq{0};
+static std::atomic<DWORD> lastPhysicalTabStamp{0};
+// WM_INPUT and the LL callback use the same 32-bit Windows message clock.
+// Ignore delayed raw packets already covered by a more recent callback.
+static bool missingTabCallback(DWORD rawStamp,DWORD hookStamp) {
+    return static_cast<int32_t>(rawStamp-hookStamp)>100;
+}
 // Includes injected events, unlike the physical hook health counter. A
 // queued idle snapshot must never clear a newer press.
 static std::atomic<uint64_t> keyboardEpoch{1},settledEpoch{0};
@@ -471,6 +515,7 @@ static void updateAtomicMax(std::atomic<ULONGLONG>& targetMax,ULONGLONG value) {
 struct CountDeafnessDetector {
     std::array<uint64_t,256> rawBaseline{};
     bool pending=false;
+    bool pendingTab=false;
     uint64_t pendingHookSeq=0;
     ULONGLONG pendingSince=0;
     ULONGLONG lastDurationMs=0;
@@ -482,15 +527,18 @@ struct CountDeafnessDetector {
         for(int k=0;k<256;++k) {
             rawBaseline[k]=raw[k]>hook[k]?(raw[k]-hook[k]):0;
         }
-        pending=false;
+        pending=pendingTab=false;
         pendingHookSeq=0;
         pendingSince=0;
     }
 
-    void onRawKeyDown(int vk,uint64_t rawCount,uint64_t hookCount,uint64_t currentHookSeq,ULONGLONG now) {
+    void onRawKeyDown(int vk,uint64_t rawCount,uint64_t hookCount,uint64_t currentHookSeq,ULONGLONG now,bool missedTab=false) {
         if(vk<=0 || vk>=255)return;
+        // Swallowed Tab presses may never produce WM_INPUT. Their lifetime
+        // hook surplus must not hide a new raw press after hook removal.
+        if(vk==VK_TAB && missedTab)pendingTab=true;
         const uint64_t adjusted=rawCount>rawBaseline[vk]?(rawCount-rawBaseline[vk]):0;
-        if(adjusted>hookCount && !pending) {
+        if((pendingTab || adjusted>hookCount) && !pending) {
             pending=true;
             pendingHookSeq=currentHookSeq;
             pendingSince=now;
@@ -504,6 +552,7 @@ struct CountDeafnessDetector {
             const uint64_t adjusted=raw[k]>rawBaseline[k]?(raw[k]-rawBaseline[k]):0;
             if(adjusted>hook[k]) totalUnmatched+=(adjusted-hook[k]);
         }
+        if(!totalUnmatched && pendingTab)totalUnmatched=1;
         if(totalUnmatched==0) {
             pending=false;
             pendingHookSeq=0;
@@ -1188,6 +1237,24 @@ static bool transformTabMatches(const Config& cfg,HWND root,const GUITHREADINFO&
         info.hwndFocus && cfg.searchFocus==info.hwndFocus && wcscmp(name,L"PSViewC")==0 &&
         !info.hwndCaret && !info.hwndMenuOwner && !info.hwndMoveSize && !info.hwndCapture;
 }
+static bool capsEditorMatches(const Config& cfg,HWND root,const GUITHREADINFO& info,ULONGLONG epoch) {
+    return cfg.capsTextInput && cfg.editorInput && !cfg.transformTab && !cfg.searchAllowed &&
+        cfg.searchEpoch==epoch && root && root==cfg.searchRoot && info.hwndFocus && info.hwndFocus==cfg.searchFocus &&
+        !info.hwndCapture && !info.hwndMenuOwner && !info.hwndMoveSize;
+}
+// Panel hover and "unknown" search evidence are not proof of editing.
+// Only the current keyboard focus can grant an exception to the mapping.
+static void primaryInput(Config& out,const Config& evidence,HWND root,const GUITHREADINFO& info,
+                         const wchar_t* name,ULONGLONG epoch,bool bareTab){
+    const bool editing=info.hwndCaret || wcscmp(name,L"Edit")==0 || wcscmp(name,L"RichEdit20W")==0 ||
+        wcscmp(name,L"RichEdit50W")==0 || wcscmp(name,L"ComboBox")==0;
+    const bool busy=info.hwndCapture || info.hwndMenuOwner || info.hwndMoveSize;
+    const bool focused=evidence.focusInput && root && root==evidence.searchRoot &&
+        info.hwndFocus && info.hwndFocus==evidence.searchFocus && evidence.searchEpoch==epoch;
+    out.capsTextInput=!busy && (editing || capsEditorMatches(evidence,root,info,epoch));
+    out.editorInput=out.colorEditor || busy || editing ||
+        (focused && !(bareTab && transformTabMatches(evidence,root,info,name,epoch)));
+}
 static bool tabInputBlocked(const Config& cfg,HWND foreground,bool bareTab=false) {
     if(cfg.colorEditor || (cfg.editorInput && !(bareTab && cfg.transformTab)))return true;
     const auto thread=GetWindowThreadProcessId(foreground,nullptr);
@@ -1404,7 +1471,10 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
             if(!isUp && input.header.hDevice!=nullptr && exactVk>0 && exactVk<255 && input.data.keyboard.VKey!=0xFF) {
                 const uint64_t rCount=rawDownCount[exactVk].fetch_add(1,std::memory_order_relaxed)+1;
                 const uint64_t hCount=hookDownCount[exactVk].load(std::memory_order_relaxed);
-                deafness.onRawKeyDown(exactVk,rCount,hCount,hookAnySeq.load(std::memory_order_acquire),now);
+                const auto seq=hookAnySeq.load(std::memory_order_acquire);
+                const bool missedTab=exactVk==VK_TAB && missingTabCallback(
+                    DWORD(GetMessageTime()),lastPhysicalTabStamp.load(std::memory_order_relaxed));
+                deafness.onRawKeyDown(exactVk,rCount,hCount,seq,now,missedTab);
             }
             if(input.data.keyboard.VKey=='F' && isUp && activeFramePhase.load(std::memory_order_relaxed)==0 &&
                activeFrameId.load(std::memory_order_relaxed)!=0 &&
@@ -1592,6 +1662,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         // H-9: Increment per-VK atomic counter for every non-injected keydown
         // (including swallowed keys) and advance hookAnySeq on every keyboard callback.
         if(!(input.flags&LLKHF_INJECTED)) {
+            if(down && key==VK_TAB)lastPhysicalTabStamp.store(input.time,std::memory_order_relaxed);
             if(down && key>0 && key<255) hookDownCount[key].fetch_add(1,std::memory_order_relaxed);
             hookAnySeq.fetch_add(1,std::memory_order_release);
         }
@@ -1613,7 +1684,14 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             keys.reconcileModifiers(physicalModifiers((input.flags&LLKHF_ALTDOWN)!=0));
         Action action;
         HWND foreground=GetForegroundWindow();
+        const bool primary=logical==VK_TAB || logical==VK_CAPITAL;
+        // A WinEvent can be late, or an HWND can have been recycled. Use the
+        // current foreground PID for every primary press, including key-up.
         bool processScope=photoshopKeyScope(foreground);
+        if(primary && config.enabled && hooksEnabled.load(std::memory_order_acquire)){
+            processScope=photoshopProcessWindowFast(foreground) ||
+                (menuWindow(foreground) && photoshopProcessWindowFast(target.load(std::memory_order_acquire)));
+        }
         if(down && thumbnailClicks.tracking())thumbnailClicks.cancel();
         if(down && config.thumbnail.panel && processScope)thumbnailObserver.invalidate();
         if(!down && logical==VK_SHIFT && keys.frameSolo && keys.framePhase==0 &&
@@ -1680,10 +1758,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             if(localEdit==GradientNavigation::CompareDown){compareEditor=config.gradient;compareOwner=config.gradientOwner;}
             gradientBlocked[key]=true;return 1;
         }
-        int configuredToggleKey=VK_CAPITAL;
-        for(const auto& b:config.bindings){
-            if(b.action==Toggle && b.count==1){configuredToggleKey=b.keys[0];break;}
-        }
+        const int configuredToggleKey=config.primary.toggle?config.primary.toggle:VK_CAPITAL;
         const bool gradientTabApply=configuredToggleKey==VK_TAB && logical==VK_TAB &&
             foreground==config.gradient && GetPropW(foreground,GradientNavigation::editorIdleProperty)==config.gradientOwner;
         if(down && !keys.consumed[logical] && (GradientNavigation::applyKey(logical,keys.modified(),configuredToggleKey) || (logical==VK_DELETE && !keys.modified())) &&
@@ -1756,7 +1831,9 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         // and the optional remote path; it must never decide whether a key
         // works, because activation by Win+Tab, a taskbar thumbnail click, a
         // remote session or a service restart is indistinguishable to a hook.
-        bool commandScope=scope(foreground);
+        // Keep dialogs outside the workspace and never accept another
+        // process just because its window class looks like Photoshop.
+        bool commandScope=(!primary || processScope) && scope(foreground);
         bool repeat=input.vkCode<256 && keys.physical[input.vkCode];
         bool owned=input.vkCode<256 && keys.consumed[alias(input.vkCode)];
         if (input.vkCode==VK_LWIN && !(input.flags&LLKHF_INJECTED)) {
@@ -1772,9 +1849,16 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         const bool searchOwned=keys.searchConsumed;
         Config localConfig=config;
         Config evidence;
-        AcquireSRWLockShared(&inputEvidenceLock);evidence=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
+        if(primary && !TryAcquireSRWLockShared(&inputEvidenceLock)){
+            // The hook thread already owns a complete settings snapshot.
+            evidence=config;
+        }else{
+            if(!primary)AcquireSRWLockShared(&inputEvidenceLock);
+            evidence=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
+        }
         localConfig.textInput=evidence.textInput;localConfig.editorInput=evidence.editorInput;
         localConfig.transformTab=evidence.transformTab;
+        localConfig.capsTextInput=false;
         localConfig.searchAllowed=evidence.searchAllowed;localConfig.searchRoot=evidence.searchRoot;localConfig.searchFocus=evidence.searchFocus;localConfig.searchEpoch=evidence.searchEpoch;
         const bool visible=IsWindowVisible(config.overlay);
         localConfig.colorEditor=evidence.colorEditor && (menuWindow(foreground) || visible);
@@ -1811,14 +1895,17 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             localConfig.searchAllowed=searchInputAllowed(localConfig,foreground);
             localConfig.evidenceFresh=localConfig.searchAllowed;
         }
-        if(down && commandScope && logical==VK_TAB && !visible &&
-            std::any_of(localConfig.bindings.begin(),localConfig.bindings.end(),[](const Binding& b){
-                return b.action==Toggle && b.count==1 && b.keys[0]==VK_TAB;
-            })){
-            // Verify live Win32 text/edit/caret controls so Tab passes through
-            // to rename boxes, numeric inputs, and text edits, without failing
-            // closed when background UXP focus observation is still pending.
-            localConfig.editorInput=tabInputBlocked(localConfig,foreground,!keys.modified() && !keys.held[VK_CAPITAL]);
+        const bool checkPrimary=primary && down && !repeated && commandScope && !visible &&
+            (logical==VK_CAPITAL || config.primary.toggle==VK_TAB);
+        if(checkPrimary){
+            GUITHREADINFO info{};info.cbSize=sizeof(info);
+            const auto thread=GetWindowThreadProcessId(foreground,nullptr);
+            if(thread && GetGUIThreadInfo(thread,&info)){
+                wchar_t name[32]{};
+                if(info.hwndFocus)GetClassNameW(info.hwndFocus,name,32);
+                primaryInput(localConfig,evidence,GetAncestor(foreground,GA_ROOTOWNER),info,name,currentEpoch,
+                             logical==VK_TAB && !keys.modified() && !keys.held[VK_CAPITAL]);
+            }
         }
         static OpeningMenu opening;
         static ULONGLONG nextRequest=ULONGLONG(GetCurrentProcessId())<<32;
@@ -1837,7 +1924,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         bool blocked=routeKey(keys,input.vkCode,down,
                      commandScope,processScope,localConfig,visible,action,GetTickCount64());
         if(action==HoldBegin && commandScope && !visible && localConfig.overlay &&
-           !localConfig.editorInput && !tabInputBlocked(localConfig,foreground)){
+           !localConfig.editorInput && (checkPrimary || !tabInputBlocked(localConfig,foreground))){
             if(auto focus=OpeningMenu::inputFocus(foreground)){
                 menuRequest=++nextRequest;
                 opening={menuRequest,now,currentEpoch,foreground,focus,localConfig.overlay};
@@ -2340,7 +2427,9 @@ static Config parse(const std::string& line) {
     next.textInput = data.value("text_input",false);
     next.searchAllowed = data.value("search_non_input",false);
     next.editorInput = data.value("editor_input",false);
+    next.focusInput = data.value("focus_input",next.editorInput);
     next.transformTab = data.value("transform_tab",false);
+    next.capsTextInput = data.value("caps_text_input",false);
     next.colorEditor = data.value("color_editor",false);
     next.menuTools = data.value("menu_tools",false);
     next.diagnostic = data.value("diagnostic_trace",false);
@@ -2377,6 +2466,7 @@ static Config parse(const std::string& line) {
             binding.keys[binding.count++]=static_cast<int>(key);
         }
     }
+    next.primary.compile(next.bindings);
     return next;
 }
 static void readSettings() {
@@ -2969,6 +3059,40 @@ static int selfTest() {
         tabCfg.bindings[3]={PasteStyle,{VK_CAPITAL,'V'},2};
         tabCfg.bindings[4]={CutMove,{VK_CAPITAL,'X'},2};
         tabCfg.searchAllowed=true;tabCfg.evidenceFresh=true;
+        tabCfg.primary.compile(tabCfg.bindings);
+        {
+            Config saved=tabCfg;
+            saved.searchAllowed=false;saved.editorInput=saved.textInput=true;
+            saved.searchEpoch=7;saved.searchRoot=HWND(1);saved.searchFocus=HWND(2);
+            GUITHREADINFO live{};live.hwndFocus=HWND(2);
+            Config key=saved;
+            primaryInput(key,saved,HWND(1),live,L"PSViewC",7,true);
+            check(!key.editorInput && !key.capsTextInput); // old hovered panel
+            saved.focusInput=saved.capsTextInput=true;
+            primaryInput(key,saved,HWND(1),live,L"PSViewC",7,true);
+            check(key.editorInput && key.capsTextInput);
+            primaryInput(key,saved,HWND(1),live,L"Edit",8,true);
+            check(key.editorInput && key.capsTextInput);
+            primaryInput(key,saved,HWND(1),live,L"PSViewC",8,true);
+            check(!key.editorInput && !key.capsTextInput);
+            KeyMachine fast;Action result;
+            for(int i=0;i<10000;++i){
+                const int k=i%2?VK_CAPITAL:VK_TAB;
+                check(!routeKey(fast,k,true,false,false,key,false,result,100));
+                check(!routeKey(fast,k,true,true,true,key,false,result,101));
+                check(!routeKey(fast,k,false,true,true,key,false,result,102));
+                check(routeKey(fast,k,true,true,true,key,false,result,103) &&
+                      result==(k==VK_TAB?HoldBegin:CapsTipShow));
+                check(routeKey(fast,k,true,false,false,saved,false,result,104) && result==None);
+                check(routeKey(fast,k,false,false,false,saved,false,result,105) &&
+                      result==(k==VK_TAB?HoldCancel:CapsTipHide));
+            }
+            key.bindings[5]={CopyStyle,{'A',VK_TAB},2};
+            key.primary.compile(key.bindings);
+            key.textInput=false;
+            fast.seed('A');
+            check(fast.event(VK_TAB,true,true,key,false,result,106) && result==CopyStyle);
+        }
         Config fallback=tabCfg;
         check(!tabFallbackBound(fallback));
         fallback.searchRoot=HWND(1);fallback.searchFocus=HWND(2);
@@ -3004,6 +3128,34 @@ static int selfTest() {
         check(m.event(VK_TAB,false,true,tabCfg,true,a,310) && a==HoldPin);
         check(m.event(VK_TAB,true,true,tabCfg,true,a,312) && a==Hide);
         check(m.event(VK_TAB,false,true,tabCfg,false,a,314) && a==None);
+        // Only confirmed text input at the current PS focus gives Windows
+        // the original Caps pair. Unknown, transform and plugin UI stay reserved.
+        for(bool capsToggle:{false,true}){
+            Config editor=tabCfg;editor.editorInput=editor.capsTextInput=true;
+            if(capsToggle)editor.bindings[0]={Toggle,{VK_CAPITAL},1};
+            editor.primary.compile(editor.bindings);
+            editor.searchAllowed=false;editor.searchRoot=HWND(1);editor.searchFocus=HWND(2);editor.searchEpoch=7;
+            GUITHREADINFO info{};info.hwndFocus=HWND(2);
+            check(capsEditorMatches(editor,HWND(1),info,7));
+            check(!capsEditorMatches(editor,HWND(1),info,8) && !capsEditorMatches(editor,HWND(3),info,7));
+            info.hwndFocus=HWND(3);check(!capsEditorMatches(editor,HWND(1),info,7));
+            info.hwndFocus=HWND(2);info.hwndCapture=HWND(2);check(!capsEditorMatches(editor,HWND(1),info,7));
+            info.hwndCapture=nullptr;editor.transformTab=true;check(!capsEditorMatches(editor,HWND(1),info,7));
+            editor.transformTab=false;
+            KeyMachine typed;Action result;
+            check(!routeKey(typed,VK_CAPITAL,true,true,true,editor,false,result,400) &&
+                  result==None && typed.nativeCaps && !typed.consumed[VK_CAPITAL]);
+            editor.capsTextInput=editor.editorInput=editor.textInput=false;
+            check(!typed.event(VK_CAPITAL,true,true,editor,false,result,401) && result==None);
+            check(!typed.event('C',true,true,editor,false,result,402) && result==None);
+            check(!typed.event('C',false,true,editor,false,result,403));
+            check(!typed.event(VK_CAPITAL,false,false,editor,false,result,404) && result==None && !typed.nativeCaps);
+            check(typed.event(VK_CAPITAL,true,true,editor,false,result,410) && result==(capsToggle?HoldBegin:CapsTipShow));
+            editor.capsTextInput=editor.editorInput=editor.textInput=true;
+            check(typed.event(VK_CAPITAL,false,true,editor,false,result,411) && !typed.nativeCaps);
+            KeyMachine dialog;
+            check(routeKey(dialog,VK_CAPITAL,true,false,true,editor,false,result,420) && !dialog.nativeCaps);
+        }
         // Confirmed text/editor input (editorInput=true) passes Tab through when menu is closed.
         tabCfg.editorInput=true;
         check(!m.event(VK_TAB,true,true,tabCfg,false,a,320) && a==None);
@@ -3179,6 +3331,18 @@ static int selfTest() {
         // >10s later -> resets back to Level 1.
         rawCnt['P']++; det.onRawKeyDown('P',rawCnt['P'],hookCnt['P'],seq,30000);
         check(det.evaluate(rawCnt,hookCnt,seq,30320,true)==1);
+        hookCnt[VK_TAB]+=100;
+        det.reset(rawCnt,hookCnt);
+        check(!missingTabCallback(5010,5000) && !missingTabCallback(4200,5000));
+        check(missingTabCallback(140,0xfffffff0u) && !missingTabCallback(5,0xfffffff0u));
+        det.onRawKeyDown(VK_TAB,++rawCnt[VK_TAB],hookCnt[VK_TAB],seq,31000,false);
+        check(!det.pending);
+        det.onRawKeyDown(VK_TAB,++rawCnt[VK_TAB],hookCnt[VK_TAB],seq,32000,true);
+        check(det.evaluate(rawCnt,hookCnt,++seq,32400,true)==0 && !det.pendingTab);
+        det.onRawKeyDown(VK_TAB,++rawCnt[VK_TAB],hookCnt[VK_TAB],seq,33000,true);
+        check(det.evaluate(rawCnt,hookCnt,seq,33299,true)==0);
+        check(det.evaluate(rawCnt,hookCnt,seq,33300,true)==1 && !det.pendingTab);
+        check(det.evaluate(rawCnt,hookCnt,seq,34000,true)==0);
     }
     {
         Config c;c.bindings[0]={ConvertSmartObject,{VK_F5},1};c.bindings[1]={RenameLayer,{VK_F2},1};KeyMachine state;Action a;

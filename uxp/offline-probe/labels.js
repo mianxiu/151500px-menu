@@ -461,7 +461,10 @@ module.exports = function createLabels(ps, session, options={}) {
     const started=Date.now(),timings={};
     async function checkTarget() {
       if(Date.now()>request.expires_at_ms)throw Error('Cancelled or expired');
-      if(expected.layer_ids?.length===1){
+      if(Array.isArray(expected.layer_ids) && expected.layer_ids.length===0){
+        if(expected.active_layer_id!==null || !selectionMatches(expected))
+          throw Error('Document or layer target changed');
+      }else if(expected.layer_ids?.length===1){
         if(expected.active_layer_id!==expected.layer_ids[0] || !selectionMatches(expected))
           throw Error('Document or layer target changed');
       }else{

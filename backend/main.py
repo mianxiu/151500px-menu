@@ -638,7 +638,10 @@ class Application(web.Application):
                     await asyncio.to_thread(self.desktop.require_menu_layer_target,name,target)
             async with self.operation_lock:
                 await asyncio.to_thread(self.desktop.require_action_focus)
-                result=await self.bridge.execute(name,before_dispatch=check,inspect_tool=True)
+                from .layer_context import empty_canvas_target
+                empty=empty_canvas_target(getattr(self.desktop,'menu_layer_context',None))
+                result=await self.bridge.execute(name,before_dispatch=check,inspect_tool=True,
+                                                 **({'frozen_target':empty} if empty else {}))
                 await check(result['target'])
                 values=json.loads(result['result'])
                 reply['style']=shape_tool_style(values['tool_style'])
@@ -1190,6 +1193,9 @@ class Application(web.Application):
                         snapshot=getattr(self.desktop,'menu_layer_context',None)
                         if clipboard_context:
                             frozen_target=clipboard_context[1]
+                        elif name in SHAPE_TOOLS and snapshot and not snapshot.get('layer_ids'):
+                            from .layer_context import empty_canvas_target
+                            frozen_target=empty_canvas_target(snapshot)
                         elif isinstance(self.bridge,UxpBridge) and 'menu_epoch' in args and snapshot and (len(snapshot.get('layer_ids',[]))==1 or name in ('shape.paint','shape.pastePaint') and snapshot.get('shape_editor',{}).get('mask_batch') is True):
                             frozen_target={key:snapshot.get(key) for key in ('session','document_id','layer_ids')}
                             frozen_target['active_layer_id']=(snapshot.get('shape_editor',{}).get('active_layer_id') if name in ('shape.paint','shape.pastePaint') and snapshot.get('shape_editor',{}).get('mask_batch') else snapshot['layer_ids'][0])

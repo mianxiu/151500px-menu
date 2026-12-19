@@ -2733,6 +2733,16 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
            testedGradientOpen.at("width")!=5 || testedGradientOpen.at("dash")!="dashed")
             throw std::runtime_error("Canvas tool options did not apply exactly once");
     }
+    const bool oldEmptyReady=emptyCanvasReady,oldEmptySelection=emptyCanvasSelection;
+    layerCount=layerKind=0;emptyCanvasSelection=true;emptyCanvasReady=false;
+    setHoldMode(true);holdFinished=false;inputFocused=false;
+    if(shapeToolsVisible())throw std::runtime_error("Empty selection requires a compatible plugin");
+    emptyCanvasReady=true;numberFrame(ImGuiKey_None,false);
+    if(!shapeToolsEnabled() || IsRectEmpty(&shapeToolRows.back()))
+        throw std::runtime_error("No shape pen on a verified empty selection");
+    emptyCanvasSelection=false;
+    if(shapeToolsVisible())throw std::runtime_error("Unverified selection unlocked shape tools");
+    emptyCanvasSelection=oldEmptySelection;emptyCanvasReady=oldEmptyReady;layerKind=6;layerCount=1;
     shapeStyleReady=false;setHoldMode(true);
     holdFinished=false;inputFocused=true;numberFrame(ImGuiKey_None,false);
     if(shapeToolsEnabled() || holdActionAt({firstShape.left+2,firstShape.top+2})!=-1)

@@ -40,21 +40,21 @@ function readStyle(options,paint) {
 }
 function optionsFor(style,old,paint) {
   const shape=old.shapeStyle,stroke=shape.strokeStyle;
-  function descriptor(value,previous) {
+  function descriptor(value,previous,visible) {
     if(!value)return previous || solid([0,0,0]);
     // Keep the exact existing paint when a different control was edited.
-    if(previous && sameDescriptor(paint.read(previous),value))return previous;
+    if(visible && previous && sameDescriptor(paint.read(previous),value))return previous;
     return Array.isArray(value)?solid(value):paint.build(value);
   }
   const existing=stroke.strokeStyleLineDashSet;
   const dash=style.dash==='solid'?[]:existing?.length?existing:[4,2].map(_value=>({_unit:'noneUnit',_value}));
   const keepZero=!style.stroke && zeroStroke(old);
   return {_obj:'currentToolOptions',geometryToolMode:{_enum:'geometryToolMode',_value:'shape'},makeShapeLayers:true,
-    shapeStyle:{...shape,fillContents:descriptor(style.fill,shape.fillContents),
+    shapeStyle:{...shape,fillContents:descriptor(style.fill,shape.fillContents,stroke.fillEnabled),
       strokeStyle:keepZero?{...stroke,strokeStyleLineDashSet:dash}:
         {...stroke,fillEnabled:!!style.fill,strokeEnabled:!!style.stroke,
           strokeStyleLineWidth:{_unit:'pixelsUnit',_value:style.width},strokeStyleLineDashSet:dash,
-          strokeStyleContent:descriptor(style.stroke,stroke.strokeStyleContent)}}};
+          strokeStyleContent:descriptor(style.stroke,stroke.strokeStyleContent,stroke.strokeEnabled && !zeroStroke(old))}}};
 }
 function matches(options,style,paint,expectedDash,hidden) {
   function color(raw,value) {
@@ -142,20 +142,17 @@ function createToolStyle(ps,paint,tools) {
       snapshot=null;
       let previous;
       try{
-        if(!tools.includes(entry))await select(shared);
+        // Always inspect the same tool used for the eventual Set. A pen
+        // in path mode can expose different defaults from the active U tool.
+        await select(shared);
         let options=await read();
         if(!shapeMode(options)){
-          // In path mode Photoshop omits shapeStyle. Expose it temporarily
-          // inside this modal and restore mode and tool before replying.
-          if(active()!==shared){await select(shared);options=await read();}
-          if(!shapeMode(options)){
-            if(!options?.geometryToolMode)throw Error('无法读取当前绘制模式');
-            await check();
-            previous=options;
-            await enableShape();
-            options=await read();
-            if(!shapeMode(options))throw Error('无法读取形状模式');
-          }
+          if(!options?.geometryToolMode)throw Error('无法读取当前绘制模式');
+          await check();
+          previous=options;
+          await enableShape();
+          options=await read();
+          if(!shapeMode(options))throw Error('无法读取形状模式');
         }
         const value=readStyle(options,paint);
         await check();
@@ -182,7 +179,7 @@ function createToolStyle(ps,paint,tools) {
     function verifyDocument() {
       const doc=ps.app.activeDocument;
       if(doc.id!==target.document_id || doc.activeHistoryState.id!==history ||
-          (detached && doc.activeLayers.length!==0))throw uncertain();
+          ((detached || !target.layer_ids.length) && doc.activeLayers.length!==0))throw uncertain();
     }
     const verifyTarget=()=>check(detached?verifyDocument:undefined);
     try{
@@ -203,7 +200,7 @@ function createToolStyle(ps,paint,tools) {
       if(style && !sameDescriptor(style,observed.value)){
         const next=optionsFor(style,original,paint);
         dash=next.shapeStyle.strokeStyle.strokeStyleLineDashSet;
-        const separate=await containsShape(target.layer_ids);
+        const separate=target.layer_ids.length>0 && await containsShape(target.layer_ids);
         await check();
         history=ps.app.activeDocument.activeHistoryState.id;
         if(!Number.isInteger(history))throw Error('无法核对当前历史记录');
@@ -228,6 +225,7 @@ function createToolStyle(ps,paint,tools) {
       live(tool);
       if(!shapeMode(actual) || style && !matches(actual,style,paint,dash,observed.hidden))throw Error('形状工具设置回读不一致');
       if(wrote)verifyDocument();
+      else if(!target.layer_ids.length)await check();
       return {shape_mode:true,...(style?{style_verified:true}:{}),...(detached?{selection_cleared:true}:{})};
     }catch(error){
       try{

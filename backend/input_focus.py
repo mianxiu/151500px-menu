@@ -3,7 +3,7 @@ import ctypes
 import os
 import time
 from .input_language import InputLanguage
-from .input_accessibility import FocusAccessibility,control_state,CONTAINERS
+from .input_accessibility import FocusAccessibility,control_state,CONTAINERS,type_tool
 
 
 class InputFocus(InputLanguage):
@@ -209,7 +209,7 @@ class InputFocus(InputLanguage):
             self.layer_move_origin=None
             self.mouse_focus=None
             self.current={'state':'unknown','root':0,'focus':0,'epoch':self.native_epoch}
-            self.report.update(self.current,transform_tab=False)
+            self.report.update(self.current,transform_tab=False,caps_text_input=False)
         self.wake.set()
 
     def complete_verification(self,state,sample,serial,refresh=None):
@@ -244,7 +244,7 @@ class InputFocus(InputLanguage):
             self.layer_move_origin=None
             self.mouse_focus=None
             self.current={'state':'unknown','root':0,'focus':0,'epoch':self.native_epoch}
-            self.report.update(self.current,transform_tab=False)
+            self.report.update(self.current,transform_tab=False,caps_text_input=False)
         self.wake.set()
         self.native_sync()
 
@@ -262,7 +262,7 @@ class InputFocus(InputLanguage):
             self.layer_move_origin=None
             self.mouse_focus=None
             self.current={'state':'unknown','root':0,'focus':0,'epoch':self.native_epoch}
-            self.report.update(self.current,transform_tab=False)
+            self.report.update(self.current,transform_tab=False,caps_text_input=False)
         self.native_sync()
 
     def refresh(self):
@@ -299,7 +299,7 @@ class InputFocus(InputLanguage):
             except Exception:pass  # A failed native sample leaves the normal worker to recheck.
             self.refresh()
 
-    def publish(self,state,sample,serial,move_focus=None,own_transition=False,*,transform_tab=False):
+    def publish(self,state,sample,serial,move_focus=None,own_transition=False,*,transform_tab=False,caps_text_input=False):
         with self.lock:
             if serial!=self.serial:return
             self.mouse_focus=None
@@ -316,9 +316,10 @@ class InputFocus(InputLanguage):
                     else:self.layer_move_origin=None
             value={'state':state,'root':sample.get('root',0),'focus':sample.get('focus',0),'epoch':self.native_epoch}
             if transform_tab:value['transform_tab']=True
+            if state=='input' and caps_text_input:value['caps_text_input']=True
             changed=self.current!=value
             self.current=value
-            self.report.update(value,transform_tab=transform_tab)
+            self.report.update(value,transform_tab=transform_tab,caps_text_input=value.get('caps_text_input',False))
         if changed:self.native_sync()
 
     def run(self):
@@ -383,7 +384,8 @@ class InputFocus(InputLanguage):
                                (row.get(30003) in CONTAINERS or self.accessibility is None and self.snapshot()[3] is not None))
                     reconcile=getattr(self.desktop,'input_focus_reconcile',None)
                     if tool and 'created_at_ms' in tool and time.time()*1000-tool['created_at_ms']>2500:examined=None
-                    if isinstance(tool,dict) and tool.get('classID')=='distort' and time.monotonic()-tool_observed_at>2.5:
+                    if (isinstance(tool,dict) and time.monotonic()-tool_observed_at>2.5 and
+                            (tool.get('classID')=='distort' or tool.get('isModal') is True and type_tool(tool.get('classID')))):
                         examined=None  # On-demand tool replies may lack a timestamp.
                     if need_tool and key==examined and tool is None and not self.busy() and not sample.get('blocked') and reconcile and reconcile():examined=None
                     if need_tool and (key!=examined or refresh!=refreshed) and not self.busy() and not sample.get('blocked') and time.monotonic()>=tool_backoff_until:
@@ -437,7 +439,13 @@ class InputFocus(InputLanguage):
                         fresh.get('state')=='unknown' and row.get(30003)==50033 and
                         row.get(30020)==sample.get('focus') and row.get(30040) is False and
                         row.get(30033) is False and row.get(30043) is False)
-                    self.publish(state,sample,serial,move_focus,own_transition,transform_tab=transform_tab)
+                    # A generic modal tool is enough to block shortcuts, but
+                    # only a real editor should receive native Caps Lock.
+                    caps_text_input=(state=='input' and sample.get('workspace') and not fresh.get('blocked') and
+                        (sample.get('state')=='input' or control_state(row,sample.get('pid'))=='input' or
+                         tool_fresh and tool.get('isModal') is True and type_tool(tool.get('classID'))))
+                    self.publish(state,sample,serial,move_focus,own_transition,transform_tab=transform_tab,
+                                 caps_text_input=caps_text_input)
                     self.complete_verification(state,sample,serial,refresh)
                     if sample.get('state')=='outside' and fresh.get('state')=='outside':
                         delay=2  # The native foreground event wakes the worker immediately on return.

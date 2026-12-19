@@ -12,6 +12,19 @@ class LayerContextTests(unittest.TestCase):
         self.now=time.time()*1000
         self.value={'schema':1,'session':'one','document_id':12,'layer_ids':[2],
                     'kind':'pixel','mask':15,'plugin_time_ms':self.now,'same_parent':True}
+    def test_empty_canvas_only_enables_tool_defaults_for_a_verified_document(self):
+        value=dict(self.value,kind='none',layer_ids=[],mask=0)
+        target=dict(session='one',document_id=12,layer_ids=[],active_layer_id=None)
+        self.assertTrue(flags(value)&(1<<27))
+        require_menu_target(value,'tool.pen',target)
+        for invalid in [dict(value,document_id=None),dict(value,kind='unknown'),dict(value,selection_count=1)]:
+            self.assertFalse(flags(invalid)&(1<<27))
+            with self.assertRaises(TaskCancelled):require_menu_target(invalid,'tool.pen',target)
+        for key,item in [('session','new'),('active_layer_id',2),('document_id',13),('layer_ids',[2])]:
+            with self.assertRaises(TaskCancelled):require_menu_target(value,'tool.pen',dict(target,**{key:item}))
+        for action in ['shape.paint','copyStyle','pasteStyle','label.red']:
+            with self.assertRaises(TaskCancelled):require_menu_target(value,action,target)
+
     def test_rejects_stale_future_session_and_partial_selection(self):
         for changes in ({'session':'old'},{'plugin_time_ms':self.now-2100},
                         {'plugin_time_ms':self.now+1},{'layer_ids':[2,2]},

@@ -310,7 +310,12 @@ static bool gradientMapMenuTarget(){return gradientMapMenuEpoch!=0 && gradientMa
     panelKind==2 && capsReady && layerAware && layerKind==7 && layerCount==1 && !layerLocked && !layerBackground && canExecute();}
 static const char* textToolLabel(){return layerKind==5?(tableSourceLayer?"编辑表格":"文字源"):"文字排版";}
 static bool toolEnabled(int i) {return canExecute() && panelKind!=4 && (i==0?layerSearchReady:textSplitReady && hasTextToolTarget() && !layerLocked);}
-static bool shapeToolsEnabled() {return panelKind==1 && shapeToolsReady && layerAware && layerCount && layerKind && canExecute();}
+static bool emptyCanvasReady=false,emptyCanvasSelection=false;
+static bool shapeToolsVisible() {
+    return panelKind==1 && shapeToolsReady && layerAware &&
+        ((layerCount && layerKind) || (emptyCanvasReady && emptyCanvasSelection && !layerCount && !layerKind));
+}
+static bool shapeToolsEnabled() {return shapeToolsVisible() && canExecute();}
 static bool capsEnabled(int i) {
     if(i==9 || i==10)return (i!=9 || layerCount>1) && (i==9 || !layerCrossParents) && individualSmartReady && capsReady && canExecute() && panelKind!=3 && panelKind!=4 && layerAware && layerCount && layerKind && !layerLocked && !layerBackground;
     if(i>=capsCount() || i>=7 && !documentSortReady)return false;
