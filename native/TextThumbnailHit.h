@@ -54,7 +54,7 @@ inline std::optional<Rect> matchThumbnail(const Pixels& pixels,Point cursor,doub
     if(!pixels.data || !std::isfinite(scale) || scale<1 || cursor.x<1 || cursor.y<1 || cursor.x>=pixels.width || cursor.y>=pixels.height)
         return {};
     const auto px=[&](double dip){return int(std::lround(dip*scale));};
-    const int minArm=px(9),maxArm=px(14),minSize=px(16),maxSize=px(78),padding=px(2);
+    const int minArm=px(5),maxArm=px(14),minSize=px(16),maxSize=px(78),padding=px(2);
     const auto matches=[&](int x,int y,int ink){return closeColor(pixels.neutral(x,y),ink,6);};
     const auto run=[&](int x,int y,int ink){
         int count=0;while(count<=maxArm && matches(x+count,y,ink))++count;
@@ -72,6 +72,15 @@ inline std::optional<Rect> matchThumbnail(const Pixels& pixels,Point cursor,doub
                 const int secondArm=run(rightStart,y,ink),right=rightStart+secondArm;
                 if(secondArm<minArm || secondArm>maxArm || right<cursor.x+padding || right-x>maxSize || right>=pixels.width ||
                    !matches(right-1,y+px(3),ink))continue;
+                // Photoshop shortens the horizontal corners on portrait thumbnails.
+                // At 200% a 40 px selection has 14 and 12 px arms. Only accept
+                // these shorter strokes when all three spans fit that geometry.
+                if(firstArm<px(9) || secondArm<px(9)){
+                    const int width=right-x,gap=rightStart-(x+firstArm);
+                    if(width<minSize || width>px(27) ||
+                       std::abs(firstArm-secondArm)>px(1.5) ||
+                       std::abs(gap-firstArm)>px(2) || std::abs(gap-secondArm)>px(2))continue;
+                }
                 for(int bottomRow=std::max(y+minSize-1,cursor.y+padding);bottomRow<std::min(pixels.height-padding,y+maxSize);++bottomRow) {
                     if(!matches(x,bottomRow,ink) || !matches(right-1,bottomRow,ink) || matches(x,bottomRow+1,ink))continue;
                     if(run(x,bottomRow,ink)!=firstArm || run(rightStart,bottomRow,ink)!=secondArm ||

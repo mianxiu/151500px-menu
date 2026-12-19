@@ -10,7 +10,8 @@
     var nativeTimes={},splitSources=request.split_sources,splitIndex=-1,splitFinal=[],splitInventory=null;
     var isolated=proof&&request.proof_isolated===true;
     var inPlaceFixture=request.in_place_fixture,inPlaceStamp=null;
-    var placementTitle=splitSources?'拆成多个文字对象':'Vector text object',placementBaseline=null,updatedOriginal=false,pdfBounds=null;
+    var convert=prepared&&prepared.plain_conversion;
+    var placementTitle=convert?'转为普通文字层':(splitSources?'拆成多个文字对象':'Vector text object'),placementBaseline=null,updatedOriginal=false,pdfBounds=null;
     var folder=new Folder(request.folder),pdf=new File(folder+'/text-object-'+request.id+'.pdf'),receipt=new File(folder+'/legacy-result-'+request.id+'.json');
     var proofFile=new File(folder+'/text-proof-'+request.id+'.png');
     __PS_MENU_TEXT_HASH_HELPER__
@@ -66,7 +67,7 @@
     }
     function backendRenderHash(file,suffix){
         var nonce=request.native_hash_nonce;
-        if(!(placingPdf||inlinePdf||externalPdf||splitSources)||typeof nonce!=='string'||!/^[a-f0-9]{32}$/.test(nonce))return null;
+        if(!(placingPdf||inlinePdf||externalPdf||splitSources||convert)||typeof nonce!=='string'||!/^[a-f0-9]{32}$/.test(nonce))return null;
         var size=file.length;
         if(size<100||size>16777216)throw Error('Invalid embedded PDF size');
         var prefix=folder+'/text-object-';
@@ -701,10 +702,7 @@
         if(!expected||frame.length!==8)throw Error('Text object frame missing');for(var i=0;i<8;i++)if(!pixelSnapped&&Math.abs(frame[i]-expected[i])>.01)throw Error('Text object placement readback mismatch: '+encode({crop:more.crop,frame:frame,expected:expected,size:more.size}));
         if(created.parent.typename!==anchor.parent.typename||created.parent.id!==anchor.parent.id)throw Error('Vector object parent changed');
         finalMetadata();setMetadata(request.xmp);if(metadata()!==request.xmp)throw Error('Text object metadata readback mismatch');
-        if(colorType!==undefined){
-            var label=new ActionDescriptor(),value=new ActionDescriptor(),ref=new ActionReference();ref.putIdentifier(s('layer'),created.id);label.putReference(s('null'),ref);value.putEnumerated(s('color'),colorType,colorValue);label.putObject(s('to'),s('layer'),value);executeAction(s('set'),label,DialogModes.NO);
-            if(property('color').getEnumerationValue(s('color'))!==colorValue)throw Error('Text object color label readback mismatch');
-        }
+        if(colorType!==undefined)setLabel(created);
         if(prepared.kind==='new-table')created.name='表格';
         else if(prepared.kind==='new-text')created.name=source.layer.name;
         else if(splitSources){created.name=source.layer.name;created.visible=anchor.visible;}
@@ -754,6 +752,69 @@
             work.close(SaveOptions.DONOTSAVECHANGES);work=null;app.activeDocument=doc;target();
         }
         if(proofStamp(true)!==stamp||renderHash('before-split')!==prepared.before_render)throw Error('分组渲染期间原对象已改变');
+    }
+    function setLabel(created){
+            var label=new ActionDescriptor(),value=new ActionDescriptor(),ref=new ActionReference();ref.putIdentifier(s('layer'),created.id);label.putReference(s('null'),ref);value.putEnumerated(s('color'),colorType,colorValue);label.putObject(s('to'),s('layer'),value);executeAction(s('set'),label,DialogModes.NO);
+            if(property('color').getEnumerationValue(s('color'))!==colorValue)throw Error('Text object color label readback mismatch');
+    }
+    function placePlainText(){
+        target();
+        var raw=source.layer.text,canvas=source.canvas,shape=raw.textShape[0],click=raw.textClickPoint;
+        var more=object(property('smartObjectMore')).smartObjectMore,frame=more.transform;
+        var page=prepared.before_pdf_bounds||fullPdfBounds(),before=layerInventory(doc);
+        if(!affineFrame(frame)||!near(frame,prepared.transform)||frame[2]<=frame[0]||frame[5]<=frame[1]||
+           Math.abs(frame[3]-frame[1])>.01||Math.abs(frame[6]-frame[0])>.01||
+           more.nonAffineTransform&&!near(more.nonAffineTransform,frame)||
+           more.warp&&more.warp.warpStyle&&more.warp.warpStyle._value!=='warpNone'||
+           Math.abs(doc.resolution-canvas.resolution)>.001||doc.width.as('px')!==canvas.width||
+           doc.height.as('px')!==canvas.height||doc.colorProfileName!==canvas.profile)
+            throw Error('请先确认画布大小、色彩配置和文字对象变换');
+        if(!click||click.horizontal._unit!=='percentUnit'||click.vertical._unit!=='percentUnit'||
+           !shape||raw.textShape.length!==1||raw.orientation._value!=='horizontal'||anchor.grouped)
+            throw Error('暂不支持此文字对象的布局或剪贴关系');
+        checkSourceFonts(raw);
+        var sx=(frame[2]-frame[0])/(page[2]-page[0]),sy=(frame[5]-frame[1])/(page[3]-page[1]);
+        var x=frame[0]+(click.horizontal._value*canvas.width/100-page[0])*sx;
+        var y=frame[1]+(click.vertical._value*canvas.height/100-page[1])*sy;
+        if(!isFinite(x)||!isFinite(y)||sx<.01||sy<.01||sx>100||sy>100)throw Error('文字层变换超出范围');
+        click.horizontal._value=x*100/canvas.width;click.vertical._value=y*100/canvas.height;
+        if(Math.abs(sx-1)>.00001||Math.abs(sy-1)>.00001){
+            var matrix=raw.transform||{_obj:'transform',xx:1,xy:0,yx:0,yy:1,tx:0,ty:0};
+            matrix.xx=sx;matrix.yy=sy;raw.transform=matrix;
+        }
+        var originalName=anchor.name,opacity=anchor.opacity,fill=anchor.fillOpacity,blend=anchor.blendMode,visible=anchor.visible;
+        changed=true;
+        var layer=doc.artLayers.add();
+        layer.kind=LayerKind.TEXT;
+        layer.textItem.kind=shape['char']._value==='box'?TextType.PARAGRAPHTEXT:TextType.POINTTEXT;
+        if(layer.parent.id!==anchor.parent.id)layer.move(anchor,ElementPlacement.PLACEBEFORE);
+        applyText(raw);
+        layer.textItem.position=[UnitValue(x,'px'),UnitValue(y,'px')];
+        layer.name=originalName;layer.blendMode=blend;layer.opacity=opacity;layer.fillOpacity=fill;
+        if(source.layer.xmp)setMetadata(source.layer.xmp);
+        if(colorType!==undefined)setLabel(layer);
+        layer.visible=visible;
+        var read=rawText();
+        checkText(read,raw,{textKey:request.edit.original_text},request.edit);
+        checkSourceLayout(read,raw);
+        if(Math.abs(read.textClickPoint.horizontal._value-click.horizontal._value)>.0001||
+           Math.abs(read.textClickPoint.vertical._value-click.vertical._value)>.0001||
+           layer.name!==originalName||layer.opacity!==opacity||layer.fillOpacity!==fill||layer.blendMode!==blend||
+           layer.visible!==visible||metadata()!==source.layer.xmp||doc.activeLayer.id!==layer.id)
+            throw Error('普通文字层的位置、外观或元数据读回不一致');
+        var id=layer.id;
+        for(var i=0;i<before.length;i++)if(before[i].id===anchor.id)before[i].id=id;
+        doc.activeLayer=anchor;target();
+        if(metadata()!==prepared.before_xmp)throw Error('转换期间原对象已改变');
+        anchor.remove();
+        var select=new ActionReference(),cmd=new ActionDescriptor();
+        select.putIdentifier(s('layer'),id);cmd.putReference(c('null'),select);cmd.putBoolean(s('makeVisible'),false);
+        executeAction(s('select'),cmd,DialogModes.NO);
+        if(!near(layerInventory(doc),before)||doc.activeLayer.id!==id||doc.activeLayer.kind!==LayerKind.TEXT||
+           !near(rawText(),read)||metadata()!==source.layer.xmp||layer.visible!==visible)
+            throw Error('普通文字层的内容、图层顺序或选区不一致');
+        publishFinal({layer_id:id});
+        result={verified:true,count:1,layer_id:id,engine:'native-text-layer'};
     }
     function placeSplit(){
         var oldId=embeddedId(anchor),owners={},ids=[],wanted=[],i;
@@ -940,8 +1001,8 @@
            doc.saved!==placementBaseline.saved||doc.activeLayer.id!==request.target.active_layer_id||metadata()!==prepared.before_xmp||
            doc.channels.length!==placementBaseline.channels||canvasSelection()!==placementBaseline.selection||
            prepared.before_text&&encode(rawText())!==encode(prepared.before_text))throw Error('Vector placement rollback state mismatch');
-        if(splitSources&&!near(layerInventory(doc),splitInventory))throw Error('分组回滚后图层结构未恢复');
-        if(updatedOriginal||splitSources){
+        if((splitSources||convert)&&!near(layerInventory(doc),splitInventory))throw Error('分组回滚后图层结构未恢复');
+        if(updatedOriginal||splitSources||convert){
             var evidence=exportRender('rollback');
             var restored=backendRenderHash(evidence,'rollback')||sha256(pdfBytes(evidence));
             if(!prepared.before_render||restored!==prepared.before_render)
@@ -1094,7 +1155,12 @@
         if(proof)renderProof();
         else{
             var retainedHistory=null;
-            if(splitSources){
+            if(convert){
+                if(splitSources||externalPdf||placingPdf||inlinePdf||preparingPdf||prepared.kind!=='smart-object'||
+                   source.schema!==1||!prepared.before_render||historyId!==convert.history||canvasSelection()!==null)
+                    throw Error('原稿已改变或存在像素选区，请取消选区后重新读取');
+                splitInventory=layerInventory(doc);
+            }else if(splitSources){
                 prepareSplitPdfs();
             }else if(placingPdf){
                 retainedHistory=useStagedPdf(request.rendered);
@@ -1134,8 +1200,8 @@
                 initialSnapshot:initialSnapshot,
                 saved:doc.saved,channels:doc.channels.length,selection:canvasSelection()};
             var placementStarted=new Date().getTime();
-            grouped(splitSources?placeSplit:withCanvasSelection,placementTitle);
-            if(splitSources){
+            grouped(convert?placePlainText:(splitSources?placeSplit:withCanvasSelection),placementTitle);
+            if(splitSources||convert){
                 var after=historyIds(),lastId=after.pop();
                 var retained=beforeHistory.slice();
                 if(placementBaseline.fullHistory)retained.splice(initialSnapshot?1:0,1);

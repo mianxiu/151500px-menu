@@ -179,8 +179,37 @@ inline void MenuToolsPanel::drawTypesetAction(float scale,bool available,bool al
         split && !pending && !textDirty && planId.empty() && !error.empty()?error.c_str():planId.empty()?"等待预览结果计算完成":
         "请检查当前草稿和预览结果";
     const float actionWidth=alignRight?ImGui::GetContentRegionAvail().x:0.f;
-    const bool reserveSecondarySlot=alignRight && !vectorObject && !tablePlaced && (!newText || plainTextCreate);
-    bool drewSecondaryAction=false;
+    const bool reserveSecondarySlot=alignRight && (!vectorObject || plainConversion.is_object()) && !tablePlaced && (!newText || plainTextCreate);
+    if(vectorObject && plainConversion.is_object() && !tablePlaced && !split && !table){
+        const bool readyToConvert=eligible && previewReady && resultKind=="replace" && !composingText();
+        ImGui::BeginDisabled(!readyToConvert);
+        if(MenuControls::button("转为普通文字层",scale,false,0.f,actionWidth)){
+            conversionPlan=planId;
+            ImGui::OpenPopup("转为普通文字层##plain-confirm");
+        }
+        ImGui::EndDisabled();
+        bool confirmOpen=true;
+        if(ImGui::BeginPopupModal("转为普通文字层##plain-confirm",&confirmOpen,ImGuiWindowFlags_AlwaysAutoResize)){
+            if(ImGui::IsKeyPressed(ImGuiKey_Escape))ImGui::CloseCurrentPopup();
+            ImGui::TextUnformatted("用当前草稿替换原文字智能对象？");
+            ImGui::TextUnformatted("转换后失去矢量对象和关联副本关系，可一次撤销。");
+            if(!plainConversion.at("losses").empty()){
+                ImGui::TextUnformatted("以下效果会丢失");
+                for(const auto& loss:plainConversion.at("losses"))
+                    ImGui::BulletText("%s",loss.get_ref<const std::string&>().c_str());
+            }
+            ImGui::BeginDisabled(!readyToConvert || conversionPlan!=planId);
+            if(MenuControls::button("确认转换",scale)){
+                submit("text.vector",Json{{"revision",revision},{"plan_id",planId},{"plain_conversion",plainConversion}});
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if(MenuControls::button("取消",scale))ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+    }
+    bool drewSecondaryAction=vectorObject && plainConversion.is_object() && !tablePlaced && !split && !table;
     if(original&&!scoped&&!scopedListSaved){
         ImGui::BeginDisabled(!eligible);
         if(MenuControls::button("生成矢量智能对象",scale,false,0.f,actionWidth))commitOrQueue("text.vector");

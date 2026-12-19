@@ -331,7 +331,7 @@ function failedPlacement({title = 'Vector text object', history = [41, 42, 43], 
     if (otherDocument) ctx.app.activeDocument = {id: 8};
     Object.assign(ctx, {
         placementTitle: 'Vector text object', placementBaseline: {histories: [41,42], saved: true, channels: 3, selection: null},
-        canvasSelection: () => null, updatedOriginal: false, splitSources: null,
+        canvasSelection: () => null, updatedOriginal: false, splitSources: null, convert: null,
         encode: JSON.stringify, prepared: {before_xmp: 'baseline'}, metadata: () => 'baseline', undos: 0
     });
     ctx.request.target = {active_layer_id: 9};
@@ -353,6 +353,12 @@ Object.assign(changedGroup, {
     layerInventory: () => [9,13], near: (left,right) => JSON.stringify(left) === JSON.stringify(right)
 });
 assert.throws(() => vm.runInContext(restorePlacement + 'restorePlacement()', changedGroup), /图层结构未恢复/);
+const failedConversion = failedPlacement();
+Object.assign(failedConversion, {
+    convert: {history: 42, losses: []}, splitInventory: [9,12],
+    layerInventory: () => [9], near: (left,right) => JSON.stringify(left) === JSON.stringify(right)
+});
+assert.throws(() => vm.runInContext(restorePlacement + 'restorePlacement()', failedConversion), /图层结构未恢复/);
 assert.equal(changedGroup.undos,1);
 const capped = failedPlacement({history: [42,43]});
 capped.placementBaseline.fullHistory = true;

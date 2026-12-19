@@ -26,6 +26,28 @@ class TextToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tools.plan[1]['origins'],[0,1,2,4,5,6,7])
         self.assertNotIn('source_origins',tools.plan[1])
 
+    async def test_plain_conversion_only_consumes_the_confirmed_object_and_draft(self):
+        tools=TextTools(SimpleNamespace())
+        conversion={'history':12,'losses':['投影','图层蒙版']}
+        tools.snapshot={'revision':'r','vector_object':True,'plain_conversion':conversion}
+        plan=('plan',{'revision':'r','value':'甲😀乙'},'text.replace')
+        tools.plan=plan
+        tools._apply=AsyncMock()
+        args={'revision':'r','plan_id':'plan','plain_conversion':conversion}
+        for invalid in ({'history':13,'losses':conversion['losses']},{'history':12,'losses':[]},None):
+            with self.assertRaises(ValueError):
+                await tools.vector({**args,'plain_conversion':invalid})
+        for invalid in ({'plan_id':'old'},{'revision':'old'},{'draft':'changed'}):
+            with self.assertRaises(ValueError):
+                await tools.vector({**args,**invalid})
+        tools._apply.assert_not_called()
+        self.assertIs(tools.plan,plan)
+        await tools.vector(args)
+        tools._apply.assert_awaited_once_with({**plan[1],'plain_conversion':conversion},'text.object',None,proof_history=None)
+        with self.assertRaises(ValueError):
+            await tools.vector(args)
+        self.assertEqual(tools._apply.await_count,1)
+
     async def test_new_plain_text_reuses_one_frozen_modify_call_and_keeps_the_vector_choice(self):
         from backend.text_plan import compute
 

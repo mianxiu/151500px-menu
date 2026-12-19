@@ -22,6 +22,8 @@
 struct MenuToolsPanel {
     bool active=false,opening=false,ready=false,pending=false,focus=false,vectorObject=false,objectSplitSupported=false,splitTypographySupported=false;
     std::string mode,error,source,sourceDisplay,revision,layerName;
+    Json plainConversion;
+    std::string conversionPlan;
     char name[801]{},grouping[4001]{};
     char draft[80001]{},find[801]{},replacement[2001]{},separator[801]{},joiner[801]=" ";
     bool focusFind=false,findInputActive=false,findDirty=false,findReplacing=false;
@@ -860,6 +862,8 @@ struct MenuToolsPanel {
             if(mode=="typeset")fontSampleWork().warmup(GetWindow(window,GW_OWNER));
             if(newText){pickTextOrigin=true;placingText=false;textOrigin={.1f,.1f};}
             vectorObject=result.value("vector_object",false);
+            plainConversion=result.value("plain_conversion",Json(nullptr));
+            conversionPlan.clear();
             plainTextCreate=newText && result.value("plain_text_create",false);
             sourceTextKind.clear();draftTextKind.clear();measuredTextBox={};textShapeDocument={};measuredTextOrigin={};
             const auto nativeShape=result.value("native_text_shape",Json(nullptr));
@@ -1482,7 +1486,7 @@ struct MenuToolsPanel {
             const bool canEdit=available && (!typeset || hostForeground);
             ImGui::BeginChild("##text-body",{0,bodyHeight},ImGuiChildFlags_None,
                 typeset?ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse:0);
-            const bool reserveSecondarySlot=!vectorObject && !tablePlaced && (!newText || plainTextCreate);
+            const bool reserveSecondarySlot=(!vectorObject || plainConversion.is_object()) && !tablePlaced && (!newText || plainTextCreate);
             const float footerButtonH=std::max(h,ImGui::GetFrameHeight());
             const float footerGap=ImGui::GetStyle().ItemSpacing.y;
             const float tipLineH=menuFont(MenuTextRole::Secondary)->LegacySize;

@@ -469,6 +469,12 @@ class TextTools:
                     raw.get('warp',{}).get('warpStyle',{}).get('_value')=='warpNone' and
                     all(abs(matrix.get(k,v)-v)<.00001 for k,v in (('xx',1),('yy',1),('xy',0),('yx',0))))
                 canvas=model['canvas']
+                conversion=snapshot.pop('plain_conversion',None)
+                if (snapshot['object_split_supported'] and snapshot.get('table_document')==[canvas[k] for k in ('width','height','resolution')]
+                        and snapshot.get('table_color_profile')==canvas['profile'] and isinstance(conversion,dict)
+                        and type(conversion.get('history')) is int and isinstance(conversion.get('losses'),list)
+                        and all(isinstance(loss,str) and len(loss)<=120 for loss in conversion['losses'])):
+                    snapshot['plain_conversion']=conversion
                 eligible=(snapshot.get('object_proof') is True and model['schema'] in (1,3) and not text_list.legacy_vector(model) and canvas['profile']=='sRGB IEC61966-2.1'
                           and snapshot.get('proof_resolution')==canvas['resolution']
                           and (model['schema']!=1 or snapshot.get('proof_size')==[canvas['width'],canvas['height']]))
@@ -693,6 +699,14 @@ class TextTools:
                 tuple(params.get('position',())),tuple(sorted(params.get('layout',{}).items())),
                 json.dumps(params.get('style',{}),sort_keys=True))
     async def vector(self,args,menu_guard=None):
+        conversion=None
+        if isinstance(args,dict) and 'plain_conversion' in args:
+            args=dict(args)
+            conversion=args.pop('plain_conversion')
+            saved=self.snapshot or {}
+            if (set(args)!={'revision','plan_id'} or not saved.get('vector_object') or
+                    not isinstance(conversion,dict) or conversion!=saved.get('plain_conversion')):
+                raise ValueError('转换目标或效果已变化，请重新读取并确认')
         history=None
         position=None
         if isinstance(args,dict) and 'position' in args:
@@ -707,6 +721,7 @@ class TextTools:
             if not isinstance(args,dict) or set(args) not in ({'revision','draft'},{'revision','draft','list_options'}):raise ValueError('文字对象草稿无效')
             result=await self.preview({**args,'operation':'edit'});_,params,_=self.plan;self.plan=None
         if position is not None:params={**params,'position':position}
+        if conversion is not None:params={**params,'plain_conversion':conversion}
         return await self._apply(params,'text.object',menu_guard,proof_history=history)
 
     async def find(self,args):

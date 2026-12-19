@@ -248,6 +248,11 @@ def invoke(application,folder,request,prepared,model,xmp,progress=None):
     def run(payload):
         return application.DoJavaScript(source.replace('__PS_MENU_TEXT_OBJECT_REQUEST__',json.dumps(payload,ensure_ascii=True,allow_nan=False)))
     identity={key:request[key] for key in ('id','session','operation','token')}
+    if value['prepared'].get('plain_conversion') is not None:
+        if progress:progress('正在核对原对象并转换文字层')
+        nonce=secrets.token_hex(16)
+        with hash_worker(folder,identity,nonce,'before'),hash_worker(folder,identity,nonce,'rollback'):
+            return run({**value,'native_hash_nonce':nonce})
     if 'split_sources' in request:
         if progress:progress('正在生成分组文字 PDF')
         count=len(request['split_sources'])

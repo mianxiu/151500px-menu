@@ -720,6 +720,32 @@ function createTextTools(ps,session,capture,readTree,options={}) {
       rows.find(row=>row[2]==='MicrosoftYaHei') || rows[0];
     return row?{fontName:row[0],fontStyleName:row[1],fontPostScriptName:row[2]}:null;
   }
+  // Capture losses with the actual layer history. Never infer consent from a
+  // cached menu label or a matching object name.
+  async function conversionInfo(target,frame){
+    if(!Array.isArray(frame)||frame.length!==8||!frame.every(Number.isFinite)||
+      frame[2]<=frame[0]||frame[5]<=frame[1]||Math.max(Math.abs(frame[3]-frame[1]),Math.abs(frame[6]-frame[0]),
+      Math.abs(frame[4]-frame[2]),Math.abs(frame[7]-frame[5]))>.01)return null;
+    const query=descriptorCommands(target)[0];
+    query.extendedReference[0]=['layerID','layerEffects','hasUserMask','hasVectorMask','hasFilterMask','filterFX','group','linkedLayerIDs'];
+    const [before,layer,after]=await batch([historyRequest(),query,historyRequest()]);
+    if(!Number.isSafeInteger(before.ID)||before.ID!==after.ID||layer.layerID!==target.active_layer_id||
+       layer.group===true||layer.linkedLayerIDs?.length||!sameTarget(await capture(),target))return null;
+    const labels={dropShadow:'投影',innerShadow:'内阴影',outerGlow:'外发光',innerGlow:'内发光',
+      bevelEmboss:'斜面和浮雕',chromeFX:'光泽',solidFill:'颜色叠加',gradientFill:'渐变叠加',
+      patternFill:'图案叠加',frameFX:'描边'};
+    const losses=[];
+    for(const [key,value] of Object.entries(layer.layerEffects||{})){
+      if(key==='_obj'||key==='scale'||key==='masterFXSwitch')continue;
+      const name=labels[key.replace(/Multi$/,'')]||key;
+      const rows=Array.isArray(value)?value:[value];
+      rows.forEach((item,i)=>{if(item&&item.present!==false)losses.push(rows.length>1?name+' '+(i+1):name);});
+    }
+    if(layer.hasUserMask)losses.push('图层蒙版');
+    if(layer.hasVectorMask)losses.push('矢量蒙版');
+    if(layer.hasFilterMask||layer.filterFX?.length)return null;
+    return {history:before.ID,losses};
+  }
   async function read(fast=false,trace=null,tableOnly=false,newText=false,defaults=null) {
     snapshot=null;
     const now=()=>typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now();
@@ -772,6 +798,12 @@ function createTextTools(ps,session,capture,readTree,options={}) {
       ...(fast?{canvas_history:stamp.history,fonts_available:true,...(fontCatalog?{fonts:fontCatalog}:{})}:
         {fonts:(await availableFonts()).map(([family,style,id])=>[[family,style].filter(Boolean).join(' '),id])})};
     const objectProof=supportsProof?{object_proof:true,isolated_proof:true,proof_size:[doc.width,doc.height],proof_resolution:doc.resolution}: {};
+    if(row.layerKind===5){
+      try{
+        const info=await conversionInfo(target,row.smartObjectMore?.transform);
+        if(info)capabilities.plain_conversion=info;
+      }catch(_){/* Conversion is optional; keep the verified editable source. */}
+    }
     if(row.layerKind===5)return {target,revision,name:row.name,object_xmp:row.XMPMetadataAsUTF8,object_split_supported:true,typography_supported:true,style_scope_supported:true,extended_typography:true,...capabilities,...objectProof,box_resize_available:true,object_frame:row.smartObjectMore?.transform,object_canvas_size:[doc.width,doc.height]};
     const shape=nativeTextShape(row,doc);
     snapshot.nativeTextShape=shape;
@@ -902,6 +934,11 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     }else await finishEditing(request,saved);
     const row=saved.tableOnly?await tableAnchor(request.target):await descriptor(request.target,true);if(!same(row,saved.row))throw Error('文字或对象已改变，请重新读取');
     const existing=!saved.tableOnly && row.layerKind===5;
+    if(params.plain_conversion!==undefined){
+      if(!existing||!params.plain_conversion||params.object_source?.schema!==1||request.object_proof||
+         params.cells||params.breaks||!same(params.plain_conversion,await conversionInfo(request.target,row.smartObjectMore?.transform)))
+        throw Error('文字对象或效果已变更，请重新读取后确认转换');
+    }
     if(saved.tableOnly && (request.object_proof || !params.cells))throw Error('独立表格只支持创建新对象');
     if(params.breaks!==undefined){
       if(!existing||request.object_proof||params.object_source?.schema!==1||
@@ -1001,7 +1038,8 @@ function createTextTools(ps,session,capture,readTree,options={}) {
         }
       },{commandName:'测量矢量列表'});
     }
-    return {kind:existing?'smart-object':'text',row,proofBefore,before_xmp:row.XMPMetadataAsUTF8,...(!existing?{before_text:row.textKey}:{transform:row.smartObjectMore?.transform,before_render:params.object_render}),
+    return {kind:existing?'smart-object':'text',row,proofBefore,
+      ...(params.plain_conversion?{plain_conversion:params.plain_conversion}:{}),before_xmp:row.XMPMetadataAsUTF8,...(!existing?{before_text:row.textKey}:{transform:row.smartObjectMore?.transform,before_render:params.object_render}),
       source:{schema:1,canvas,layer:{name:row.name,text:{...raw,...wanted},xmp:Object.prototype.hasOwnProperty.call(params,'list_xmp')?params.list_xmp:originalXmp}}};
   }
   async function finishObject(request,prepared,native,expected){
@@ -1026,6 +1064,16 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     }
     const target=await capture();
     if(target.document_id!==request.target.document_id||target.layer_ids.length!==1||target.active_layer_id!==native.result?.layer_id){const e=Error('文字对象目标结果待核对');e.resultUnknown=true;throw e;}
+    if(prepared.plain_conversion){
+      const row=await descriptor(target);
+      if(native.result?.engine!=='native-text-layer'||native.result.verified!==true||native.result.count!==1||
+         target.active_layer_id===request.target.active_layer_id||expected.layer_id!==target.active_layer_id||
+         row.name!==prepared.row.name||row.textKey.textKey!==prepared.source.layer.text.textKey||
+         row.XMPMetadataAsUTF8!==prepared.source.layer.xmp||!sameTarget(await capture(),target))
+        throw Error('普通文字层的目标、正文或元数据读回不一致');
+      snapshot=null;
+      return native.result;
+    }
     if(prepared.split_groups){
       const ids=native.result?.layer_ids,groups=expected.groups;
       if(native.result?.verified!==true||!Array.isArray(ids)||!Array.isArray(groups)||ids.length!==groups.length||

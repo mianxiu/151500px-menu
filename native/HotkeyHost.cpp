@@ -2837,6 +2837,31 @@ static int selfTest() {
     std::cout<<"Screen sample hook routing passed: captured clicks bypass outside/right dismiss, lost capture and right-cancel releases consumed, ordinary outside unchanged\n";
     {
         using namespace TextThumbnailGesture;
+        // Reopened portrait text object at 200%: shortened corners must
+        // still have a matching lower edge and embedded-object badge.
+        {
+            constexpr int w=128,h=112,x=20,y=16,bottom=88;
+            std::array<std::uint32_t,w*h> sample{};
+            const TextThumbnailHit::Pixels pixels{sample.data(),w,h};
+            const auto hit=[&](int at){return TextThumbnailHit::selectedSmartThumbnail(pixels,{at,38},2.);};
+            for(int width:{40,42,72}){
+                sample.fill(0x8a8a8a);
+                const int right=x+width,leftArm=width==72?25:width/2-6,rightArm=width==72?25:12;
+                for(int row:{y,bottom-1}){
+                    const int step=row==y?1:-1;
+                    for(int i=0;i<leftArm;++i)sample[row*w+x+i]=0;
+                    for(int i=0;i<rightArm;++i)sample[row*w+right-1-i]=0;
+                    for(int i=1;i<25;++i)sample[(row+i*step)*w+x]=sample[(row+i*step)*w+right-1]=0;
+                }
+                check(!hit(x+16));
+                for(Point p:std::array<Point,12>{{{6,6},{6,11},{8,8},{10,6},{12,9},{15,7},
+                    {13,12},{9,13},{11,15},{12,4},{8,12},{15,5}}})
+                    sample[(bottom-2*p.y+1)*w+right-2*p.x]=0x222222;
+                check(hit(x+16).has_value() && !hit(right+10) && !hit(x-7));
+                sample[(bottom-1)*w+x]=0x8a8a8a;
+                check(!hit(x+16));
+            }
+        }
         Clicks clicks;std::uint64_t identity=0;
         const Target source{7,120,20,30,60,70},another{8,120,20,30,60,70},unknown{};
         const Point thumb{30,40},name{73,40};

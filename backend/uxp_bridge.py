@@ -440,6 +440,8 @@ class UxpTransport:
                 text_object=payload.get('command')=='text.object'
                 if ('box_size' in payload.get('text',{}) or text_object and 'list_layout' in payload.get('text',{})) and version(heartbeat.get('probe_version'))<(0,3,135):
                     raise RuntimeError('文字框尺寸和矢量列表需要加载 UXP 0.3.135')
+                if text_object and 'plain_conversion' in payload.get('text',{}) and version(heartbeat.get('probe_version'))<(0,3,262):
+                    raise RuntimeError('转为普通文字层需要加载 UXP 0.3.262')
                 if text_object and ('object_proof' in payload or 'proof_history' in payload) and version(heartbeat.get('probe_version'))<(0,3,127):
                     raise RuntimeError('矢量草稿需要 UXP 0.3.127')
                 if text_object and (native_preview is None or version(heartbeat.get('probe_version'))<(0,3,100)):
@@ -1337,6 +1339,11 @@ class UxpBridge(PhotoshopBridge):
         from .text_tools import replace_parameters,split_parameters
         from . import text_list,text_object
         params=dict(params);existing=params.pop('object_source',None);render=params.pop('object_render',None)
+        conversion=params.pop('plain_conversion',None)
+        if conversion is not None and (proof_scale is not None or not isinstance(conversion,dict) or
+                not existing or existing.get('schema')!=1 or text_list.legacy_vector(existing) or
+                'value' not in params or any(k in params for k in ('cells','breaks','new_text'))):
+            raise ValueError('只能转换当前已确认的矢量文字对象')
         appearance=None
         if {'revision','cells'}<=set(params)<={'revision','cells','position','layout','style','text_edit'} and isinstance(params['revision'],str):
             if 'text_edit' in params:
@@ -1369,6 +1376,7 @@ class UxpBridge(PhotoshopBridge):
             text_object.source(existing)
             if not isinstance(render,str) or not re.fullmatch('[0-9a-f]{64}',render):raise ValueError('文字对象显示校验无效')
             params.update(object_source=existing,object_render=render)
+            if conversion is not None:params['plain_conversion']=conversion
         if _migrate_legacy and _fixture_guard is None:
             raise ValueError('旧版排版迁移需要已核验的隔离文档')
         historical=bool(existing and (existing['schema']==2 or text_list.legacy_vector(existing)) and 'cells' not in params)
@@ -1482,6 +1490,11 @@ class UxpBridge(PhotoshopBridge):
                             canvas=existing['canvas']
                             prepared['before_pdf_bounds']=[0,0,canvas['width'],canvas['height']]
                         if appearance:model={**model,'style':appearance};prepared['source']=model
+                    if (prepared.get('plain_conversion')!=conversion or
+                            conversion is not None and (prepared.get('kind')!='smart-object' or model.get('schema')!=1 or
+                            model.get('canvas')!=existing['canvas'] or text_object.read(prepared['before_xmp'])!=existing or
+                            text_object.render_hash(prepared['before_xmp'])!=render or prepared.get('before_render')!=render)):
+                        raise ValueError('文字对象或插件未确认转换，请更新插件后重新读取')
                     encoded=text_object.source(model)
                     if params.get('new_text') and prepared.get('kind')!='new-text':raise ValueError('新文字放置目标未确认')
                     xml=text_object.write('' if ready['prepared']['kind'] in ('new-table','new-text') else ready['prepared']['before_xmp'],model)
@@ -1493,7 +1506,7 @@ class UxpBridge(PhotoshopBridge):
                         ready['prepared']['before_pdf_bounds']=text_object.render_bounds(ready['prepared']['before_xmp'],existing['canvas'])
                     ready['prepared']['source_sha256']=hashlib.sha256(encoded).hexdigest()
                     from . import point_text_pdf
-                    point_plan = (point_text_pdf.layout(model) if model['schema']==1 and not historical and in_place_fixture is None
+                    point_plan = (point_text_pdf.layout(model) if conversion is None and model['schema']==1 and not historical and in_place_fixture is None
                                   and not edit.get('previous_fallbacks') else None)
                     if model['schema']==2 and not legacy_list:raise ValueError('旧版文字对象显示身份未确认')
                     if point_plan or (legacy_list and native_list is None) or model['schema']==3:
