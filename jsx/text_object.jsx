@@ -1245,6 +1245,8 @@
         result={schema:1,id:request.id,session:request.session,operation:request.operation,token:request.token,phase:'failed',error:String(error),error_line:error.line,result_unknown:unknown,not_executed:!changed&&!unknown,rollback_error:restore};
     }
     try{if(dialogs!==null)app.displayDialogs=dialogs;}catch(error){result.phase='failed';result.result_unknown=true;result.error='Photoshop dialog state restore unknown: '+String(error);}
+    // Bind this receipt to the exact COM invocation, including on rollback.
+    if(request.exit_nonce)result.exit_nonce=request.exit_nonce;
     var text=encode(result),temporary=new File(folder+'/legacy-result-'+request.id+'.tmp');
     if(receipt.exists)throw Error('Native receipt already exists');temporary.encoding='UTF-8';if(!temporary.open('w'))throw Error('Cannot persist native result');try{temporary.write(text);}finally{temporary.close();}if(!temporary.rename(receipt.name))throw Error('Cannot publish native result');return text;
 })();

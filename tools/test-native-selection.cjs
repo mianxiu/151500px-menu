@@ -27,6 +27,12 @@ async function main(){
  assert.equal(reads-noDocReads,20);await assert.rejects(api.capture(),/No active document/);
  documentCount=1;closedDuringRead=true;await assert.rejects(api.selectionContextFresh(),/Native selection unavailable/);closedDuringRead=false;
  assert.equal((await api.capture()).active_layer_id,2);
+ selected=[];
+ const empty=await api.selectionContextFresh();
+ assert.equal(empty.quick_mask,123);assert.equal(empty.mask,0);
+ assert.equal(empty.kind,'none');assert.equal(empty.selection_count,0);
+ await assert.rejects(api.capture());
+ selected=[2];
  const first=await api.selectionContextFresh();assert.equal(first.kind,'text');assert.equal(first.mask,15);assert.equal(first.quick_mask,127);assert.equal(first.read_scope,'bounded-tree');assert.equal(modals,0);
  raw[1].layerLocking.protectPosition=true;assert.equal((await api.selectionContextFresh()).locked,true);raw[1].layerLocking.protectPosition=false;
  selected=[1,2];assert.equal((await api.selectionContextFresh()).mask,10);

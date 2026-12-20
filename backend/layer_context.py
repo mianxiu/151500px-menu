@@ -1,7 +1,9 @@
 """Small immutable UXP selection cache; menu opening never performs IPC."""
 import time
 from .tasks import TaskCancelled
-from .commands import QUICK_ACTIONS, CAPS_ACTIONS, SHAPE_TOOLS
+from .commands import QUICK_ACTIONS, CAPS_ACTIONS, SHAPE_TOOLS, DOCUMENT_CREATIONS
+
+DOCUMENT_CREATION_MASK=sum(1<<i for i,name in enumerate(QUICK_ACTIONS) if name in DOCUMENT_CREATIONS)
 
 KINDS={'unknown':0,'none':0,'background':1,'pixel':2,'group':3,'text':4,'smart':5,
        'shape-fill':6,'adjustment':7,'mixed':8,'other':9}
@@ -30,7 +32,10 @@ def validate(value,session,now_ms=None):
     if kind in ('none','unknown') and mask or not ids and mask or value.get('background') and mask&14:
         return unavailable()
     quick=value.get('quick_mask',0)
-    if type(quick) is not int or not 0<=quick<=127 or quick and not ids:
+    if type(quick) is not int or not 0<=quick<=127:
+        return unavailable()
+    if quick and not ids and (not empty_canvas_target(value) or quick & ~DOCUMENT_CREATION_MASK
+                              or type(value.get('selection_count')) is not int):
         return unavailable()
     result={**value,'label':LABELS[kind]}
     style=result.pop('style_paint',None)
@@ -64,7 +69,7 @@ def validate(value,session,now_ms=None):
     return result
 
 def empty_canvas_target(value):
-    """Only a positive document snapshot can authorize tool defaults without a layer."""
+    """Only a positive document snapshot can authorize a tool or creation without a layer."""
     if (isinstance(value,dict) and value.get('kind')=='none' and value.get('layer_ids')==[]
             and isinstance(value.get('session'),str) and value['session']
             and type(value.get('document_id')) is int and value['document_id']>0
@@ -119,6 +124,11 @@ def require_menu_target(value,name,target):
         return
     quick=name in QUICK_ACTIONS
     bit=(1<<list(QUICK_ACTIONS).index(name)) if quick else (2 if name=='color' or name.startswith('label.') else {'select':1,'moveToTop':4,'moveToBottom':8}.get(name,0))
+    if quick and value and not value.get('layer_ids'):
+        empty=empty_canvas_target(value)
+        if (name not in DOCUMENT_CREATIONS or not empty or type(value.get('selection_count')) is not int
+                or any(k not in target or target[k]!=v for k,v in empty.items())):
+            raise TaskCancelled('画布或图层选择已改变，请重新打开菜单')
     if not value or not value.get('quick_mask' if quick else 'mask',0)&bit:
         raise TaskCancelled('当前菜单的图层操作不可用，请重新打开菜单')
     if any(value.get(k)!=target.get(k) for k in ('session','document_id','layer_ids')):

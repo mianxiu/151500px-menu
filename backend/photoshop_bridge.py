@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from .paths import ROOT
 from .layer_labels import LABEL_ACTIONS, label_script
+from .com_call import read_script
 from .photoshop_theme import read_theme, read_font_size
 from .commands import ACTIONS, COMMANDS, validate_command
 from .operation_target import CAPTURE_SCRIPT, validate_target, guarded_script
@@ -138,7 +139,7 @@ class PhotoshopBridge:
         app = self._application()
         if not app.Documents.Count:
             raise ValueError("请先在 Photoshop 中打开文档")
-        target = validate_target(json.loads(app.DoJavaScript(CAPTURE_SCRIPT)))
+        target = validate_target(json.loads(read_script(app, CAPTURE_SCRIPT)))
         # This COM reference is retained and used on the same apartment thread;
         # never reconnect to a new Photoshop instance between capture and write.
         self._captured_app, self._captured_target = app, target
@@ -243,7 +244,7 @@ class PhotoshopBridge:
     def _capture_queued_target(self, binding):
         app, expected = binding
         if self.focus_guard:self.focus_guard()
-        actual = validate_target(json.loads(app.DoJavaScript(CAPTURE_SCRIPT)))
+        actual = validate_target(json.loads(read_script(app, CAPTURE_SCRIPT)))
         if actual != validate_target(expected):
             raise TaskCancelled('排队期间文档或图层选择已改变，未提交修改')
         self._captured_app, self._captured_target = app, actual

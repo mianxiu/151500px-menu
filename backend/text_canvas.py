@@ -88,10 +88,10 @@ async def _legacy_empty_background(bridge,identity,target,data):
     geometry=(ROOT/'generator/text-canvas/text-geometry.jsx').read_text('utf-8').strip()
     script=script.replace('__CANVAS_TARGET__',json.dumps(proof)).replace('__TEXT_GEOMETRY__',geometry)
     def inspect():
-        from .com_call import ComCall
+        from .com_call import ComCall, read_script
         if bridge.busy:return 'unsupported'
         call = ComCall('view', bridge._application, timeout=.75)
-        return call.submit(lambda app: 'unsupported' if bridge.busy else str(app.DoJavaScript(script))).result(timeout=2)
+        return call.submit(lambda app: 'unsupported' if bridge.busy else str(read_script(app, script))).result(timeout=2)
     try:value=await asyncio.to_thread(inspect)
     except Exception:
         logging.debug('Legacy empty text canvas could not be verified',exc_info=True)

@@ -521,21 +521,19 @@ static void drawQuickGroups(int selected,float fac) {
         const ImVec2 a={pieCenter.x+menuQuickGroupOffset*scale,pieCenter.y+quickGroupY(group)*scale};
         const ImVec2 b={a.x+count*cell,a.y+height};
         const int begin=d->VtxBuffer.Size;
-        menuShadow::draw(d,a,b,ImGui::GetStyle().FrameRounding,scale);
-        d->AddRectFilled(a,b,tint(ImGuiCol_Button),ImGui::GetStyle().FrameRounding);
+        MenuControls::surface(d,a,b,scale);
         for(int n=0;n<count;++n) {
             const int i=first+n;const ImVec2 cellA={a.x+n*cell,a.y},cellB={cellA.x+cell,b.y};
             quickRows[i]={LONG(cellA.x),LONG(cellA.y),LONG(cellB.x),LONG(cellB.y)};
-            if(selected==32+i)d->AddRectFilled(cellA,cellB,tint(ImGuiCol_HeaderHovered),ImGui::GetStyle().FrameRounding,n==0?ImDrawFlags_RoundCornersLeft:n==count-1?ImDrawFlags_RoundCornersRight:ImDrawFlags_RoundCornersNone);
-            if(n)d->AddLine(cellA,{cellA.x,b.y},tint(ImGuiCol_Border),scale);
-            quickIcon(i,{cellA.x+(cell-menuIconContent*scale)*.5f,cellA.y+(height-menuIconContent*scale)*.5f},quickEnabled(i),tint(selected==32+i?ImGuiCol_HeaderHovered:ImGuiCol_Button));
+            const auto surface=MenuControls::quickSegment(d,cellA,cellB,n==0,n+1==count,selected==32+i,scale);
+            quickIcon(i,{cellA.x+(cell-menuIconContent*scale)*.5f,cellA.y+(height-menuIconContent*scale)*.5f},quickEnabled(i),surface);
             if(pinned && !pieAnimating && quickEnabled(i) && !holdFinished) {
                 ImGui::SetCursorScreenPos(cellA);ImGui::PushID(400+i);
                 if(ImGui::InvisibleButton("##quick-layer",{cell,height})){holdFinished=true;send(quickActions[i]);}
                 ImGui::PopID();
             }
         }
-        d->AddRect(a,b,tint(ImGuiCol_Border),ImGui::GetStyle().FrameRounding,0,scale);
+        MenuControls::outline(d,a,b,scale);
         const ImVec2 offset={((a.x+b.x)*.5f-pieCenter.x)*(fac-1),((a.y+b.y)*.5f-pieCenter.y)*(fac-1)};
         for(int v=begin;v<d->VtxBuffer.Size;++v){d->VtxBuffer[v].pos.x+=roundf(offset.x);d->VtxBuffer[v].pos.y+=roundf(offset.y);}
     }
@@ -623,10 +621,14 @@ static void drawCapsBar() {
     };
     if(showHeldShortcuts())drawGroup(0,capsBottomCount()-1,0,rowVisible(1)?holdRows[1].bottom+menuControlPadding*scale:pieCenter.y+107*scale);
     if(individualSmartReady && panelKind!=3 && layerCount && layerKind){
-        const float right=holdRows[1].left-quickGroupGap*scale;
         const auto& mask=shapeEditor.maskBounds;
+        const auto& paint=shapeEditor.bounds;
+        const bool attached=!IsRectEmpty(&mask) && !IsRectEmpty(&paint);
+        const float right=attached?paint.right:holdRows[1].left-quickGroupGap*scale;
+        const bool inlineSmart=attached && mask.right<paint.right;
         const bool belowMask=!IsRectEmpty(&mask) && std::abs(mask.right-right)<=1;
-        const float top=belowMask?mask.bottom+quickGroupGap*scale:float(holdRows[1].top);
+        const float top=inlineSmart?std::round((mask.top+mask.bottom-h)*.5f):
+            belowMask?mask.bottom+quickGroupGap*scale:float(holdRows[1].top);
         drawGroup(9,layerCount>1?10:9,right,top,true);
     }
     if(panelKind==2 && documentSortReady)drawGroup(7,8,0,holdRows[2].top-h-menuControlPadding*scale);

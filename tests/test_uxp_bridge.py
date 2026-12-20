@@ -1023,7 +1023,18 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.bridge.execute('tool.rectangle',frozen_target=self.target)
         self.assertNotIn('tool_style',self.bridge.transport.call.call_args.kwargs)
         self.bridge._application.assert_not_called()
-    async def test_empty_canvas_target_is_limited_to_tool_commands(self):
+    async def test_empty_menu_target_allows_creation_but_not_operations_on_layers(self):
+        target=dict(self.target,layer_ids=[],active_layer_id=None)
+        for action in ('layer.new','layer.solid','adjustment.curves'):
+            await self.bridge.execute(action,frozen_target=target)
+            self.assertEqual(self.bridge.transport.call.call_args.kwargs['target'],target)
+        for action in ('layer.group','label.red','select'):
+            with self.assertRaises(ValueError):await self.bridge.execute(action,frozen_target=target)
+        for invalid in [dict(target,active_layer_id=2),{k:v for k,v in target.items() if k!='layer_ids'}]:
+            with self.assertRaises(ValueError):await self.bridge.execute('layer.new',frozen_target=invalid)
+        self.assertEqual(self.bridge.transport.call.call_count,3)
+
+    async def test_empty_canvas_target_for_tool_commands(self):
         target=dict(self.target,layer_ids=[],active_layer_id=None)
         self.bridge.transport.call.side_effect=lambda op,**kw: {'result':dict(verified=True,tool='penTool',restored=True,shape_mode=True)}
         for read in (True,False):

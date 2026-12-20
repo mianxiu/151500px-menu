@@ -706,6 +706,8 @@
         if(typeof failureLine==='number')result.error_line=failureLine;
         if(rollbackError){result.rollback_error=rollbackError;result.rollback_stage=stage;}
     }
+    // Bind this receipt to the exact COM invocation, including on rollback.
+    if(request.exit_nonce)result.exit_nonce=request.exit_nonce;
     var text=encode(result),temporary=new File(folder+'/legacy-result-'+request.id+'.tmp');
     if(receipt.exists)throw Error('Native receipt already exists; never overwrite');
     temporary.encoding='UTF-8';if(!temporary.open('w'))throw Error('Cannot save native receipt');try{temporary.write(text);}finally{temporary.close();}

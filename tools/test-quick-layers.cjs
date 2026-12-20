@@ -43,17 +43,17 @@ action:{batchPlay:async list=>list.map(d=>{
   }
   if(d._obj==='get') {
     const key=d._target[0]._property;
-    return {[key]:{numberOfDocuments:1,documentID:doc.id,targetLayersIDs:doc.activeLayers.map(l=>({_ref:'layer',_id:l.id})),layerID:doc.activeLayers[0].id}[key]};
+    return {[key]:{numberOfDocuments:1,documentID:doc.id,targetLayersIDs:doc.activeLayers.map(l=>({_ref:'layer',_id:l.id})),layerID:doc.activeLayers[0]?.id}[key]};
   }
   writes++;
   if(d._target[0]._ref==='layer') {
     assert.equal(d.using,undefined);assert.equal(d._options.dialogOptions,'dontDisplay');
     const layer=attach({id:next++,kind:'pixel',name:'Layer '+(next-1)});
-    const anchor=doc.activeLayers[0],parent=anchor.kind==='group'?anchor:anchor.parent;
+    const anchor=doc.activeLayers[0],parent=anchor?.kind==='group'?anchor:anchor?.parent;
     const siblings=parent?parent.layers:doc.layers;
     layer.parent=parent;
     if(badMove){doc.layers.unshift(layer);layer.parent=null;}
-    else siblings.splice(anchor.kind==='group'?0:siblings.indexOf(anchor),0,layer);
+    else siblings.splice(!anchor || anchor.kind==='group'?0:siblings.indexOf(anchor),0,layer);
     doc.activeLayers=[layer];if(cancelAtAnchor)modalContext.isCancelled=true;return {};
   }
   assert.equal(d.using.name,undefined);
@@ -65,10 +65,10 @@ action:{batchPlay:async list=>list.map(d=>{
     assert.deepEqual(d.using.type,{_obj:'solidColorLayer'});
     if(rejectSolid)return {_obj:'error'};
   }
-  const anchor=doc.activeLayers[0],bounds=anchor.boundsNoEffects;
-  const parent=anchor.kind==='group'?anchor:anchor.parent,siblings=parent?parent.layers:doc.layers;
-  const index=anchor.kind==='group'?0:siblings.indexOf(anchor);
-  if(consumeEmpty && anchor.kind==='pixel' && !anchor.isBackgroundLayer && !(bounds && bounds.right>bounds.left && bounds.bottom>bounds.top))remove(anchor);
+  const anchor=doc.activeLayers[0],bounds=anchor?.boundsNoEffects;
+  const parent=anchor?.kind==='group'?anchor:anchor?.parent,siblings=parent?parent.layers:doc.layers;
+  const index=!anchor || anchor.kind==='group'?0:siblings.indexOf(anchor);
+  if(consumeEmpty && anchor?.kind==='pixel' && !anchor.isBackgroundLayer && !(bounds && bounds.right>bounds.left && bounds.bottom>bounds.top))remove(anchor);
   const layer=attach({id:next++,kind:wrongKind?'pixel':kind,name:type+' '+next,parent});
   if(badMove){doc.layers.unshift(layer);layer.parent=null;}else siblings.splice(index,0,layer);
   doc.activeLayers=[layer];return {};
@@ -244,6 +244,36 @@ async function main(){
     assert.deepEqual(doc.layers.map(l=>l.id),[1,2]);
     assert.equal(doc.activeLayers[0].id,1);
   }
+  freshPixel();cancelAtAnchor=false;rejectSolid=false;doc.activeLayers=[];
+  const root={session:'s',document_id:doc.id,active_layer_id:null,layer_ids:[]};
+  assert.equal(api.selectionContext().quick_mask,123);
+  assert.equal(api.selectionContext().mask,0);
+  const writeCount=writes;
+  for(const command of ['layer.group','select','moveToTop'])await assert.rejects(run(command,root));
+  for(const invalid of [{active_layer_id:2},{document_id:98},{session:'old'}])
+    await assert.rejects(run('layer.new',{...root,...invalid}));
+  doc.activeLayers=[doc.layers[0]];
+  await assert.rejects(run('layer.new',root),/target changed/);
+  doc.activeLayers=[];
+  doc.bitsPerChannel=32;
+  assert.equal(api.selectionContext().quick_mask,3);
+  await assert.rejects(run('adjustment.curves',root));
+  doc.bitsPerChannel=8;
+  assert.equal(writes,writeCount);
+  for(const command of ['layer.new','layer.solid','adjustment.curves','adjustment.hueSaturation','adjustment.colorBalance','adjustment.blackWhite']){
+    const before=doc.layers.map(l=>l.id),count=writes;
+    const receipt=await run(command,root);
+    assert.equal(receipt.parent_id,null);assert.equal(receipt.anchor_id,null);
+    assert.equal(receipt.placeholder_used,false);assert.equal(writes,count+1);
+    assert.equal(doc.activeLayers[0].id,receipt.layer_id);
+    assert.deepEqual(doc.layers.map(l=>l.id),[receipt.layer_id,...before]);
+    doc.activeLayers=[];
+  }
+  wrongKind=true;
+  const rb=rollbacks,order=doc.layers.map(l=>l.id);
+  await assert.rejects(run('layer.solid',root),/核验失败/);
+  assert.equal(rollbacks,rb+1);assert.deepEqual(doc.layers.map(l=>l.id),order);
+  assert.deepEqual(doc.activeLayers,[]);
   assert.equal(foregroundReads,0);
   console.log('PASS native foreground without color reads, stale targets, cancellation, no replay and anchor rollback');
   console.log('PASS small DOM boundary, large root/nested/background batch, malformed/unsupported/oversize fallback, fresh target after await');

@@ -5,6 +5,7 @@ import threading
 import time
 import math
 import os
+from .com_call import read_script
 from .input_accessibility import control_state,CONTAINERS
 
 
@@ -266,7 +267,7 @@ class InputLanguage:
                 try:
                     reader=getattr(self.desktop,'input_language_tool',None)
                     if reader:return reader()
-                    return str(win32com.client.GetActiveObject('Photoshop.Application').DoJavaScript('String(app.currentTool);'))
+                    return str(read_script(win32com.client.GetActiveObject('Photoshop.Application'), 'String(app.currentTool);'))
                 except Exception as error:
                     self.report['tool_error_type']=type(error).__name__
                     return None

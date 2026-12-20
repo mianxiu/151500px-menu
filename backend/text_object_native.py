@@ -246,7 +246,8 @@ def invoke(application,folder,request,prepared,model,xmp,progress=None):
     value={**request,'folder':str(folder),'prepared':prepared['prepared'],'source':model,'xmp':xmp}
     source=jsx_source(ROOT/'jsx/text_object.jsx').replace('__PS_MENU_TEXT_HASH_HELPER__',jsx_source(ROOT/'jsx/text_object_sha256.jsx'))
     def run(payload):
-        return application.DoJavaScript(source.replace('__PS_MENU_TEXT_OBJECT_REQUEST__',json.dumps(payload,ensure_ascii=True,allow_nan=False)))
+        from .legacy_preview import run_with_receipt
+        return run_with_receipt(application, folder, payload, source, '__PS_MENU_TEXT_OBJECT_REQUEST__')
     identity={key:request[key] for key in ('id','session','operation','token')}
     if value['prepared'].get('plain_conversion') is not None:
         if progress:progress('正在核对原对象并转换文字层')

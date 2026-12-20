@@ -15,7 +15,7 @@ from .photoshop_bridge import PhotoshopBridge, worker_deadline
 from .photoshop_com_default import running_application
 from .com_call import BoundScript, ComCall
 from .capabilities import UxpCapabilities, compatible_executor as compatible, legacy_preview_available
-from .commands import PAINT_CLIPBOARD, SHAPE_TOOLS, validate_command
+from .commands import DOCUMENT_CREATIONS, PAINT_CLIPBOARD, SHAPE_TOOLS, validate_command
 from .tasks import TaskCancelled
 from .photoshop_version import MIN_PHOTOSHOP_TEXT, require_version
 from .plugins import version
@@ -350,6 +350,9 @@ class UxpTransport:
                         version(heartbeat.get('probe_version'))<(0,3,257) or
                         (payload.get('target') or {}).get('session')!=heartbeat.get('session')):
                     raise RuntimeError('形状工具设置需要当前 Photoshop 会话加载 UXP 0.3.257')
+                if payload.get('command') in DOCUMENT_CREATIONS and (payload.get('target') or {}).get('layer_ids')==[] and (
+                        version(heartbeat.get('probe_version'))<(0,3,265) or payload['target'].get('session')!=heartbeat.get('session')):
+                    raise RuntimeError('未选择图层时，新建图层需要当前 Photoshop 会话加载 UXP 0.3.265')
                 if payload.get('command') in SHAPE_TOOLS and (payload.get('target') or {}).get('layer_ids')==[] and (
                         version(heartbeat.get('probe_version'))<(0,3,263) or payload['target'].get('session')!=heartbeat.get('session')):
                     raise RuntimeError('未选择图层时，形状工具需要当前 Photoshop 会话加载 UXP 0.3.263')
@@ -582,19 +585,11 @@ class UxpTransport:
                             def record(native_value):
                                 # This also runs after a wait has timed out. Only a
                                 # matching actual return can publish the exit proof.
-                                from .legacy_preview import returned_result
-                                if not returned_result(native_value,request):
-                                    raise ValueError('原生脚本退出回执与请求不符')
+                                from .legacy_preview import exit_proof,publish_exit
+                                proof=exit_proof(request,native_value)
                                 native_exit['returned']=True
-                                from .settings import atomic_json
-                                preflight=json.loads(native_value).get('execution_exit')=={
-                                    'engine':'backend-preflight','not_started':True,'exited':True}
                                 try:
-                                    atomic_json(folder/('legacy-exited-'+identity+'.json'),{
-                                        **{k:request[k] for k in ('id','session','operation','token')},
-                                        'schema':1,'exited':True,
-                                        **({'engine':'backend-preflight','not_started':True} if preflight else
-                                           {'engine':'standalone-extendscript'})})
+                                    publish_exit(folder,proof)
                                 finally:
                                     if preview is not None:getattr(preview,'execution_finished',preview.execution_check)()
                             try:
@@ -608,7 +603,10 @@ class UxpTransport:
                             continue
                     if native_wait is not None and native_wait.done():
                         if native_wait.exception() is not None:
-                            logging.warning('Legacy Photoshop call failed for %s: %s',identity,type(native_wait.exception()).__name__)
+                            error=native_wait.exception()
+                            from .legacy_preview import UnconfirmedNativeReturn
+                            logging.warning('Legacy Photoshop call failed for %s: %s',identity,
+                                            str(error) if isinstance(error,UnconfirmedNativeReturn) else type(error).__name__)
                             native_error_at=time.monotonic()
                         native_wait=None
                         continue
@@ -1068,7 +1066,8 @@ class UxpBridge(PhotoshopBridge):
                     checked_clipboard_reply('pasteStyle', response['result'], bound)
                 except (KeyError, TypeError, ValueError) as error:
                     raise UxpResultUnknown('剪贴板原操作回执待核对；不重发') from error
-            if (action not in SHAPE_TOOLS and action != SMART_PASTE) or 'layer_context' in response:
+            if ((action not in SHAPE_TOOLS and action != SMART_PASTE) or 'layer_context' in response
+                    or response.get('result',{}).get('selection_cleared') is True):
                 context=validate(response.get('layer_context'),self._captured_app)
                 self.layer_context=context if fresh(context) else unavailable()
             elif self.layer_context.get('session')!=self._captured_app or not fresh(self.layer_context):
@@ -1102,7 +1101,7 @@ class UxpBridge(PhotoshopBridge):
             except ValueError as error:raise UxpResultUnknown('快捷键目标收据待核对；不重发') from error
         return {**self._captured_target,'instance_binding':self._captured_app}
 
-    def _bind_menu_target(self,target,focus_guard=None,*,canvas_tool=False):
+    def _bind_menu_target(self,target,focus_guard=None,*,canvas_tool=False,creation=False):
         guard=focus_guard or self.focus_guard
         if guard:guard()
         if (not isinstance(target,dict) or not isinstance(target.get('session'),str) or not target['session'] or
@@ -1112,7 +1111,7 @@ class UxpBridge(PhotoshopBridge):
         if canvas_tool and len(target['layer_ids'])>1:
             from .operation_target import validate_target
             validate_target(target)
-        elif not (canvas_tool and target['layer_ids']==[] and 'active_layer_id' in target and target['active_layer_id'] is None):
+        elif not ((canvas_tool or creation) and target['layer_ids']==[] and 'active_layer_id' in target and target['active_layer_id'] is None):
             if (len(target['layer_ids'])!=1 or type(target['layer_ids'][0]) is not int or target['layer_ids'][0]<=0 or
                     target.get('active_layer_id')!=target['layer_ids'][0]):
                 raise ValueError('Invalid frozen single-layer menu target')
@@ -1150,6 +1149,8 @@ class UxpBridge(PhotoshopBridge):
             frozen={**frozen_target,'layer_ids':list(frozen_target.get('layer_ids',[]))}
             if action in SHAPE_TOOLS:
                 return await self._execute_task(action,before_dispatch,capture=lambda:self._bind_menu_target(frozen,canvas_tool=True))
+            if action in DOCUMENT_CREATIONS and frozen_target.get('layer_ids')==[]:
+                return await self._execute_task(action,before_dispatch,capture=lambda:self._bind_menu_target(frozen,creation=True))
             binder=self._bind_batch_mask_target if (action in ('shape.pastePaint','pasteStyle') or action in PAINT_CLIPBOARD and action.startswith('shape.paste')) and len(frozen['layer_ids'])>1 else self._bind_menu_target
             return await self._execute_task(action,before_dispatch,capture=lambda:binder(frozen))
         if capture_current and action in DIRECT_CAPS:

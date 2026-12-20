@@ -16,8 +16,9 @@ function selectionKind(k,kind,background) {
 function selectionQuickMask(constants,mode,depth,ids,kinds,background,locked,parentLocked,sameParent) {
   const modes=constants.DocumentMode || {},depths=constants.BitsPerChannelType || {};
   const layered=['RGB','CMYK','LAB','GRAYSCALE'].some(key=>modes[key]!==undefined && mode===modes[key]);
-  let mask=layered && ids.length && !parentLocked && !kinds.includes('unknown')?3:0;
-  if(mask && !background && !locked && sameParent)mask|=4;
+  // With no selection, create at the root. Grouping needs existing layers.
+  let mask=layered && !parentLocked && !kinds.includes('unknown')?3:0;
+  if(mask && ids.length && !background && !locked && sameParent)mask|=4;
   if(mask && [depths.EIGHT,depths.SIXTEEN].some(v=>v!==undefined && depth===v)) {
     mask|=8;if(mode===modes.RGB)mask|=112;
   }
@@ -55,7 +56,7 @@ async function nativeSelectionContext(ps,session,reader,checkpoint=null,targeted
     if(!Array.isArray(result)||result.length!==commands.length||result.slice(0,required).some(v=>!v||v._obj==='error'))throw Error('Native selection unavailable');return result;}
   function identity(rows){
     const id=rows[0].documentID,refs=rows[1].targetLayersIDs;
-    if(!Number.isInteger(id)||id<=0||!Array.isArray(refs)||!refs.length||refs.some(x=>x?._ref!=='layer'||!Number.isInteger(x._id)||x._id<=0))throw Error('Invalid native selection identity');
+    if(!Number.isInteger(id)||id<=0||!Array.isArray(refs)||refs.some(x=>x?._ref!=='layer'||!Number.isInteger(x._id)||x._id<=0))throw Error('Invalid native selection identity');
     const ids=refs.map(x=>x._id).sort((a,b)=>a-b);if(new Set(ids).size!==ids.length)throw Error('Duplicate native selection');return {id,ids};
   }
   const fields=['layerID','parentLayerID','itemIndex','layerSection','layerKind','background','layerLocking'];
@@ -70,6 +71,14 @@ async function nativeSelectionContext(ps,session,reader,checkpoint=null,targeted
   const total=count+(bg?1:0),documentRef=[{_ref:'document',_id:chosen.id}];
   const kindMap=nativeKinds(ps.constants),{mode,depth}=nativeModeDepth(ps.constants,before);
   if(targeted){plan.total=total;plan.single=chosen.ids.length===1;}
+  if(!chosen.ids.length){
+    const after=await batch(['documentID','targetLayersIDs','mode','depth'].map(property)),last=identity(after);
+    if(last.id!==chosen.id || last.ids.length || JSON.stringify(after[2].mode)!==JSON.stringify(before[4].mode) ||
+        after[3].depth!==before[5].depth)throw Error('Layer context changed during native read');
+    return {session,document_id:chosen.id,layer_ids:[],selection_count:0,kind:'none',types:[],
+      background:false,locked:false,same_parent:true,mask:0,read_path:'native-24.2',
+      quick_mask:selectionQuickMask(ps.constants,mode,depth,[],[],false,false,false,true)};
+  }
   let fallback='';
   // Tiny trees already return fewer records with fewer descriptors. Preserve
   // that bounded fast path rather than making small documents slower.

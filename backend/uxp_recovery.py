@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import time
 import threading
-from .commands import PAINT_CLIPBOARD, SHAPE_TOOLS, validate_command
+from .commands import DOCUMENT_CREATIONS, PAINT_CLIPBOARD, SHAPE_TOOLS, validate_command
 from .operation_target import validate_target
 from .tasks import STATES
 from . import gradient_map, gradient_map_diagnostic
@@ -32,7 +32,11 @@ def _milliseconds(value):
     return type(value) is int and 0<=value<=2**53-1
 
 
-def _journal_target(value, session, *, capture=False, documents=False, canvas_tool=False):
+def _allows_empty_selection(operation, action):
+    return operation=='set_label' and (action in SHAPE_TOOLS or action in DOCUMENT_CREATIONS)
+
+
+def _journal_target(value, session, *, capture=False, documents=False, allow_empty=False):
     if not isinstance(value,dict) or value.get('session')!=session or value.get('instance_binding',session)!=session:
         raise ValueError('Invalid task recovery session')
     if capture:
@@ -45,7 +49,7 @@ def _journal_target(value, session, *, capture=False, documents=False, canvas_to
                 len(set(ids))!=len(ids) or (type(active) is not int or active not in ids if ids else active is not None)):
             raise ValueError('Invalid task recovery document set')
         target={'document_ids':sorted(ids),'active_document_id':active}
-    elif (canvas_tool and type(value.get('document_id')) is int and value['document_id']>0
+    elif (allow_empty and type(value.get('document_id')) is int and value['document_id']>0
           and value.get('layer_ids')==[] and 'active_layer_id' in value and value['active_layer_id'] is None):
         target={'document_id':value['document_id'],'active_layer_id':None,'layer_ids':[]}
     else:
@@ -182,7 +186,7 @@ class PendingUxp:
         if not isinstance(target,dict):raise ValueError('Invalid task recovery target')
         canonical=_journal_target(target,value['session'],capture=value.get('capture_current') is True,
             documents=_document_scope(value['operation'],action,target),
-            canvas_tool=value['operation']=='set_label' and action in SHAPE_TOOLS)
+            allow_empty=_allows_empty_selection(value['operation'],action))
         if 'instance_binding' in target:canonical['instance_binding']=value['session']
         if canonical!=target:raise ValueError('Unrecognized task recovery target data')
         if len(json.dumps(record,ensure_ascii=False).encode('utf-8'))>65536:
@@ -198,12 +202,12 @@ class PendingUxp:
         original=task['target']
         direct=request.get('capture_current') is True
         documents=_document_scope(request['operation'],action,original)
-        canvas_tool=request['operation']=='set_label' and action in SHAPE_TOOLS
-        target=_journal_target(original,session,capture=direct,documents=documents,canvas_tool=canvas_tool)
+        allow_empty=_allows_empty_selection(request['operation'],action)
+        target=_journal_target(original,session,capture=direct,documents=documents,allow_empty=allow_empty)
         if direct:
             if request.get('capture_session')!=session or 'target' in request:
                 raise ValueError('UXP deferred capture session changed')
-        elif target!=_journal_target(request.get('target'),session,documents=documents,canvas_tool=canvas_tool):
+        elif target!=_journal_target(request.get('target'),session,documents=documents,allow_empty=allow_empty):
             raise ValueError('UXP task target changed before publication')
         if 'instance_binding' in original:target['instance_binding']=session
         record['target']=target

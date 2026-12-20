@@ -1,4 +1,6 @@
 """Read-only interface preference query; no document or preference mutation."""
+from .com_call import read_script
+
 THEMES = {
     'kPanelBrightnessOriginal': 'light',
     'kPanelBrightnessLightGray': 'light-gray',
@@ -16,7 +18,7 @@ THEME_SCRIPT = '''(function () {
 
 def read_theme(app, previous='dark'):
     try:
-        return THEMES.get(str(app.DoJavaScript(THEME_SCRIPT)), previous)
+        return THEMES.get(str(read_script(app, THEME_SCRIPT)), previous)
     except Exception:
         # Modal dialogs / unsupported versions must not imply disconnection.
         return previous
@@ -24,7 +26,7 @@ def read_theme(app, previous='dark'):
 
 def read_font_size(app, previous='small'):
     try:
-        value = str(app.DoJavaScript('String(app.preferences.textFontSize)'))
+        value = str(read_script(app, 'String(app.preferences.textFontSize)'))
         return {'FontSize.SMALL': 'small', 'FontSize.MEDIUM': 'medium',
                 'FontSize.LARGE': 'large'}.get(value, previous)
     except Exception:

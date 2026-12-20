@@ -21,7 +21,7 @@ from .mask_preview import MaskPreview, checked_effect_order, checked_effect_stac
 from .operation_target import guarded_script, validate_target
 from .paths import overlay_command
 from .photoshop_com_default import PhotoshopComUnavailable, running_application
-from .com_call import ComCall
+from .com_call import ComCall, read_script
 from .settings import atomic_json
 from .shape_paint import metadata, parameters
 from .shared_gradient_map import SharedMapDock, SharedMapTransportError
@@ -521,7 +521,7 @@ class GradientEditor:
                 if navigation and (self.view_generation != generation or self.phase != 'editing' or
                                    self.held_navigation() != tool):
                     return None
-                value = checked_view(json.loads(application.DoJavaScript(script)))
+                value = checked_view(json.loads(read_script(application, script)))
                 if photoshop_process_ids() != (owner_pid,):
                     raise RuntimeError('Photoshop 会话已改变')
                 return value

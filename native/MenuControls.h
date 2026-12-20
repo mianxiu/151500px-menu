@@ -64,6 +64,12 @@ inline void segment(ImDrawList* draw,ImVec2 a,ImVec2 b,bool first,bool last,bool
         first && last?ImDrawFlags_RoundCornersAll:first?(vertical?ImDrawFlags_RoundCornersTop:ImDrawFlags_RoundCornersLeft):last?(vertical?ImDrawFlags_RoundCornersBottom:ImDrawFlags_RoundCornersRight):ImDrawFlags_RoundCornersNone);
     if(!first)draw->AddLine(a,vertical?ImVec2{b.x,a.y}:ImVec2{a.x,b.y},ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
 }
+inline ImU32 quickSegment(ImDrawList* draw,ImVec2 a,ImVec2 b,bool first,bool last,
+                          bool hover,float scale,bool selected=false){
+    const ImGuiCol fill=selected?ImGuiCol_Header:hover?ImGuiCol_HeaderHovered:ImGuiCol_Button;
+    segment(draw,a,b,first,last,hover || selected,scale,false,fill);
+    return ImGui::GetColorU32(fill);
+}
 struct PanelStyle {
     bool stableVisual;
     static float padding(float scale,bool compact=false){return (compact?menuDenseGap:menuControlPadding)*scale;}

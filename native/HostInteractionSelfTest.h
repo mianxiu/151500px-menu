@@ -2680,6 +2680,20 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         canvasShape.receive(event);
         if(canvasShape.loaded)throw std::runtime_error("Accepted stale canvas settings");
         busyFeedback=true;taskBusy=true;numberFrame(ImGuiKey_None,false);
+        if(!IsRectEmpty(&canvasShape.bounds) || canvasShape.exitArmed || testedActions.size()!=count)
+            throw std::runtime_error("Pending shape indicator took input");
+        if(i==0){
+            for(const float dpi:{1.f,1.5f,2.f,3.5f}){
+                const ImVec2 origin{-1920,0},size{1920,1080};
+                for(auto point:{ImVec2{-1920,0},ImVec2{-1,1079},ImVec2{-960,540}}){
+                    const auto at=activity::compactCenter(point,origin,size,dpi);
+                    const float margin=(menuCheckSize*.5f+menuDenseGap)*dpi;
+                    if(at.x<origin.x+margin || at.x>origin.x+size.x-margin || at.y<margin || at.y>size.y-margin ||
+                       std::abs(point.x-at.x)<margin || std::abs(point.y-at.y)<margin)
+                        throw std::runtime_error("Pending shape indicator clipped or under pointer");
+                }
+            }
+        }
         taskBusy=false;
         event["epoch"]=menuEpoch;canvasShape.receive(event);
         if(!canvasShape.loaded || canvasShape.payload()!=sample)throw std::runtime_error("Canvas settings did not follow Photoshop");
@@ -2701,7 +2715,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 throw std::runtime_error("Gradient dock must expand on the timeline, not its paint buttons");
             auto dock=canvasShape;
             dock.dock=CanvasShapePanel::Dock::offer;
-            dock.entered=true;
+            dock.exitArmed=true;
             const POINT canvas{dock.bounds.right+30,dock.bounds.top};
             const auto original=dock.payload();
             dock.leave(canvas,false,true);
@@ -2723,7 +2737,28 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             paints.mode(0);
         }
         const POINT out{canvasShape.bounds.right+2,canvasShape.bounds.top};
-        canvasShape.leave(pos,false,true);
+        const POINT inside{pos.x-LONG(12*scale),pos.y+LONG(6*scale)};
+        auto sweep=canvasShape;
+        sweep.exitArmed=false;sweep.hoverSince=0;
+        sweep.observeCompact(pos,true,true,false,10);
+        sweep.observeCompact(pos,false,true,false,500);
+        sweep.observeCompact(inside,false,true,false,520);
+        sweep.observeCompact(out,false,true,false,546);
+        sweep.leave(out,false,true);
+        sweep.observeCompact(out,false,true,false,1000);
+        sweep.leave(out,false,true);
+        if(sweep.exitArmed || !sweep.current() || testedActions.size()!=count)
+            throw std::runtime_error("Fast pass closed unedited canvas options");
+        auto settled=sweep;
+        settled.observeCompact(inside,false,true,false,1100);
+        settled.observeCompact(inside,false,true,false,1100+CanvasShapePanel::hoverCommitMs);
+        if(!settled.exitArmed)throw std::runtime_error("Settled shape hover never armed exit");
+        sweep.leave(out,false,true,true);sweep.leave(out,false,true,true);
+        if(testedActions.size()!=count+1 || testedActions.back()!=shapeToolActions[i])
+            throw std::runtime_error("First explicit canvas press did not bypass hover protection");
+        testedActions.pop_back();holdFinished=false;
+        canvasShape.observeCompact(pos,true,true,true,20);
+        if(!canvasShape.exitArmed)throw std::runtime_error("Panel press delayed drawing");
         canvasShape.leave(out,true,true);
         canvasShape.leave(out,false,false);
         if(testedActions.size()!=count)throw std::runtime_error("Canvas style committed while dragging or unfocused");
@@ -3067,6 +3102,31 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
        IsRectEmpty(&shapeEditor.maskBounds) || IntersectRect(&panelOverlap,&shapeEditor.bounds,&shapeEditor.maskBounds) ||
        !EqualRect(&ordinarySelection,&holdRows[0]) || shapeEditor.draft!=switchDraft || testedMaskEvents.size()!=switchEvents)
         throw std::runtime_error("Default fill must show current paint beside ordinary actions with no edits");
+    capsReady=individualSmartReady=true;
+    const auto maskFont=uiFontSize;
+    // Constrain the menu to a 1080p work area as well as its normal height.
+    for(int height:{int(menuShapeWindowHeight*scale),std::min(1040,int(500*scale))}){
+        SetWindowPos(window,nullptr,0,0,std::min(1920,int(920*scale)),height,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        ImGui_ImplWin32_NewFrame();
+        for(const char* size:{"small","medium","large"})for(bool right:{false,true}){
+            uiFontSize=size;
+            pieAnchorX=right?int(std::lround(200*scale)):int(std::floor(io.DisplaySize.x-pieRightInset*scale));
+            shapePanelRight=right;numberFrame(ImGuiKey_None,false);
+            const auto paint=shapeEditor.bounds,mask=shapeEditor.maskBounds,button=capsRows[10];
+            if(IsRectEmpty(&paint) || IsRectEmpty(&mask) || IsRectEmpty(&button) ||
+               mask.left!=paint.left || std::abs(mask.top-paint.bottom-quickGroupGap*scale)>1 ||
+               button.right!=paint.right || button.top<mask.top || IntersectRect(&panelOverlap,&mask,&button) ||
+               std::max(mask.bottom,button.bottom)>ImGui::GetMainViewport()->Pos.y+ImGui::GetMainViewport()->Size.y ||
+               holdActionAt({(mask.left+mask.right)/2,(mask.top+mask.bottom)/2})!=100 ||
+               holdActionAt({(button.left+button.right)/2,(button.top+button.bottom)/2})!=50)
+                throw std::runtime_error(std::string("Mask and Smart Object missed ")+(right?"right":"left")+
+                    " panel at "+size+" / "+std::to_string(height));
+        }
+    }
+    uiFontSize=maskFont;
+    SetWindowPos(window,nullptr,0,0,int(920*scale),int(menuShapeWindowHeight*scale),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    ImGui_ImplWin32_NewFrame();
+    pieAnchorX=-1;shapePanelRight=false;capsReady=priorCaps;individualSmartReady=priorSmart;
     shapePanelOpen=shapeAutoExpanded=false;shapeExpansion={};shapeHoverMode=-1;
     numberFrame(ImGuiKey_None,false);
     const auto other=shapeModeRows[2];

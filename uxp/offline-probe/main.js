@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.264';
+const probeVersion = '0.3.265';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -456,7 +456,7 @@ function layerContextSnapshot(value,now) {
 function rememberCompletion(response,request) {
   const smartPaste=request.command==='clipboard.smartPaste';
   const refresh=response.phase==='completed' && !navigationOnly(request) && !rotationHandoff(request,response) &&
-    !labels.isShapeTool(request.command) &&
+    (!labels.isShapeTool(request.command) || response.result?.selection_cleared===true) &&
     (!smartPaste || response.result?.executed && !response.result.cancelled);
   const prepared=refresh && !nativeSelection?response.result?.selection_context:null;
   pendingCompletion={response,refresh,prepared,generation:contextGeneration,retainUntil:request.expires_at_ms};

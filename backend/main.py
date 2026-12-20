@@ -1136,7 +1136,7 @@ class Application(web.Application):
             if name=='document.recent':raise ValueError('请从首页最近预设列表选择尺寸')
             validate_command(name, args.get("params"))
             if name=='layer.moveToTarget':raise ValueError('请在剪切移动浮窗中选择目标位置')
-            from .commands import CAPS_ACTIONS, SHAPE_TOOLS
+            from .commands import CAPS_ACTIONS, SHAPE_TOOLS, DOCUMENT_CREATIONS
             if name in CAPS_ACTIONS and not isinstance(self.bridge,UxpBridge):
                 raise ValueError("参考Caps快捷键需要更新并重载UXP 0.3.16")
             if name in SHAPE_TOOLS and (not isinstance(self.bridge,UxpBridge) or 'menu_epoch' not in args):
@@ -1222,7 +1222,8 @@ class Application(web.Application):
                             frozen_target=source[3]
                         elif clipboard_context:
                             frozen_target=clipboard_context[1]
-                        elif name in SHAPE_TOOLS and snapshot and not snapshot.get('layer_ids'):
+                        elif (name in SHAPE_TOOLS or (name in DOCUMENT_CREATIONS and 'menu_epoch' in args
+                                and isinstance(self.bridge,UxpBridge))) and snapshot and not snapshot.get('layer_ids'):
                             from .layer_context import empty_canvas_target
                             frozen_target=empty_canvas_target(snapshot)
                         elif isinstance(self.bridge,UxpBridge) and 'menu_epoch' in args and snapshot and (len(snapshot.get('layer_ids',[]))==1 or name in ('shape.paint','shape.pastePaint') and snapshot.get('shape_editor',{}).get('mask_batch') is True):

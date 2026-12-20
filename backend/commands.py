@@ -20,6 +20,11 @@ QUICK_ACTIONS = {
     'adjustment.colorBalance': {'label':'新建色彩平衡调整图层'},
     'adjustment.blackWhite': {'label':'新建黑白调整图层'},
 }
+# Only creation commands that do not consume an existing layer selection.
+DOCUMENT_CREATIONS = frozenset((
+    'layer.new','layer.solid','adjustment.curves','adjustment.hueSaturation',
+    'adjustment.colorBalance','adjustment.blackWhite',
+))
 CAPS_ACTIONS = {
     "moveDocumentTop":{"label":"移到文档顶部"}, "moveDocumentBottom":{"label":"移到文档底部"},
     "selectAbove":{"label":"单选上一个图层"}, "selectBelow":{"label":"单选下一个图层"},

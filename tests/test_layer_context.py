@@ -25,6 +25,22 @@ class LayerContextTests(unittest.TestCase):
         for action in ['shape.paint','copyStyle','pasteStyle','label.red']:
             with self.assertRaises(TaskCancelled):require_menu_target(value,action,target)
 
+    def test_document_creation_requires_confirmed_empty_selection_and_matching_document(self):
+        raw=dict(self.value,kind='none',layer_ids=[],mask=0,selection_count=0,quick_mask=123)
+        target=dict(session='one',document_id=12,layer_ids=[],active_layer_id=None)
+        checked=validate(raw,'one',self.now)
+        self.assertEqual((flags(checked)>>32)&127,123)
+        for name in ('layer.new','layer.solid','adjustment.curves','adjustment.hueSaturation',
+                     'adjustment.colorBalance','adjustment.blackWhite'):
+            require_menu_target(checked,name,target)
+        for name in ('layer.group','label.red','select','copyStyle','moveToTop'):
+            with self.assertRaises(TaskCancelled):require_menu_target(checked,name,target)
+        for change in (dict(session='old'),dict(document_id=9),dict(active_layer_id=2),dict(layer_ids=[2])):
+            with self.assertRaises(TaskCancelled):require_menu_target(checked,'layer.new',dict(target,**change))
+        for change in (dict(quick_mask=127),dict(kind='unknown'),dict(selection_count=False),
+                       dict(active_layer_id=1),dict(document_id=None),dict(selection_count=1)):
+            self.assertEqual(validate(dict(raw,**change),'one',self.now),unavailable())
+
     def test_rejects_stale_future_session_and_partial_selection(self):
         for changes in ({'session':'old'},{'plugin_time_ms':self.now-2100},
                         {'plugin_time_ms':self.now+1},{'layer_ids':[2,2]},

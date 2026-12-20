@@ -2303,7 +2303,7 @@ class Desktop:
             if not fresh(value):return
             from .layer_context import empty_canvas_target
             if value.get('kind') in ('unknown','none') and not (
-                    pending.get('canvas_read') and empty_canvas_target(value)):return
+                    empty_canvas_target(value) and (pending.get('canvas_read') or value.get('quick_mask'))):return
             if pending.get('applied_phase')=='basic' and any(
                     value.get(key)!=(self.menu_layer_context or {}).get(key) for key in ('session','document_id','layer_ids')):
                 self.menu_context_pending=None;return

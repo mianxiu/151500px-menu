@@ -839,12 +839,23 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
     const expected = request.target;
     if (!expected || expected.session !== session) throw Error('Plugin session changed');
     if(tool)return selectShapeTool(request,expected,tool);
+    // activeLayer can point at a previous layer even when activeLayers is empty.
+    const atRoot=quickIndex>=0 && command!=='layer.group' &&
+      Array.isArray(expected.layer_ids) && !expected.layer_ids.length;
+    async function creationTarget(){
+      if(!atRoot)return capture();
+      const doc=ps.app.activeDocument;
+      if(!Number.isInteger(expected.document_id) || expected.document_id<=0 || expected.active_layer_id!==null ||
+          !doc || doc.id!==expected.document_id || doc.activeLayers.length!==0 || ps.app.activeDocument.id!==doc.id)
+        throw Error('Document or layer target changed');
+      return {session,document_id:doc.id,active_layer_id:null,layer_ids:[]};
+    }
     const started=Date.now(),timings={};
     return ps.core.executeAsModal(async context => {
       timings.modal_wait_ms=Date.now()-started;
       if (context.isCancelled || Date.now() > request.expires_at_ms) throw Error('Cancelled or expired');
       let stageStarted=Date.now();
-      const actual = await capture();
+      const actual = await creationTarget();
       if (actual.document_id !== expected.document_id || actual.active_layer_id !== expected.active_layer_id ||
           !Array.isArray(expected.layer_ids) || actual.layer_ids.join(',') !== expected.layer_ids.join(','))
         throw Error('Document or layer target changed');
@@ -894,15 +905,15 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
           }
           // A read failure may fall back; a changed/cancelled write target may
           // not. No mutation has happened yet, and no request is replayed.
-          const fresh=await capture();
+          const fresh=await creationTarget();
           if(context.isCancelled||Date.now()>request.expires_at_ms||fresh.document_id!==actual.document_id||
               fresh.active_layer_id!==actual.active_layer_id||fresh.layer_ids.join(',')!==actual.layer_ids.join(','))throw Error('Creation target changed or expired');
-          const anchor=treeReader==='dom'?knownLayers.get(actual.active_layer_id):Array.from(doc.activeLayers).find(l=>l.id===actual.active_layer_id);
-          if(!anchor)throw Error('新建图层目标已改变');
+          const anchor=atRoot?null:treeReader==='dom'?knownLayers.get(actual.active_layer_id):Array.from(doc.activeLayers).find(l=>l.id===actual.active_layer_id);
+          if(!atRoot && !anchor)throw Error('新建图层目标已改变');
           // A selected group receives its new layer inside, like native PS.
-          if(!before.includes(anchor.id)||knownGroups.get(anchor.id)!==(anchor.kind===k.GROUP))throw Error('Creation anchor membership changed');
-          const insideGroup=command!=='layer.group' && knownGroups.get(anchor.id);
-          const parentLayer=insideGroup?anchor:anchor.parent;
+          if(!atRoot && (!before.includes(anchor.id)||knownGroups.get(anchor.id)!==(anchor.kind===k.GROUP)))throw Error('Creation anchor membership changed');
+          const insideGroup=!atRoot && command!=='layer.group' && knownGroups.get(anchor.id);
+          const parentLayer=insideGroup?anchor:anchor?.parent;
           const parentId=parentLayer?parentLayer.id:null;
           const siblingLayers=()=>parentLayer?parentLayer.layers:doc.layers;
           const siblings=Array.from(siblingLayers(),l=>l.id);
@@ -910,11 +921,17 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
           let placementMoves=0,placeholderUsed=false;
           function position(layer) {
             const parent=layer.parent,order=Array.from(siblingLayers(),l=>l.id);
-            const index=order.indexOf(layer.id),anchorIndex=order.indexOf(anchor.id);
+            const index=order.indexOf(layer.id),anchorIndex=order.indexOf(anchor?.id);
             const positioned=(parent?parent.id:null)===parentId && index>=0 &&
-              (insideGroup?index===0:anchorIndex>=0 && index+1===anchorIndex);
+              (atRoot || insideGroup?index===0:anchorIndex>=0 && index+1===anchorIndex);
             if(!positioned || order.filter(id=>id!==layer.id).join(',')!==siblings.join(','))
               throw Error('新建图层位置核验失败：PS 原生创建位置不符，已回滚；未移动图层');
+          }
+          if(atRoot){
+            const current=selectionContext(true);
+            if(current.document_id!==actual.document_id || current.kind!=='none' || current.selection_count!==0 ||
+                !(current.quick_mask & (1<<quickIndex)) || context.isCancelled || Date.now()>request.expires_at_ms)
+              throw Error('Creation target changed or expired');
           }
           let created;
           if(command==='layer.new') {
@@ -933,7 +950,7 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
             // Only an empty/uncertain pixel layer needs a disposable anchor.
             // Bounds without effects prove pixels exist; non-pixel/background
             // layers are not consumed by Photoshop's native make command.
-            let mayConsume=anchor.kind===k.NORMAL && !anchor.isBackgroundLayer;
+            let mayConsume=anchor?.kind===k.NORMAL && !anchor.isBackgroundLayer;
             if(mayConsume) {
               try {
                 const b=anchor.boundsNoEffects;
@@ -983,9 +1000,11 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
           if(command!=='layer.group' && afterIds.filter(id=>id!==created.id).join(',')!==before.join(','))throw Error('原图层顺序核验失败');
           if(command==='layer.group' && Array.from(created.layers,l=>l.id).sort((a,b)=>a-b).join(',')!==actual.layer_ids.join(','))
             throw Error('打组成员核验失败');
+          if(atRoot && (ps.app.activeDocument.id!==actual.document_id || doc.activeLayers.length!==1 ||
+              doc.activeLayers[0].id!==createdId))throw Error('新建图层选中状态核验失败');
           const name=created.name,parent=created.parent;
           const result={verified:true,command,layer_id:createdId,name,kind:createdKind,
-            parent_id:parent?parent.id:null,anchor_id:anchor.id,count:command==='layer.group'?actual.layer_ids.length:1,
+            parent_id:parent?parent.id:null,anchor_id:anchor?.id??null,count:command==='layer.group'?actual.layer_ids.length:1,
             placement_moves:placementMoves,placeholder_used:placeholderUsed,tree_reader:treeReader,tree_count:before.length};
           timings.verify_ms=Date.now()-stageStarted;stageStarted=Date.now();
           // Read the new state while the same PS modal still owns the target.

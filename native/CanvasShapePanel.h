@@ -10,7 +10,10 @@ struct CanvasShapePanel {
     Dock dock=Dock::compact;
     RECT compactFrame{},editorFrame{},timelineBounds{};
     bool outsideRail=false;
-    bool entered=false,loaded=false;
+    bool exitArmed=false,loaded=false;
+    POINT hoverAt{};
+    ULONGLONG hoverSince=0;
+    static constexpr ULONGLONG hoverCommitMs=220;
     ULONGLONG started=0;
     std::string error;
     bool enabled[2]={true,false};
@@ -133,7 +136,7 @@ struct CanvasShapePanel {
                          SWP_NOACTIVATE|SWP_NOZORDER)){
             holdFinished=true;send("hide");return;
         }
-        dock=next;bounds=frame;entered=dock!=Dock::compact;
+        dock=next;bounds=frame;hoverSince=0;exitArmed=true;
     }
     void publishExit(bool ready){
         if(selfTest || !window)return;
@@ -153,10 +156,25 @@ struct CanvasShapePanel {
         send(action,params);
         setOpacity(0.f);
     }
+    // The opening right-click and a fast pass over the new panel are not
+    // choices. A press in the panel arms exit immediately, even during a
+    // drag. For hover alone require a settled point away from the opener.
+    void observeCompact(POINT cursor,bool blocked,bool foreground,bool pressedInside,ULONGLONG now){
+        if(dock!=Dock::compact || exitArmed)return;
+        if(foreground && pressedInside){exitArmed=true;return;}
+        const auto nearPoint=[&](POINT p){
+            return std::abs(cursor.x-p.x)<=menuCompactGap*scale && std::abs(cursor.y-p.y)<=menuCompactGap*scale;
+        };
+        if(!foreground || blocked || !PtInRect(&bounds,cursor) || nearPoint(anchor)){
+            hoverSince=0;return;
+        }
+        if(!hoverSince || !nearPoint(hoverAt)){hoverAt=cursor;hoverSince=now;return;}
+        exitArmed=now-hoverSince>=hoverCommitMs;
+    }
     void leave(POINT cursor,bool blocked,bool foreground,bool canvasPress=false){
         if(!current() || !loaded || !shapeToolsEnabled() || !foreground || IsRectEmpty(&bounds))return;
-        if(PtInRect(&bounds,cursor)){entered=true;return;}
-        if(!entered || blocked || (dock!=Dock::compact && !canvasPress))return;
+        if(PtInRect(&bounds,cursor) || blocked)return;
+        if(!canvasPress && (!exitArmed || dock!=Dock::compact))return;
         apply();
     }
     int paintControls(ImVec2 at,bool inlineRow){
@@ -274,8 +292,14 @@ struct CanvasShapePanel {
         MenuControls::PanelStyle style(scale);
         const float pad=MenuControls::PanelStyle::padding(scale),gap=menuPanelGap*scale,h=menuControlHeight*scale;
         if(!loaded || !shapeToolsEnabled()){
-            if(!loaded && GetTickCount64()-started>6000)error="读取超时，请按 Esc 重试";
-            const char* message=error.empty()?"正在读取形状设置…":error.c_str();
+            const auto now=GetTickCount64();
+            if(!loaded && error.empty() && now-started>6000)error="读取超时，请按 Esc 重试";
+            if(error.empty()){
+                const auto at=activity::compactCenter({float(anchor.x),float(anchor.y)},pos,size,scale);
+                activity::drawCompact(ImGui::GetWindowDrawList(),at,scale,now);
+                return;
+            }
+            const char* message=error.c_str();
             const float w=std::max(menuPanelWidth*scale,ImGui::CalcTextSize(message).x)+2*pad;
             const float x=std::clamp(float(anchor.x)-w*.5f,pos.x,std::max(pos.x,pos.x+size.x-w));
             const float y=std::clamp(float(anchor.y)-pad-h*.5f,pos.y,std::max(pos.y,pos.y+size.y-h-2*pad));
@@ -290,13 +314,17 @@ struct CanvasShapePanel {
             if(!gradient() || !current()){publishExit(false);return;}
         }else drawCompact(pos,size,pad,gap,h);
         POINT point{};
-        if(!GetCursorPos(&point) || PointerSeam::transient(point)){publishExit(false);return;}
+        if(!GetCursorPos(&point) || PointerSeam::transient(point)){hoverSince=0;publishExit(false);return;}
         const auto fg=GetForegroundWindow(),owner=GetWindow(window,GW_OWNER);
         const bool foreground=fg==window || (owner && fg==owner && IsWindowEnabled(owner));
         const bool blocked=ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) || paints.gradientDragging || ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput ||
             (GetAsyncKeyState(VK_LBUTTON)&0x8000) || (GetAsyncKeyState(VK_RBUTTON)&0x8000);
-        if(PtInRect(&bounds,point))entered=true;
-        publishExit(entered && valid() && !blocked && foreground && shapeToolsEnabled());
+        const auto down=ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left];
+        const bool pressedInside=ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+            PtInRect(&bounds,{LONG(down.x),LONG(down.y)});
+        observeCompact(point,blocked,foreground,pressedInside,GetTickCount64());
+        // A verified canvas press can start drawing without a hover delay.
+        publishExit(valid() && !blocked && foreground && shapeToolsEnabled());
         leave(point,blocked,foreground);
     }
     void drawCompact(ImVec2 pos,ImVec2 size,float pad,float gap,float h){

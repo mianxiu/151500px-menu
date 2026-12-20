@@ -17,6 +17,26 @@ def tools_panel_source():
 
 
 class MenuUiContractTests(unittest.TestCase):
+    def test_canvas_shape_loading_uses_shared_indicator_without_text_panel(self):
+        source=(NATIVE/'CanvasShapePanel.h').read_text(encoding='utf8')
+        waiting=source.split('if(!loaded || !shapeToolsEnabled()){',1)[1].split('if(paints.patterns.empty()',1)[0]
+        self.assertNotIn('正在读取形状设置',waiting)
+        self.assertIn('读取超时',waiting)
+        pending=waiting.split('if(error.empty()){',1)[1].split('return;',1)[0]
+        self.assertIn('activity::drawCompact(',pending)
+        self.assertNotIn('panelFrame(',pending)
+        self.assertNotIn('TextUnformatted(',pending)
+        self.assertIn('error.c_str()',waiting)
+
+    def test_shape_channel_and_quick_actions_share_segment_style(self):
+        shape=(NATIVE/'ShapeColorEditor.h').read_text(encoding='utf8')
+        pie=(NATIVE/'CapsPieView.h').read_text(encoding='utf8')
+        for group in (shape.split('static bool shapeSegment(',1)[1].split('static bool shapeIconButton(',1)[0],
+                      pie.split('static void drawQuickGroups(',1)[1].split('static void drawShapeTools(',1)[0]):
+            self.assertIn('MenuControls::surface(',group)
+            self.assertIn('MenuControls::quickSegment(',group)
+            self.assertIn('MenuControls::outline(',group)
+
     def test_move_has_one_bottom_hint_and_shared_disabled_hover_timing(self):
         panel = (NATIVE / 'LayerMovePanel.h').read_text('utf-8')
         feedback = (NATIVE / 'PreviewPendingHint.h').read_text('utf-8')

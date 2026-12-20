@@ -206,6 +206,28 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.bridge.busy)
         return self.bridge.tasks.snapshot()['items'][0]['id']
 
+    async def test_empty_creation_journal_requires_matching_command_and_document(self):
+        target={'session':'one','document_id':12,'active_layer_id':None,'layer_ids':[]}
+        heartbeat=self.folder/'probe-last.json'
+        meta=json.loads(heartbeat.read_text('utf-8'))
+        heartbeat.write_text(json.dumps(dict(meta,probe_version='0.3.264')))
+        with self.assertRaisesRegex(RuntimeError,'0.3.265'):
+            await self.bridge.execute('layer.new',frozen_target=target)
+        self.assertFalse(self.bridge.transport.pending.path.exists())
+        heartbeat.write_text(json.dumps(dict(meta,probe_version='0.3.265')))
+        with self.assertRaises(UxpResultUnknown):
+            await self.bridge.execute('layer.new',frozen_target=target)
+        journal=self.bridge.transport.pending
+        value=json.loads(journal.path.read_text('utf-8'))
+        record=value['task_record']
+        self.assertEqual(record['target'],dict(target,instance_binding='one'))
+        journal.validate(value)
+        for key,item in [('document_id',0),('active_layer_id',2),('session','two')]:
+            invalid=dict(record,target=dict(record['target'],**{key:item}))
+            with self.assertRaises(ValueError):journal.validate(dict(value,task_record=invalid))
+        with self.assertRaises(ValueError):journal.validate(dict(value,task_record=dict(record,action='layer.group')))
+        self.assertTrue(self.bridge.busy)
+
     async def test_empty_canvas_pen_journal_requires_matching_tool_and_document(self):
         target={'session':'one','document_id':12,'active_layer_id':None,'layer_ids':[]}
         heartbeat=self.folder/'probe-last.json'
