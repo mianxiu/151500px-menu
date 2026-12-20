@@ -90,7 +90,7 @@ async def _legacy_empty_background(bridge,identity,target,data):
     def inspect():
         from .com_call import ComCall, read_script
         if bridge.busy:return 'unsupported'
-        call = ComCall('view', bridge._application, timeout=.75)
+        call = ComCall.isolated('view', timeout=.75)
         return call.submit(lambda app: 'unsupported' if bridge.busy else str(read_script(app, script))).result(timeout=2)
     try:value=await asyncio.to_thread(inspect)
     except Exception:

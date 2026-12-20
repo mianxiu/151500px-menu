@@ -12,7 +12,7 @@ import shutil
 import time
 import threading
 from .photoshop_bridge import PhotoshopBridge, worker_deadline
-from .photoshop_com_default import running_application
+from .com_worker import NativeDiagnostics, close_idle, prewarm
 from .com_call import BoundScript, ComCall
 from .capabilities import UxpCapabilities, compatible_executor as compatible, legacy_preview_available
 from .commands import DOCUMENT_CREATIONS, PAINT_CLIPBOARD, SHAPE_TOOLS, validate_command
@@ -72,7 +72,8 @@ def publish_request(temporary, destination):
 
 def gradient_view_candidate(heartbeat, preview, paint):
     """Only opt into the measured host, target and viewport envelope."""
-    if (getattr(preview, 'gradient_overlay', False) is not True or paint.get('mask_batch')
+    if ((getattr(preview, 'gradient_overlay', False) is not True and
+         getattr(preview, 'menu_gradient_view', False) is not True) or paint.get('mask_batch')
             or not any((paint.get(k) or {}).get('kind') == 'gradient' for k in ('fill','stroke'))
             or not legacy_preview_available(heartbeat)):
         return False
@@ -101,6 +102,35 @@ def gradient_view_candidate(heartbeat, preview, paint):
         if .5<=min(sx,sy)<=max(sx,sy)<=(4 if large else 2) and abs(sx-sy)<=.005*min(sx,sy):
             rotated=all(int(n)==n and abs(n*2/k-round(n*2/k))<1e-5 for n,k in zip(doc,(sx,sy)))
     return caps.host == (24,0,1) and (caps.executor or ()) >= (0,3,220) and (aligned or rotated)
+
+
+def menu_gradient_view(transport, heartbeat, preview, target, paint):
+    """Opt ordinary gradient edits into the same verified UXP redraw as the dock."""
+    caps = UxpCapabilities.from_heartbeat(heartbeat)
+    owner = getattr(preview, 'owner_hwnd', None)
+    if (getattr(preview, 'gradient_overlay', None) is not False or not owner or
+            caps.host != (24,0,1) or (caps.executor or ()) < (0,3,265) or not caps.legacy_preview or
+            paint.get('mask_batch') or getattr(preview, 'effect_index', None) is not None or
+            not any((paint.get(k) or {}).get('kind') == 'gradient' for k in ('fill','stroke')) or
+            not loaded_gradient_view(owner)):
+        return False
+    from .gradient_editor import checked_view
+    from .uxp_management import photoshop_process_ids
+    import win32process
+    pid = win32process.GetWindowThreadProcessId(owner)[1]
+    host = photoshop_identity(pid)
+    if not host or photoshop_process_ids() != (pid,) or target['session'] != heartbeat.get('session'):
+        raise RuntimeError('渐变预览目标已改变，未开始修改')
+    response = transport.call('inspect', gradient_view_target=target, expected_session=target['session'], timeout=1.5)
+    if (response.get('session') != target['session'] or photoshop_identity(pid) != host
+            or photoshop_process_ids() != (pid,) or win32process.GetWindowThreadProcessId(owner)[1] != pid):
+        raise RuntimeError('渐变预览会话已改变，未开始修改')
+    preview.gradient_view = checked_view(response.get('gradient_view'))
+    preview.menu_gradient_view = True
+    if gradient_view_candidate(heartbeat, preview, paint):
+        return True
+    preview.menu_gradient_view = False
+    return False
 
 
 _gradient_module_hint = None
@@ -175,6 +205,7 @@ class UxpTransport:
         self.response_timeout=120
         self.terminal_timeout=15
         self.native_future=None
+        self.native_diagnostics=None
         self._token_cache=None
         self._publication_cache=None
         self._publication_lock=threading.Lock()
@@ -547,6 +578,10 @@ class UxpTransport:
                 if text_read and read_trace:
                     logging.info('Typeset epoch=%s request=%s UXP request=%s stage=published',*read_trace,identity)
                 checked=0;native_started=False;native_error_at=None;native_wait=None
+                monitor=None
+                if legacy:
+                    worker=native_preview.call.worker if isinstance(native_preview,BoundScript) else None
+                    monitor=self.native_diagnostics=NativeDiagnostics(identity,worker)
                 while deadline is None or time.monotonic()<deadline:
                     try:
                         response=self.pending.read_result(allow_unknown=True) if modifying else json.loads(response_path.read_text('utf-8-sig'))
@@ -582,6 +617,7 @@ class UxpTransport:
                         except (OSError,ValueError):pass
                         if isinstance(ready,dict) and ready.get('phase')=='prepared' and ready.get('schema')==1 and all(ready.get(k)==request[k] for k in ('id','session','operation','token')):
                             native_started=True  # A COM error never permits invoking this again.
+                            monitor.phase='running'
                             def record(native_value):
                                 # This also runs after a wait has timed out. Only a
                                 # matching actual return can publish the exit proof.
@@ -590,6 +626,10 @@ class UxpTransport:
                                 native_exit['returned']=True
                                 try:
                                     publish_exit(folder,proof)
+                                    monitor.phase='verify'
+                                except OSError:
+                                    monitor.phase='disk'
+                                    raise
                                 finally:
                                     if preview is not None:getattr(preview,'execution_finished',preview.execution_check)()
                             try:
@@ -598,12 +638,14 @@ class UxpTransport:
                                 else:
                                     record(native_preview(folder,request,ready))
                             except Exception as exc:
+                                monitor.failed(exc)
                                 logging.warning('Legacy Photoshop call or exit receipt failed for %s: %s',identity,type(exc).__name__)
                                 native_error_at=time.monotonic()
                             continue
                     if native_wait is not None and native_wait.done():
                         if native_wait.exception() is not None:
                             error=native_wait.exception()
+                            monitor.failed(error)
                             from .legacy_preview import UnconfirmedNativeReturn
                             logging.warning('Legacy Photoshop call failed for %s: %s',identity,
                                             str(error) if isinstance(error,UnconfirmedNativeReturn) else type(error).__name__)
@@ -613,11 +655,16 @@ class UxpTransport:
                     # Keep a live interactive edit open indefinitely. Only bound
                     # preparation and a requested end, never an idle user.
                     terminal=getattr(preview,'terminal_requested_at',None)
+                    if (monitor and monitor.phase=='running' and isinstance(terminal,(float,int))
+                            and time.perf_counter()-terminal>2):
+                        monitor.phase='wait-return'
                     if ((isinstance(terminal,(float,int)) and time.perf_counter()-terminal>self.terminal_timeout)
                             or (legacy and not native_started and time.monotonic()-started>self.terminal_timeout)):
+                        if monitor:
+                            logging.warning('Native timeout request=%s %s',identity,monitor.snapshot({'request_id':identity}))
                         raise UxpResultUnknown('等待 Photoshop 结束预览超时，保留原请求核对，不重发')
                     if native_error_at is not None and time.monotonic()-native_error_at>5:
-                        raise UxpResultUnknown('旧版原生预览调用结果待核对；不重发')
+                        raise UxpResultUnknown(monitor.reasons[monitor.phase]+'，不重发')
                     if interactive and time.monotonic()-checked>=1:
                         checked=time.monotonic()
                         from .uxp_management import photoshop_running
@@ -642,6 +689,8 @@ class UxpTransport:
                 lease.seek(0);msvcrt.locking(lease.fileno(),msvcrt.LK_UNLCK,1)
 
 class UxpBridge(PhotoshopBridge):
+    prewarm_com = False
+
     def _observe_transport(self):
         if isinstance(self.transport,UxpTransport):
             folder,heartbeat=self.transport.observe()
@@ -658,6 +707,9 @@ class UxpBridge(PhotoshopBridge):
         # UXP"; unknown document/selection data stays unavailable.
         try:
             _,heartbeat=self._observe_transport()
+            if self.prewarm_com and not self.closed and legacy_preview_available(heartbeat):
+                self.prewarm_com=False
+                prewarm()
             theme=heartbeat.get('ui_theme');font=heartbeat.get('ui_font_size')
             if theme in ('light','light-gray','dark-gray','dark'):self.ui_theme=theme
             if font in ('small','medium','large'):self.ui_font_size=font
@@ -887,7 +939,9 @@ class UxpBridge(PhotoshopBridge):
         try:
             if self._receipt_watch:await asyncio.shield(self._receipt_watch)
             if self._terminal_reconcile:await asyncio.shield(self._terminal_reconcile)
-        finally:await super().close()
+        finally:
+            await asyncio.to_thread(close_idle)
+            await super().close()
 
     def _transport_token(self):
         if isinstance(self.transport,UxpTransport):return self.transport.token()
@@ -983,6 +1037,11 @@ class UxpBridge(PhotoshopBridge):
                 recovery.update(phase='running',message='Photoshop 正在执行原请求，等待退出')
             elif self.transport.pending.value and not self.transport.pending.matches_disk():
                 recovery.update(phase='identity-changed',message='待核对记录已变化，已暂停修改')
+            monitor=getattr(self.transport,'native_diagnostics',None)
+            if isinstance(monitor,NativeDiagnostics) and recovery['phase'] in ('running','exit-unconfirmed'):
+                diagnostic=monitor.snapshot(recovery)
+                if diagnostic:
+                    recovery.update(com=diagnostic,message=diagnostic['message'])
             value.update(message=recovery['message'],status_wait_reason='uxp-result-pending',status_fresh=False,busy=True)
         elif self._recovery_feedback:recovery['message']=self._recovery_feedback
         value['uxp_recovery']=recovery
@@ -1446,7 +1505,7 @@ class UxpBridge(PhotoshopBridge):
         def write(_):
             nonlocal proof_frame
             if guard:guard()
-            call=ComCall('native',lambda:running_application(self._application))
+            call=ComCall.isolated('native')
             self.transport.task_id=self._active_task_id;self._uxp_worker_active=True
             def native(application,folder,request,ready):
                 import hashlib
@@ -1626,6 +1685,8 @@ class UxpBridge(PhotoshopBridge):
                     heartbeat=read_heartbeat(self.transport.folder)
                     sync_view = (gradient_view_candidate(heartbeat,preview,params)
                                  and loaded_gradient_view(getattr(preview,'owner_hwnd',None)))
+                    if not sync_view and not _stability_run:
+                        sync_view=menu_gradient_view(self.transport,heartbeat,preview,self._captured_target,params)
                     if getattr(preview,'prepared',False) is True and (
                             not sync_view or (UxpCapabilities.from_heartbeat(heartbeat).executor or ()) < (0,3,227)):
                         raise RuntimeError('渐变准备期间原生预览不可用，未启动旧版预览')
@@ -1640,9 +1701,9 @@ class UxpBridge(PhotoshopBridge):
                             import win32process
                             pid=win32process.GetWindowThreadProcessId(owner)[1]
                             if not pid:raise RuntimeError('无法核对 Photoshop 窗口')
-                            call=ComCall('native',lambda:running_application(self._application,pid))
+                            call=ComCall.isolated('native',pid)
                         else:
-                            call=ComCall('native',lambda:running_application(self._application))
+                            call=ComCall.isolated('native')
                         from .legacy_preview import invoke
                         # Only the dedicated gradient dock can rely on Photoshop's
                         # normal end-of-script repaint. Never change the UXP envelope.

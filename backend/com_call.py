@@ -2,6 +2,7 @@
 import sys
 import threading
 from concurrent.futures import Future
+from .com_worker import IsolatedApplication
 
 
 _local = threading.local()
@@ -30,7 +31,12 @@ def in_apartment():
 class ComCall:
     """Bind before publication. A timed-out bind can never start a script."""
 
+    @classmethod
+    def isolated(cls, channel, pid=None, timeout=2):
+        return cls(channel, IsolatedApplication(channel, pid, timeout), timeout)
+
     def __init__(self, channel, attach, timeout=2):
+        self.worker = attach if isinstance(attach, IsolatedApplication) else None
         # ROT binding itself may wait for the active JSX to finish. Discard
         # a speculative view lookup before creating its apartment in that case.
         if channel == 'view' and _slots['native'].locked():
@@ -58,11 +64,11 @@ class ComCall:
         app = result = error = None
         initialized = reserved = False
         try:
-            if sys.platform == 'win32':
+            if self.worker is None and sys.platform == 'win32':
                 import pythoncom
                 pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
                 initialized = True
-            _local.sta = True
+            _local.sta = self.worker is None
             app = attach()
             if self._slot is _slots['native']:
                 # Reserve before reporting ready, hence before publishing a
@@ -79,6 +85,8 @@ class ComCall:
         finally:
             app = None
             try:
+                if self.worker is not None:
+                    self.worker.close()
                 if initialized:
                     pythoncom.CoUninitialize()
             finally:

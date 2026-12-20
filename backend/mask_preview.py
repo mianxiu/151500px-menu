@@ -68,6 +68,7 @@ class MaskPreview:
         self.seq = 1
         self.paint_seq = self.seq
         self.gradient_overlay = False
+        self.menu_gradient_view = False
         self.prepared = False
         self.native_view = False
         self.pause_rotation = False
@@ -471,7 +472,7 @@ async def run_preview(app, preview, target, editor=None):
         # Keep the publish and its optional observations on one worker.
         # A progress read cannot invalidate or replay a published write.
         publish_frame()
-        receipt=preview.view_receipt() if editor and getattr(preview,'native_view',False) else None
+        receipt=preview.view_receipt() if getattr(preview,'native_view',False) else None
         try:
             progress=preview.progress()
         except Exception:
@@ -489,7 +490,7 @@ async def run_preview(app, preview, target, editor=None):
             try:
                 if preview.execution_exited:return
                 receipt,progress=await asyncio.to_thread(publish_and_read)
-                if receipt:await editor.preview_view(preview,receipt)
+                if receipt and editor:await editor.preview_view(preview,receipt)
                 feedback=getattr(app.desktop,'preview_pending_feedback',None)
                 if feedback:feedback()
                 try:

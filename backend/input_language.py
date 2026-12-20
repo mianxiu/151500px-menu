@@ -5,7 +5,6 @@ import threading
 import time
 import math
 import os
-from .com_call import read_script
 from .input_accessibility import control_state,CONTAINERS
 
 
@@ -233,7 +232,7 @@ class InputLanguage:
                 'blocked':bool(info.capture or other_blocked),'class':name}
 
     def run(self):
-        import pythoncom,win32com.client,json
+        import pythoncom,json
         from .settings import atomic_json
         pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
         self.user=ctypes.WinDLL('user32',use_last_error=True)
@@ -266,8 +265,9 @@ class InputLanguage:
                 self.report['tool_reads']+=1
                 try:
                     reader=getattr(self.desktop,'input_language_tool',None)
-                    if reader:return reader()
-                    return str(read_script(win32com.client.GetActiveObject('Photoshop.Application'), 'String(app.currentTool);'))
+                    # An unavailable UXP observation is unknown. Do not enter
+                    # Photoshop's scripting engine from input arbitration.
+                    return reader() if reader else None
                 except Exception as error:
                     self.report['tool_error_type']=type(error).__name__
                     return None

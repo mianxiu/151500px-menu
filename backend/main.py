@@ -195,6 +195,8 @@ class Application(web.Application):
         self.port = port
         self.runtime = Path(runtime) if runtime else runtime_dir()
         self.bridge = bridge or UxpBridge(task_history=self.runtime / 'task-history.json')
+        if bridge is None:
+            self.bridge.prewarm_com = True
         self.tasks = getattr(self.bridge, 'tasks', None) or TaskStore()
         self.tasks.on_change = self.task_changed
         self.preferences = Settings(self.runtime / "settings.json")

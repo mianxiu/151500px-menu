@@ -684,7 +684,7 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('预览不一致',rejected['error'])
             return {'result':{'verified':True}}
         self.bridge.transport.call.side_effect=dispatch
-        with patch('backend.uxp_bridge.running_application',return_value=Mock()), \
+        with patch('backend.com_worker.IsolatedApplication.__call__',return_value=Mock()), \
              patch.object(table_pdf,'_wrapped_outlines',side_effect=AssertionError('geometry was remeasured')), \
              patch('backend.text_object_native.invoke',return_value='verified') as invoke:
             await self.bridge.execute_text_object(self.target,payload,table_layout=compiled)
@@ -727,7 +727,7 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(output,'verified')
             return {'result':{'verified':True}}
         self.bridge.transport.call.side_effect=dispatch
-        with patch('backend.uxp_bridge.running_application',return_value=Mock()), \
+        with patch('backend.com_worker.IsolatedApplication.__call__',return_value=Mock()), \
              patch('backend.text_object_render.render',return_value=fixture/'isolated.pdf') as render, \
              patch('backend.text_object_native.invoke',return_value='verified') as invoke:
             await self.bridge.execute_text_object(self.target,args)
@@ -762,7 +762,7 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result,'verified')
             return {'result':{'verified':True}}
         self.bridge.transport.call.side_effect=dispatch
-        with patch('backend.uxp_bridge.running_application',return_value=Mock()), \
+        with patch('backend.com_worker.IsolatedApplication.__call__',return_value=Mock()), \
              patch('backend.legacy_list_update.candidate',return_value=(migrated,assets['source.pdf'])) as check, \
              patch('backend.text_object_render.render') as published, \
              patch('backend.text_object_native.invoke',return_value='verified') as invoke:
@@ -810,7 +810,7 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
                         'kind':'smart-object','before_render':digest,'before_xmp':before,'source':planned}}),'placed')
                     return {'result':{'verified':True}}
                 self.bridge.transport.call.side_effect=dispatch
-                with patch('backend.uxp_bridge.running_application',return_value=app), \
+                with patch('backend.com_worker.IsolatedApplication.__call__',return_value=app), \
                      patch('backend.text_object_render.render') as edge, \
                      patch('backend.text_object_native.invoke',return_value='placed') as place:
                     await self.bridge.execute_text_object(self.target,params,_fixture_guard=lambda:None,_require_native_list=True)
@@ -860,7 +860,7 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
             return {'result':{'verified':False}}
         self.bridge.transport.call.side_effect=dispatch
         with patch.dict('os.environ',{'PX_MENU_LIST_V1_NATIVE_TRIAL':'1'}), \
-             patch('backend.uxp_bridge.running_application',return_value=Mock()), \
+             patch('backend.com_worker.IsolatedApplication.__call__',return_value=Mock()), \
              patch('backend.legacy_list_update.candidate',return_value=None) as check, \
              patch('backend.text_object_render.render') as edge, \
              patch('backend.text_object_native.invoke') as place:
@@ -911,7 +911,7 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(sha256((work/'text-object-exact.pdf').read_bytes()).hexdigest(),pinned_pdf)
                     return {'result':{'verified':not changed}}
                 self.bridge.transport.call.side_effect=dispatch
-                with patch('backend.uxp_bridge.running_application',return_value=Mock()), \
+                with patch('backend.com_worker.IsolatedApplication.__call__',return_value=Mock()), \
                      patch('backend.text_object_render.render') as renderer, \
                      patch('backend.text_object_native.invoke',return_value='verified') as invoke:
                     await self.bridge.execute_text_object(self.target,params,_fixture_guard=lambda:None,
@@ -936,7 +936,7 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIn('显示身份',rejected['error'])
                     return {'result':{'verified':True}}
                 self.bridge.transport.call.side_effect=dispatch
-                with patch('backend.uxp_bridge.running_application',return_value=Mock()), \
+                with patch('backend.com_worker.IsolatedApplication.__call__',return_value=Mock()), \
                      patch('backend.text_object.split_sources',return_value=[{},{}]), \
                      patch('backend.text_object_native.invoke') as invoke:
                     await self.bridge.execute_text_object(self.target,params)
@@ -951,9 +951,9 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
 
         self.bridge._application.side_effect=None
         verify_fixture=Mock()
-        with patch('backend.uxp_bridge.running_application',return_value=Mock()) as attach:
+        with patch('backend.com_worker.IsolatedApplication.__call__',return_value=Mock()) as attach:
             await self.bridge.execute_text_object(self.target,params,_fixture_guard=verify_fixture)
-        attach.assert_called_once_with(self.bridge._application)
+        attach.assert_called_once_with()
 
         self.assertEqual(verify_fixture.call_count,2)
         self.bridge.focus_guard.assert_called_once()
@@ -1148,7 +1148,7 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
             (folder/'probe-last.json').write_text(json.dumps({'photoshop_version':host,'probe_version':plugin,
                 'legacy_preview_available':capability,'document_redraw_available':official}),'utf-8')
             self.bridge._application.reset_mock();self.bridge.transport.call.reset_mock()
-            with patch('backend.uxp_bridge.running_application',side_effect=lambda attach:attach()):
+            with patch('backend.com_worker.IsolatedApplication.__call__',side_effect=self.bridge._application):
                 await self.bridge.execute_shape(params,frozen_target=self.target,preview=object())
             self.bridge.transport.call.assert_called_once()
             call=self.bridge.transport.call.call_args.kwargs

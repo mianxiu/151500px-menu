@@ -20,7 +20,7 @@ from .layer_context import fresh
 from .mask_preview import MaskPreview, checked_effect_order, checked_effect_stack, dispatch_preview, run_preview
 from .operation_target import guarded_script, validate_target
 from .paths import overlay_command
-from .photoshop_com_default import PhotoshopComUnavailable, running_application
+from .photoshop_com_default import PhotoshopComUnavailable
 from .com_call import ComCall, read_script
 from .settings import atomic_json
 from .shape_paint import metadata, parameters
@@ -526,7 +526,7 @@ class GradientEditor:
                     raise RuntimeError('Photoshop 会话已改变')
                 return value
             try:
-                call = ComCall('view', lambda: running_application(bridge._application, owner_pid), timeout=.75)
+                call = ComCall.isolated('view', owner_pid, timeout=.75)
             except PhotoshopComUnavailable:
                 return inspect_view()
             return call.submit(inspect_com).result(timeout=1)

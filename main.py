@@ -8,6 +8,9 @@ if __name__ == "__main__":
     elif len(sys.argv) > 1 and sys.argv[1] == "--elevated-install":
         sys.argv.pop(1)
         from backend.elevated_install import cli
+    elif len(sys.argv) > 1 and sys.argv[1] == "--photoshop-com-worker":
+        sys.argv.pop(1)
+        from backend.com_worker import cli
     elif len(sys.argv) > 1 and sys.argv[1] == "--ps-launch-worker":
         sys.argv.pop(1)
         from backend.photoshop_launch import cli

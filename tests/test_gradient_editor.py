@@ -1441,10 +1441,10 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         editor.require_focus=Mock()
         process=SimpleNamespace(GetWindowThreadProcessId=lambda hwnd:(4,9))
         with patch.dict(sys.modules,win32process=process), patch('backend.gradient_editor.photoshop_process_ids') as pids, \
-                patch('backend.gradient_editor.running_application',side_effect=unavailable) as attach:
+                patch('backend.gradient_editor.ComCall.isolated',side_effect=unavailable) as attach:
             pids.return_value=(9,)
             self.assertEqual(await editor.read_view(),view)
-            attach.assert_called_once_with(bridge._application,9)
+            attach.assert_called_once_with('view',9,timeout=.75)
             transport.call.assert_called_once_with('inspect',gradient_view_target=target,expected_session=target['session'],timeout=1.5)
             transport.call.reset_mock()
             transport.observe.return_value[1]['probe_version']='0.3.110'
@@ -1477,7 +1477,7 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         process=SimpleNamespace(GetWindowThreadProcessId=lambda hwnd:(4,9))
         with patch.dict(sys.modules,win32process=process,win32api=SimpleNamespace(GetAsyncKeyState=lambda k:0)), \
                 patch('backend.gradient_editor.photoshop_process_ids',return_value=(9,)), \
-                patch('backend.gradient_editor.running_application') as attach:
+                patch('backend.gradient_editor.ComCall.isolated') as attach:
             self.assertEqual(await editor.read_view('moveTool'),view)
             bridge.restore_gradient_tool.assert_not_awaited()
             transport.call.reset_mock()
