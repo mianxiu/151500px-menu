@@ -231,6 +231,7 @@ class Desktop:
         self.restore_pending = False
         self.menu_epoch = 0
         self.shape_draw = None
+        self.canvas_shape_epoch = None
         self.menu_ack = 0
         self.cancelled_opening = 0
         self.opening_menu = None
@@ -2515,6 +2516,9 @@ class Desktop:
         self.menu_tools_active = False
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
+        if getattr(self,'canvas_shape_epoch',None)==self.menu_epoch:
+            self.canvas_shape_epoch=None
+            self.notify({'action':'canvas.shape.cancel','params':{'epoch':self.menu_epoch}})
         if self.hwnd and self.gui.IsWindow(self.hwnd):
             self.gui.ShowWindow(self.hwnd, 0)
         self._native_config()

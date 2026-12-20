@@ -16,7 +16,7 @@ async function run(){
   for(const shape of ['rectangle','ellipse','polygon','triangle','line','pen']){
     const tool=shape+'Tool';
     const shared=tool==='penTool'?'penTool':'rectangleTool';
-    let options=old,sets=0,fail=false,switched=false;
+    let options=old,sets=0,fail=false,switched=false,selects=0,preparedOwner=false;
     let vector=false;
     const doc={id:123,activeHistoryState:{id:33},activeLayers:[{id:5}]};
     const ps={app:{currentTool:{id:'moveTool'},activeDocument:doc},action:{async batchPlay(steps){
@@ -34,9 +34,9 @@ async function run(){
         if(tool==='penTool')assert.equal(ps.app.currentTool.id,shared);
         return [{currentToolOptions:options}];
       }
-      if(d._obj==='select'){ps.app.currentTool.id=d._target[0]._ref;return [{}];}
+      if(d._obj==='select'){selects++;ps.app.currentTool.id=d._target[0]._ref;return [{}];}
       assert.equal(d._obj,'set');assert.deepEqual(d._target,[{_ref:shared}]);
-      assert.equal(ps.app.currentTool.id,shared);
+      assert.equal(ps.app.currentTool.id,preparedOwner?tool:shared);
       if(vector && d.to.shapeStyle)assert.equal(doc.activeLayers.length,0);
       sets++;options=JSON.parse(JSON.stringify(d.to));
       if(options.geometryToolMode._value==='path')return [{}];
@@ -52,6 +52,38 @@ async function run(){
     const inspect=()=>run({id:'request',inspect_tool:true,target},tool,()=>{});
     const commit=(s,guard)=>run({style_source:'request',tool_style:validateStyle(s,paint),target},tool,guard);
     const apply=async(s,guard=()=>{})=>{await inspect();return commit(s,guard);};
+    const prepare=()=>run({id:'request',inspect_tool:true,prepare_tool:true,target},tool,()=>{});
+    const cancel=(id='request')=>run({style_source:id,cancel_tool:true,target},tool,()=>{});
+    preparedOwner=true;
+    const start=await prepare();
+    assert.equal(start.prepared,true);
+    assert.equal(ps.app.currentTool.id,tool);
+    await assert.rejects(cancel('earlier'),/失效/);
+    assert.equal((await cancel()).restored,true);
+    assert.equal(ps.app.currentTool.id,'moveTool');
+    await assert.rejects(cancel(),/失效/);
+    await prepare();
+    const initialSelects=selects;
+    assert.equal((await commit(style,()=>{})).style_verified,true);
+    assert.equal(selects,initialSelects,'no tool switching on pointer exit');
+    assert.equal(ps.app.currentTool.id,tool);
+    await prepare();
+    ps.app.currentTool.id='moveTool';
+    await assert.rejects(cancel(),/切换/);
+    assert.equal(ps.app.currentTool.id,'moveTool');
+    options={_obj:'currentToolOptions',geometryToolMode:{_enum:'geometryToolMode',_value:'path'}};
+    const pathMode=structuredClone(options);
+    await prepare();
+    await cancel();
+    assert.deepEqual(options,pathMode);
+    assert.equal(ps.app.currentTool.id,'moveTool');
+    await prepare();
+    doc.activeHistoryState.id++;
+    await assert.rejects(cancel(),/改变/);
+    assert.equal(ps.app.currentTool.id,tool);
+    ps.app.currentTool.id='moveTool';
+    options=old;
+    preparedOwner=false;sets=0;
     const first=await inspect();
     assert.equal(ps.app.currentTool.id,'moveTool');
     assert.deepEqual(first.tool_style,{fill:[107,72,84],stroke:null,width:1,dash:'solid'});

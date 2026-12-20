@@ -1054,6 +1054,25 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.bridge.execute('tool.pen',frozen_target=self.target,tool_style=style,style_source='sample')
         self.bridge._application.assert_not_called()
 
+    async def test_shape_preparation_and_cancel_use_distinct_matching_receipts(self):
+        def respond(operation,**kw):
+            self.assertEqual(kw['target']['active_layer_id'],2)
+            proof={'verified':True,'tool':'penTool','style_source':'prepared-id'}
+            if kw.get('inspect_tool'):
+                self.assertTrue(kw['prepare_tool'])
+                proof.update(prepared=True,shape_mode=True)
+            else:
+                self.assertTrue(kw['cancel_tool'])
+                self.assertEqual(kw['style_source'],'prepared-id')
+                proof.update(restored=True)
+            return {'id':'prepared-id' if kw.get('inspect_tool') else 'cancel-id','result':proof}
+        self.bridge.transport.call.side_effect=respond
+        await self.bridge.execute('tool.pen',frozen_target=self.target,inspect_tool=True,prepare_tool=True)
+        await self.bridge.execute('tool.pen',frozen_target=self.target,cancel_tool=True,style_source='prepared-id')
+        with self.assertRaises(ValueError):
+            await self.bridge.execute('tool.pen',cancel_tool=True,style_source='prepared-id')
+        self.assertEqual(self.bridge.transport.call.call_count,2)
+
     async def test_all_menu_actions_use_uxp(self):
         for action in ('label.red','label.none','color','select','moveToTop','moveToBottom'):
             result=await self.bridge.execute(action)

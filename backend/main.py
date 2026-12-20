@@ -620,32 +620,54 @@ class Application(web.Application):
             return heartbeat.get('phase')=='ready' and int(heartbeat['session'].split('-')[0])>=started_at_ms
         except (OSError,ValueError,RuntimeError,KeyError):return False
 
+    async def _restore_canvas_shape(self,epoch):
+        # Caller owns operation_lock. Take the token once. A late close must
+        # never restore over a newer panel or retry an uncertain request.
+        source=getattr(self,'canvas_shape_source',None)
+        if not source or source[0]!=epoch:return
+        self.canvas_shape_source=None
+        self.desktop.canvas_shape_epoch=None
+        _,name,stamp,prepared=source
+        if prepared is not None:
+            await self.bridge.execute(name,frozen_target=prepared,style_source=stamp,cancel_tool=True)
+
+    async def cancel_canvas_shape(self,epoch):
+        async with self.operation_lock:
+            await self._restore_canvas_shape(epoch)
+
     async def read_canvas_shape(self,args):
         from .commands import SHAPE_TOOLS, shape_tool_style
         epoch=args['menu_epoch']
         name=args['params']['tool']
         if name not in SHAPE_TOOLS or not isinstance(self.bridge,UxpBridge):return
         reply={'type':'canvas.shape.style','epoch':epoch,'tool':name}
-        self.canvas_shape_source=None
         try:
             self.require_uxp_enabled()
             if self.operation_lock.locked() or self.bridge.busy or self.photoshop_launcher.active:
                 raise TaskCancelled('Photoshop 正忙')
             async def check(target):
                 async with self.panel_lock:
-                    if epoch!=self.desktop.menu_epoch:raise TaskCancelled('画布菜单已关闭')
+                    if not self.desktop.visible or epoch!=self.desktop.menu_epoch:raise TaskCancelled('画布菜单已关闭')
                     await asyncio.to_thread(self.desktop.require_action_focus)
                     await asyncio.to_thread(self.desktop.require_menu_layer_target,name,target)
             async with self.operation_lock:
                 await asyncio.to_thread(self.desktop.require_action_focus)
+                prior=getattr(self,'canvas_shape_source',None)
+                if prior:await self._restore_canvas_shape(prior[0])
                 from .layer_context import empty_canvas_target
                 empty=empty_canvas_target(getattr(self.desktop,'menu_layer_context',None))
-                result=await self.bridge.execute(name,before_dispatch=check,inspect_tool=True,
+                result=await self.bridge.execute(name,before_dispatch=check,inspect_tool=True,prepare_tool=True,
                                                  **({'frozen_target':empty} if empty else {}))
-                await check(result['target'])
                 values=json.loads(result['result'])
-                reply['style']=shape_tool_style(values['tool_style'])
-                self.canvas_shape_source=(epoch,name,values['style_source'])
+                prepared=result['target'] if values.get('prepared') is True else None
+                self.canvas_shape_source=(epoch,name,values['style_source'],prepared)
+                self.desktop.canvas_shape_epoch=epoch
+                try:
+                    await check(result['target'])
+                    reply['style']=shape_tool_style(values['tool_style'])
+                except Exception:
+                    await self._restore_canvas_shape(epoch)
+                    raise
         except Exception:
             reply.pop('style',None)
             logging.exception('Failed to read Photoshop canvas shape defaults')
@@ -1191,7 +1213,14 @@ class Application(web.Application):
                             return {"message":"已忽略旧菜单操作"}
                         frozen_target=None
                         snapshot=getattr(self.desktop,'menu_layer_context',None)
-                        if clipboard_context:
+                        source=None
+                        if name in SHAPE_TOOLS and args.get('params'):
+                            source=getattr(self,'canvas_shape_source',None)
+                            if not source or source[:2]!=(args.get('menu_epoch'),name):
+                                raise TaskCancelled('请重新打开形状面板读取当前工具设置')
+                        if source and source[3] is not None:
+                            frozen_target=source[3]
+                        elif clipboard_context:
                             frozen_target=clipboard_context[1]
                         elif name in SHAPE_TOOLS and snapshot and not snapshot.get('layer_ids'):
                             from .layer_context import empty_canvas_target
@@ -1218,7 +1247,11 @@ class Application(web.Application):
                                     not self.desktop.visible and not self.desktop.menu_tools_active and
                                     not self.desktop.mask_preview):
                                 if name in SHAPE_TOOLS and args.get('params'):
+                                    if getattr(self,'canvas_shape_source',None) is not source:
+                                        raise TaskCancelled('形状面板已关闭')
                                     self.desktop.begin_shape_draw(args['menu_epoch'])
+                                    self.canvas_shape_source=None
+                                    self.desktop.canvas_shape_epoch=None
                                 await asyncio.to_thread(self.desktop.hide)
                     # Frozen menu targets stay bound; direct UXP Caps actions capture
                     # in their single request and revalidate inside the write transaction.
@@ -1238,10 +1271,6 @@ class Application(web.Application):
                             if terminal.get('verified') is not True or terminal.get('cancelled'):
                                 raise RuntimeError('颜色结果未确认，未恢复普通菜单')
                     elif name in SHAPE_TOOLS and args.get('params'):
-                        source=getattr(self,'canvas_shape_source',None)
-                        if not source or source[:2]!=(args['menu_epoch'],name):
-                            raise TaskCancelled('请重新打开形状面板读取当前工具设置')
-                        self.canvas_shape_source=None
                         confirmed=False
                         try:
                             result=await self.bridge.execute(name,before_dispatch=before_dispatch,frozen_target=frozen_target,
@@ -1461,6 +1490,9 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             mapping['document.new'] = 'document.new'
             move=getattr(app,'layer_move',None)
             if move:move.before_action(action)
+            if action=='canvas.shape.cancel':
+                await app.cancel_canvas_shape(event_args['params']['epoch'])
+                return
             if action=='canvas.shape.read':
                 await app.read_canvas_shape(event_args)
                 return

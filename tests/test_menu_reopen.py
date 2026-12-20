@@ -537,8 +537,10 @@ class MenuReopenTests(unittest.IsolatedAsyncioTestCase):
                             operation_lock=asyncio.Lock(),panel_lock=asyncio.Lock(),
                             photoshop_launcher=SimpleNamespace(active=False))
         style={'fill':[107,72,84],'stroke':None,'width':1,'dash':'solid'}
+        app._restore_canvas_shape=Application._restore_canvas_shape.__get__(app)
         request={'menu_epoch':8,'params':{'tool':'tool.pen'}}
-        async def execute(name,before_dispatch,inspect_tool):
+        async def execute(name,before_dispatch,inspect_tool,prepare_tool):
+            self.assertTrue(prepare_tool)
             self.assertTrue(inspect_tool)
             await before_dispatch({'active_layer_id':3})
             if reopen:desktop.menu_epoch+=1
@@ -547,13 +549,35 @@ class MenuReopenTests(unittest.IsolatedAsyncioTestCase):
         reopen=False
         await Application.read_canvas_shape(app,request)
         desktop._send_menu_event.assert_called_once_with({'type':'canvas.shape.style','epoch':8,'tool':'tool.pen','style':style})
-        self.assertEqual(app.canvas_shape_source,(8,'tool.pen','stamp'))
+        self.assertEqual(app.canvas_shape_source,(8,'tool.pen','stamp',None))
         desktop._send_menu_event.reset_mock()
         reopen=True
         with self.assertLogs(level='ERROR'):
             await Application.read_canvas_shape(app,request)
         self.assertIsNone(app.canvas_shape_source)
         desktop._send_menu_event.assert_not_called()
+
+        # Escape during a slow preparation must restore exactly this request.
+        cancelled=[]
+        async def prepared(name,**kw):
+            if kw.get('cancel_tool'):
+                cancelled.append(kw)
+                return {}
+            target={'active_layer_id':3}
+            await kw['before_dispatch'](target)
+            desktop.visible=False
+            return {'target':target,'result':json.dumps({'prepared':True,'tool_style':style,'style_source':'pre'})}
+        desktop.menu_epoch=8
+        bridge.execute=prepared
+        with self.assertLogs(level='ERROR'):
+            await Application.read_canvas_shape(app,request)
+        await Application.cancel_canvas_shape(app,8)
+        self.assertEqual(cancelled,[{'cancel_tool':True,'style_source':'pre','frozen_target':{'active_layer_id':3}}])
+        desktop._send_menu_event.assert_not_called()
+        app.canvas_shape_source=(9,'tool.pen','next',{'active_layer_id':4})
+        await Application.cancel_canvas_shape(app,8)
+        self.assertEqual(app.canvas_shape_source[2],'next')
+        self.assertEqual(len(cancelled),1)
 
     async def test_busy_feedback_precedes_target_read_and_menu_can_reopen(self):
         with tempfile.TemporaryDirectory() as folder:

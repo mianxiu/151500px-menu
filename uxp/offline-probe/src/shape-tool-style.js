@@ -95,10 +95,12 @@ function createToolStyle(ps,paint,tools) {
   }
   // PS 24 shares the shape descriptor between the geometry tools and pen.
   // A direct Set on triangleTool can open Photoshop's program-error dialog.
-  async function setShared(shared,to) {
-    live(shared);
+  async function setShared(shared,to,owner) {
+    // Keep the requested geometry tool selected. Always address the safe
+    // rectangle descriptor for U tools, even when drawing a triangle.
+    live(owner);
     await action({_obj:'set',_target:[{_ref:shared}],to});
-    live(shared);
+    live(owner);
   }
   // Photoshop applies a tool's shapeStyle to selected vector layers, even
   // when the command explicitly targets a tool. Reselecting them also loads
@@ -125,12 +127,16 @@ function createToolStyle(ps,paint,tools) {
     const entry=active();
     // Mode is shared by geometry tools, but the pen has an independent mode.
     const shared=tool==='penTool'?'penTool':'rectangleTool';
-    const enableShape=()=>setShared(shared,{_obj:'currentToolOptions',
+    const prepare=request.prepare_tool===true;
+    const cancel=request.cancel_tool===true;
+    const owner=prepare || cancel || (request.tool_style && snapshot?.prepared) ? tool : shared;
+    const set=to=>setShared(shared,to,owner);
+    const enableShape=()=>set({_obj:'currentToolOptions',
       geometryToolMode:{_enum:'geometryToolMode',_value:'shape'},makeShapeLayers:true});
     async function restore(original) {
-      live(shared);
+      live(owner);
       if(sameDescriptor(await read(),original))return;
-      await setShared(shared,original);
+      await set(original);
       if(!sameDescriptor(await read(),original))throw uncertain();
     }
     if(!entry || !tools.includes(tool))throw Error('当前工具不可用');
@@ -138,13 +144,12 @@ function createToolStyle(ps,paint,tools) {
     const inspect=request.inspect_tool===true;
     const target=request.target;
     const binding=[target.session,target.document_id,target.active_layer_id,target.layer_ids,tool];
+    if((prepare && !inspect) || (cancel && (inspect || style)))throw Error('无效的形状工具请求');
     if(inspect){
       snapshot=null;
-      let previous;
+      let previous,retained=false;
       try{
-        // Always inspect the same tool used for the eventual Set. A pen
-        // in path mode can expose different defaults from the active U tool.
-        await select(shared);
+        await select(owner);
         let options=await read();
         if(!shapeMode(options)){
           if(!options?.geometryToolMode)throw Error('无法读取当前绘制模式');
@@ -156,26 +161,53 @@ function createToolStyle(ps,paint,tools) {
         }
         const value=readStyle(options,paint);
         await check();
+        live(owner);
         snapshot={binding,id:request.id,value,hidden:zeroStroke(options)};
+        if(prepare){
+          const history=ps.app.activeDocument.activeHistoryState.id;
+          if(!Number.isInteger(history))throw Error('无法确认形状设置的历史记录');
+          snapshot.prepared={entry,previous,history};
+          retained=true;
+          return {tool_style:value,style_source:request.id,prepared:true,shape_mode:true};
+        }
         return {tool_style:value,style_source:request.id,restored:true};
       }finally{
-        try{
+        if(!retained)try{
           if(previous)await restore(previous);
-          if(active()!==entry){live(shared);await select(entry);}
+          if(active()!==entry){live(owner);await select(entry);}
         }catch(_){snapshot=null;throw uncertain();}
       }
     }
-    if(!style && tool!=='penTool'){
+    if(!style && !cancel && tool!=='penTool'){
       await select(tool);
       return {};
     }
-    if(style && (!snapshot || snapshot.id!==request.style_source || !sameDescriptor(binding,snapshot.binding)))
+    if((style || cancel) && (!snapshot || (cancel && !snapshot.prepared) || snapshot.id!==request.style_source || !sameDescriptor(binding,snapshot.binding)))
       throw Error('形状面板已失效，请重新打开');
-    const observed=snapshot;
+    const observed=(style || cancel)?snapshot:null;
     snapshot=null;
-    if(style && [style.fill,style.stroke].some(v=>v?.kind==='pattern'))await paint.patterns();
-    await check();
-    let previous,original,wrote=false,detached=false,history;
+    const prepared=observed?.prepared;
+    const prior=prepared?prepared.entry:entry;
+    const unchanged=options=>shapeMode(options) && sameDescriptor(observed.value,readStyle(options,paint)) &&
+      sameDescriptor(observed.hidden,zeroStroke(options));
+    let original;
+    if(prepared){
+      // Never take ownership back from a tool or selection the user changed.
+      live(tool);
+      original=await read();
+      if(ps.app.activeDocument.activeHistoryState.id!==prepared.history || !unchanged(original))
+        throw Error('形状设置已改变，请重新打开');
+      await check();
+      live(tool);
+      if(cancel){
+        try{
+          if(prepared.previous)await restore(prepared.previous);
+          await select(prior);
+        }catch(_){throw uncertain();}
+        return {restored:true,style_source:request.style_source};
+      }
+    }
+    let previous=prepared?.previous,wrote=false,detached=false,history;
     function verifyDocument() {
       const doc=ps.app.activeDocument;
       if(doc.id!==target.document_id || doc.activeHistoryState.id!==history ||
@@ -183,9 +215,13 @@ function createToolStyle(ps,paint,tools) {
     }
     const verifyTarget=()=>check(detached?verifyDocument:undefined);
     try{
-      await select(shared);
-      original=await read();
-      live(shared);
+      if(style && [style.fill,style.stroke].some(v=>v?.kind==='pattern'))await paint.patterns();
+      if(!prepared){
+        await check();
+        await select(owner);
+        original=await read();
+      }
+      live(owner);
       if(!original?.geometryToolMode)throw Error('未能读取工具设置');
       if(!shapeMode(original)){
         await check();
@@ -194,7 +230,7 @@ function createToolStyle(ps,paint,tools) {
         original=await read();
         if(!shapeMode(original))throw Error('未能启用形状模式');
       }
-      if(style && (!sameDescriptor(observed.value,readStyle(original,paint)) ||
+      if(style && !prepared && (!sameDescriptor(observed.value,readStyle(original,paint)) ||
           !sameDescriptor(observed.hidden,zeroStroke(original))))throw Error('形状设置已改变，请重新打开');
       let dash=original.shapeStyle?.strokeStyle?.strokeStyleLineDashSet || [];
       if(style && !sameDescriptor(style,observed.value)){
@@ -217,7 +253,7 @@ function createToolStyle(ps,paint,tools) {
         await verifyTarget();
         verifyDocument();
         wrote=true;
-        await setShared(shared,next);
+        await set(next);
         verifyDocument();
       }
       await select(tool);
@@ -229,10 +265,10 @@ function createToolStyle(ps,paint,tools) {
       return {shape_mode:true,...(style?{style_verified:true}:{}),...(detached?{selection_cleared:true}:{})};
     }catch(error){
       try{
-        if(active()!==shared && active()!==tool && active()!==entry)throw uncertain();
+        if(active()!==owner && active()!==tool && active()!==entry)throw uncertain();
         if(wrote || previous){
           await verifyTarget();
-          await select(shared);
+          await select(owner);
           if(wrote){
             verifyDocument();
             await restore(original);
@@ -240,7 +276,7 @@ function createToolStyle(ps,paint,tools) {
           }
           if(previous)await restore(previous);
         }
-        await select(entry);
+        await select(prior);
         if(detached){
           verifyDocument();
           await restoreSelection(target,check);

@@ -476,7 +476,7 @@ module.exports = function createLabels(ps, session, options={}) {
     }
     const style=request.tool_style===undefined?null:validateStyle(request.tool_style,shapePaint.toolPaint);
     // A plain tool selection never changes the current tool's defaults.
-    if(!style && !request.inspect_tool && tool!=='penTool' && ps.app.currentTool.id===tool){
+    if(!style && !request.inspect_tool && !request.cancel_tool && tool!=='penTool' && ps.app.currentTool.id===tool){
       await checkTarget();
       return {verified:true,tool,already_active:true,timings_ms:{target_ms:Date.now()-started}};
     }
