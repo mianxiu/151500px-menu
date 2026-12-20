@@ -674,7 +674,8 @@ class Desktop:
                 elif event.get('type') == 'caps.state':
                     logging.info('CapsLock system state: %s', event)
                     if (event.get('process_scope') and not event.get('baseline') and
-                            not event.get('owned') and event.get('toggle_on') != event.get('previous')):
+                            not event.get('owned') and not event.get('intentional') and
+                            event.get('toggle_on') != event.get('previous')):
                         self.hook_event_log.append('hook.caps_leaked', pid=event.get('pid'),
                                                    toggle_on=event.get('toggle_on'), tracked_down=event.get('tracked_down'))
                 elif event.get('type') == 'activation.trace':
@@ -1709,10 +1710,12 @@ class Desktop:
             self.layer_wake.follow(None)
 
     @staticmethod
-    def _thumbnail_tick():
+    def _windows_tick():
         tick=ctypes.WinDLL('kernel32',use_last_error=True).GetTickCount64
         tick.restype=ctypes.c_ulonglong
         return tick()
+
+    _thumbnail_tick = _windows_tick
 
     def _observe_text_thumbnail(self):
         previous=self.thumbnail_target
@@ -2408,6 +2411,27 @@ class Desktop:
             if menu_request:
                 self.menu_ack = menu_request
                 self._native_config()
+
+    @window_transition
+    def recover_tab(self, cursor=None, *, input_guard=None, trigger_tick=0):
+        # PS consumed the down. There is no hook release to wait for. Open
+        # and pin under one lock, without replacing a newer menu or drag.
+        ignored = {"message": "已忽略过期的 Tab 事件"}
+        if (self.visible or self.hold_active or self.preview_input_guard or not self.input_focus or
+                not trigger_tick or not 0 <= self._windows_tick() - trigger_tick <= 250 or cursor is None):
+            return ignored
+        context = self.input_focus.shortcut_context()
+        if (context.get('state') != 'non-input' or
+                input_guard != {k:context.get(k) for k in ('root','focus','epoch')}):
+            return ignored
+        sample = self.input_focus.native_sample()
+        if (not sample.get('workspace') or sample.get('blocked') or sample.get('state')=='input' or
+                self.gui.GetForegroundWindow() != input_guard['root'] or
+                any(sample.get(k) != input_guard[k] for k in ('root','focus')) or
+                self.input_focus.native_epoch != input_guard['epoch']):
+            return ignored
+        self.hold_begin(cursor=cursor, trigger_tick=trigger_tick)
+        return self.hold_pin()
 
     @window_transition
     def hold_release(self, cursor=None):

@@ -821,7 +821,7 @@ class Application(web.Application):
             raise
 
     async def dispatch(self, action, args, *, clipboard_context=None):
-        if action in ('panel.open','panel.context','panel.toggle','panel.hold_begin','menu.tools.open',
+        if action in ('panel.open','panel.context','panel.toggle','panel.hold_begin','panel.recover_tab','menu.tools.open',
                       'layers.focus','action.execute','document.new','text.replace','text.split','stability.start'):
             move=getattr(self,'layer_move',None)
             if move:move.before_action(args.get('name') if action=='action.execute' else action)
@@ -1277,7 +1277,7 @@ class Application(web.Application):
                 if isinstance(self.bridge,PhotoshopBridge):
                     await self.broadcast({'type':'operation','busy':self.bridge.busy,'queue_ready':False,'queue_count':len(self.bridge._queue)})
                 else:await self.broadcast({"type": "operation", "busy": self.bridge.busy})
-        if action in ("panel.open", "panel.context", "panel.hide", "panel.toggle", "panel.dismiss", "panel.hold_begin", "panel.hold_release", "panel.hold_cancel", "panel.hold_pin"):
+        if action in ("panel.open", "panel.context", "panel.hide", "panel.toggle", "panel.dismiss", "panel.hold_begin", "panel.hold_release", "panel.hold_cancel", "panel.hold_pin", "panel.recover_tab"):
             if not self.desktop:
                 return {"message": "当前运行在无桌面模式"}
             async with self.panel_lock:
@@ -1292,9 +1292,11 @@ class Application(web.Application):
                         raise ValueError('无效的菜单请求编号')
                     options['menu_request']=request
                 tick=args.get('event_tick_ms')
-                if action in ('panel.hold_begin','panel.toggle') and type(tick) is int and 0<tick<2**64:
+                if action=='panel.recover_tab':
+                    options['input_guard']=args.get('input_guard')
+                if action in ('panel.hold_begin','panel.toggle','panel.recover_tab') and type(tick) is int and 0<tick<2**64:
                     options['trigger_tick']=tick
-                if action in ("panel.hold_begin","panel.hold_release") and 'cursor' in args:
+                if action in ("panel.hold_begin","panel.hold_release","panel.recover_tab") and 'cursor' in args:
                     cursor=args['cursor']
                     if not isinstance(cursor,list) or len(cursor)!=2 or any(type(v) is not int or not -2147483648<=v<=2147483647 for v in cursor):
                         raise ValueError('无效的松键鼠标坐标')
@@ -1452,6 +1454,7 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             mapping = {"toggle": "panel.toggle", "context": "panel.context", "open": "panel.open", "hide": "panel.hide", "dismiss": "panel.dismiss", "hold_begin": "panel.hold_begin", "hold_release": "panel.hold_release", "hold_cancel": "panel.hold_cancel", "control": "control.open", "quit": "service.quit"}
             mapping['service.restart'] = 'service.restart'
             mapping['hold_pin'] = 'panel.hold_pin'
+            mapping['recover_tab'] = 'panel.recover_tab'
             mapping['menu.settings.save'] = 'menu.settings.save'
             mapping['tools.search']='menu.tools.open'
             mapping.update({name:name for name in ('menu.tools.open','menu.tools.request','menu.tools.preview','menu.tools.preferences')})

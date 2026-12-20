@@ -253,6 +253,19 @@ class MenuFocusTests(unittest.TestCase):
         self.assertTrue(any('CapsLock system state' in item and 'toggle_on' in item for item in logs.output))
         notify.assert_not_called()
 
+    def test_native_caps_toggle_is_not_a_leak_but_unexplained_toggle_is_logged(self):
+        notify = Mock()
+        desktop = Desktop('http://localhost', notify)
+        desktop.hook_event_log = Mock()
+        events = [dict(type='caps.state', process_scope=True, toggle_on=True, previous=False,
+                       pid=17, tracked_down=False, **extra)
+                  for extra in ({'intentional':True}, {'owned':True}, {'baseline':True}, {})]
+        desktop.native = SimpleNamespace(stdout=io.StringIO(''.join(json.dumps(e)+'\n' for e in events)))
+        desktop._read_native_events()
+        desktop.hook_event_log.append.assert_called_once_with(
+            'hook.caps_leaked', pid=17, toggle_on=True, tracked_down=False)
+        notify.assert_not_called()
+
     def test_pie_is_centered_on_invocation_and_clamped_to_work_area(self):
         self.assertEqual(pie_bounds((0,0,1920,1080),(0,0,1920,1040),(960,520),1), (650,270,620,500))
         self.assertEqual(pie_bounds((0,0,1920,1080),(0,0,1920,1040),(1910,1030),1), (1300,540,620,500))
@@ -330,6 +343,42 @@ class MenuFocusTests(unittest.TestCase):
         desktop.hold_begin()
         desktop.open.assert_called_once_with(hold=True,origin=None,activate=False,trigger_tick=0)
         self.assertTrue(desktop.hold_active)
+
+    def test_recovered_tab_pins_same_radial_once_without_a_second_release(self):
+        desktop = Desktop('http://localhost', lambda action:None)
+        guard = dict(root=42, focus=43, epoch=7)
+        desktop._windows_tick = lambda: 1200
+        desktop.input_focus = Mock(native_epoch=7)
+        desktop.input_focus.shortcut_context.return_value = dict(guard, state='non-input')
+        native = dict(workspace=True, root=42, focus=43)
+        desktop.input_focus.native_sample.return_value = native
+        desktop.gui = Mock()
+        desktop.gui.GetForegroundWindow.return_value = 42
+        desktop._scope = lambda:True
+        desktop._menu_message = Mock()
+        desktop._activate_held_menu = Mock()
+        desktop.hwnd = 51
+        desktop.open = Mock(side_effect=lambda **kw:setattr(desktop,'visible',True))
+        def recover(tick=1000):
+            desktop.recover_tab([-220,301],input_guard=guard,trigger_tick=tick)
+        recover(949)
+        recover(1201)
+        native['focus'] = 44
+        recover()
+        native.update(focus=43, state='input')
+        recover()
+        native['state'] = 'non-input'
+        desktop.input_focus.native_epoch = 8
+        recover()
+        desktop.input_focus.native_epoch = 7
+        desktop.open.assert_not_called()
+        recover()
+        recover()
+        desktop.hold_release()
+        desktop.open.assert_called_once_with(hold=True,origin=[-220,301],activate=False,trigger_tick=1000)
+        desktop._menu_message.assert_called_once_with(51,0x8010,1,0)
+        desktop._activate_held_menu.assert_called_once_with()
+        self.assertFalse(desktop.hold_active)
 
     def test_trigger_clock_belongs_only_to_the_open_that_received_it(self):
         desktop = Desktop('http://localhost', lambda action:None)
