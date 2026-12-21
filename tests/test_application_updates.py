@@ -203,6 +203,40 @@ class UpdateValidationTests(unittest.TestCase):
                 self.assertEqual(len(calls),3 if mode=='mirror' else 2)
                 if mode=='mirror':self.assertEqual(calls[-1][1],'bytes=3-')
 
+    def test_last_mirror_redirect_returns_to_original_asset_and_keeps_verified_range(self):
+        from backend.application_updates import MIRRORS
+        body=b'1234567890'
+        digest=hashlib.sha256(body).hexdigest()
+        url=release_url('v0.4.120','pkg.zip')
+        item={'url':url,'size':len(body),'digest':'sha256:'+digest}
+        for outcome in ('resume','corrupt','timeout'):
+            with self.subTest(outcome=outcome),tempfile.TemporaryDirectory() as directory:
+                updater=ApplicationUpdates(directory)
+                path=Path(directory)/'pkg.zip'
+                calls=[]
+                def opening(req,**kwargs):
+                    calls.append((req.full_url,req.get_header('Range'),kwargs['timeout']))
+                    if len(calls)==1:return io.BytesIO(body[:3])
+                    if len(calls)<2+len(MIRRORS):raise TimeoutError()
+                    if len(calls)==2+len(MIRRORS):
+                        return ReleaseRedirects().redirect_request(req,None,302,'',{},'https://untrusted.invalid/pkg.zip')
+                    if outcome=='timeout':raise TimeoutError()
+                    stream=io.BytesIO(body[3:] if outcome=='resume' else b'damaged')
+                    stream.status=206
+                    stream.headers={'Content-Range':'bytes 3-9/10'}
+                    return stream
+                with patch('backend.application_updates.local_https_proxy',return_value=False), \
+                        patch.object(updater,'_open_url',side_effect=opening):
+                    if outcome=='resume':
+                        self.assertEqual(updater.fetch(item,path),digest)
+                        self.assertEqual(path.read_bytes(),body)
+                    else:
+                        with self.assertRaisesRegex(ValueError,'SHA256') if outcome=='corrupt' else self.assertRaises(TimeoutError):
+                            updater.fetch(item,path)
+                        self.assertFalse(path.exists())
+                self.assertEqual(len(calls),3+len(MIRRORS))
+                self.assertEqual(calls[-1],(url,'bytes=3-',30))
+
     def test_download_cancel_and_existing_file_never_publish_or_overwrite(self):
         with tempfile.TemporaryDirectory() as directory:
             updater=ApplicationUpdates(directory)

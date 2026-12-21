@@ -1299,6 +1299,10 @@ static void primaryInput(Config& out,const Config& evidence,HWND root,const GUIT
     out.editorInput=out.colorEditor || busy || editing ||
         (focused && !(bareTab && transformTabMatches(evidence,root,info,name,epoch)));
 }
+static bool shiftCapsContinuation(const KeyMachine& state,int key,bool down,bool repeat,HWND owner,HWND foreground){
+    if(!owner || owner!=foreground || !state.shiftCapsPending || !state.consumed[VK_CAPITAL])return false;
+    return down ? !repeat && state.onlyShift() && (key=='W' || key=='S') : key==VK_CAPITAL;
+}
 static bool tabInputBlocked(const Config& cfg,HWND foreground,bool bareTab=false) {
     if(cfg.colorEditor || (cfg.editorInput && !(bareTab && cfg.transformTab)))return true;
     const auto thread=GetWindowThreadProcessId(foreground,nullptr);
@@ -2001,16 +2005,25 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         if(down && !repeated && logical==VK_RETURN && commandScope && !visible && !keys.modified() &&
            !keys.held[VK_CAPITAL] && localConfig.enabled && localConfig.primary.toggle==VK_TAB)
             layerEnd.observe(foreground,input.time);
+        static HWND shiftCapsOwner=nullptr;
         const bool checkPrimary=primary && down && !repeated && commandScope && !visible &&
             (logical==VK_CAPITAL || config.primary.toggle==VK_TAB);
-        if(checkPrimary){
+        // Hovering a Layers field can keep editorInput set even after Enter.
+        // Apply the same live focus test to the rest of an owned Shift+Caps
+        // chord as to its first down. Never use a previous window's decision.
+        const bool checkShiftCaps=commandScope && processScope && !visible &&
+            shiftCapsContinuation(keys,logical,down,repeated,shiftCapsOwner,foreground);
+        if(checkShiftCaps)localConfig.editorInput=true;
+        if(checkPrimary || checkShiftCaps){
             GUITHREADINFO info{};info.cbSize=sizeof(info);
             const auto thread=GetWindowThreadProcessId(foreground,nullptr);
-            if(thread && GetGUIThreadInfo(thread,&info)){
+            if(thread && GetGUIThreadInfo(thread,&info) && (!checkShiftCaps || info.hwndFocus)){
                 wchar_t name[32]{};
                 if(info.hwndFocus)GetClassNameW(info.hwndFocus,name,32);
                 primaryInput(localConfig,evidence,GetAncestor(foreground,GA_ROOTOWNER),info,name,currentEpoch,
                              logical==VK_TAB && !keys.modified() && !keys.held[VK_CAPITAL]);
+                if(logical==VK_CAPITAL && down && info.hwndFocus && !localConfig.editorInput &&
+                   keys.nativeCapsRequested(localConfig))localConfig.textInput=false;
                 if(logical==VK_TAB && layerEnd.take(foreground,info,input.time) && !keys.modified() &&
                    !keys.held[VK_CAPITAL] && !localConfig.colorEditor && !localConfig.typesetOpen)
                     localConfig.editorInput=false;
@@ -2030,7 +2043,6 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                 opening.clear();
         }
         bool unusedPrefix=keys.pending!=-1 && !keys.used;
-        static HWND shiftCapsOwner=nullptr;
         bool blocked=routeKey(keys,input.vkCode,down,
                      commandScope,processScope,localConfig,visible,action,GetTickCount64());
         if(key==VK_CAPITAL && down && !repeat)
@@ -3222,6 +3234,24 @@ static int selfTest() {
             Config key=saved;
             primaryInput(key,saved,HWND(1),live,L"PSViewC",7,true);
             check(!key.editorInput && !key.capsTextInput); // old hovered panel
+            for(int last:std::array<int,3>{VK_CAPITAL,'W','S'}){
+                Config hovered=saved;
+                hovered.bindings[0]={ExtendAbove,{VK_SHIFT,VK_CAPITAL,'W'},3};
+                hovered.bindings[1]={ExtendBelow,{VK_SHIFT,VK_CAPITAL,'S'},3};
+                KeyMachine prefix;prefix.seed(VK_LSHIFT);Action result=None;
+                Config start=hovered;
+                primaryInput(start,hovered,HWND(1),live,L"PSViewC",7,false);
+                check(prefix.event(VK_CAPITAL,true,true,start,false,result));
+                const bool down=last!=VK_CAPITAL;
+                check(shiftCapsContinuation(prefix,last,down,false,HWND(1),HWND(1)));
+                check(!shiftCapsContinuation(prefix,last,down,false,HWND(1),HWND(2)));
+                Config finish=hovered;
+                primaryInput(finish,hovered,HWND(1),live,L"Edit",7,false);
+                check(finish.editorInput);
+                primaryInput(finish,hovered,HWND(1),live,L"PSViewC",7,false);
+                check(prefix.event(last,down,true,finish,false,result));
+                check(down ? result==(last=='W'?ExtendAbove:ExtendBelow) : prefix.shiftCapsReleased);
+            }
             saved.focusInput=saved.capsTextInput=true;
             primaryInput(key,saved,HWND(1),live,L"PSViewC",7,true);
             check(key.editorInput && key.capsTextInput);

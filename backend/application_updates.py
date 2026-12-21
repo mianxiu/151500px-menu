@@ -730,6 +730,11 @@ class ApplicationUpdates:
         candidates=[('GitHub 官方源', item['url'], ())] + [
             (f'镜像 {mirror_host(m)}', mirror_url(m, item['url']), (mirror_host(m),)) for m in MIRRORS
         ]
+        # A slow but usable official stream can outlive every mirror. Give
+        # the original URL one last attempt without switching on low speed.
+        # Never follow a rejected redirect or accept a mirror as a trust root.
+        if MIRRORS and item.get('digest'):
+            candidates.append(candidates[0])
         path=Path(destination) if destination else None
         output=path.open('xb+') if path else nullcontext()
         try:
@@ -737,6 +742,7 @@ class ApplicationUpdates:
                 retry=True
                 while candidates:
                     label,url,hosts=candidates.pop(0)
+                    offset=file.tell() if file else 0
                     try:
                         return self._transfer(url,item,file,hosts,label,bool(candidates))
                     except (URLError, OSError, IncompleteRead) as error:
@@ -758,6 +764,10 @@ class ApplicationUpdates:
                     except ValueError:
                         # Never hide an official integrity failure behind a mirror.
                         if not hosts or not candidates:raise
+                        # A refused redirect or invalid Content-Range fails
+                        # before writing. Preserve only an unchanged prefix.
+                        if file and item.get('digest') and 0<offset<item['size'] and file.tell()==offset:
+                            continue
                     if file:
                         file.seek(0)
                         file.truncate()
