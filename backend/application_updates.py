@@ -50,6 +50,27 @@ CHECK_INTERVAL = 24 * 60 * 60
 HASH = re.compile(r'[0-9a-f]{64}')
 
 
+class RetiredAsset(Exception):
+    """The official release endpoint no longer has this version."""
+
+
+def update_process_ids(target):
+    """Identify the optional same-image bootloader without a WMI apartment."""
+    from .process_integrity import parent_process_info
+    import win32api
+    import win32process
+    ids = [os.getpid()]
+    parent = parent_process_info(ids[0])
+    if parent['pid'] and parent['name'].casefold() == target.name.casefold():
+        handle = win32api.OpenProcess(0x1000, False, parent['pid'])
+        try:
+            if Path(win32process.GetModuleFileNameEx(handle, 0)).resolve() == target:
+                ids.append(parent['pid'])
+        finally:
+            handle.Close()
+    return ids
+
+
 def version(value):
     if not isinstance(value, str) or not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', value):
         raise ValueError('发行版本号无效')
@@ -522,9 +543,10 @@ class ApplicationUpdates:
                 continue
         raise last_error or RuntimeError('无法读取更新清单')
 
-    def check(self):
+    def check(self, *, refresh=False):
         headers={'User-Agent':'PhotoshopMenu/'+self.current,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}
-        if self.data.get('etag') and self.data.get('release'):headers['If-None-Match']=self.data['etag']
+        if refresh:headers['Cache-Control']='no-cache'
+        elif self.data.get('etag') and self.data.get('release'):headers['If-None-Match']=self.data['etag']
         try:
             with self._open_url(Request(API,headers=headers),timeout=12) as response:
                 body=response.read(1024*1024+1)
@@ -533,17 +555,17 @@ class ApplicationUpdates:
                 release['official_metadata']=True
                 etag=response.headers.get('ETag','')
         except HTTPError as error:
-            if error.code==304 and self.data.get('release'):
+            if error.code==304 and not refresh and self.data.get('release'):
                 release=select_release(self._release_document(self.data['release']),self.current);etag=self.data.get('etag','')
                 release['official_metadata']=self.data['release'].get('official_metadata') is True
-            elif error.code in (403,429):
+            elif error.code in (403,429,500,502,503,504):
                 # This small public Release asset does not use the REST API.
                 # Validate the same repo/version/asset identities as API data.
                 try:
                     release=self._fetch_manifest_release();etag=''
                 except Exception as fallback:
                     detail=update_error(fallback)
-                    raise RuntimeError('GitHub API请求受限，Release备用清单也未能读取：'+detail) from None
+                    raise RuntimeError(f'GitHub API 请求失败（{error.code}），Release 备用清单也未能读取：'+detail) from None
             else:raise
         except (URLError, TimeoutError, OSError) as primary_error:
             try:
@@ -568,6 +590,7 @@ class ApplicationUpdates:
                     raise RuntimeError('后台正在退出，下载已停止；当前应用未更改')
                 started = time.monotonic()
                 first = getattr(response, 'read1', response.read)(64 * 1024)
+                if not first:raise IncompleteRead(b'')
                 return response, first, 'GitHub 直连' if direct else label, started
             except BaseException:
                 response.close()
@@ -580,6 +603,7 @@ class ApplicationUpdates:
         # download on its socket timeout, even when both replies arrive at once.
         pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='update-read')
         pending = set()
+        retired = None
         try:
             pending.add(pool.submit(connect, False))
             alternate = False
@@ -593,7 +617,13 @@ class ApplicationUpdates:
                     except (URLError, OSError, IncompleteRead) as error:
                         if isinstance(error, HTTPError):
                             error.close()
+                            if error.code in (404, 410):
+                                retired = error
                         if alternate and not pending:
+                            # A later timeout on the other route must not hide
+                            # the official response. A valid stream still wins.
+                            if retired is not None:
+                                raise retired
                             raise
                 if not alternate:
                     if self.closing.is_set():
@@ -671,9 +701,7 @@ class ApplicationUpdates:
                     chunks.append(chunk)
                 chunk=read(64*1024)
         if total!=size:
-            if file and total and item.get('digest'):
-                raise IncompleteRead(b'', size-total)
-            raise ValueError('下载不完整')
+            raise IncompleteRead(b'', size-total)
         if item.get('digest') and item['digest']!='sha256:'+digest.hexdigest():raise ValueError('发行附件 SHA256 不匹配')
         return b''.join(chunks) if not file else digest.hexdigest()
 
@@ -692,6 +720,10 @@ class ApplicationUpdates:
                         return self._transfer(url,item,file,hosts,label,bool(candidates))
                     except (URLError, OSError, IncompleteRead) as error:
                         if isinstance(error,HTTPError):error.close()
+                        if not hosts and isinstance(error,HTTPError) and error.code in (404,410):
+                            raise RetiredAsset('指定版本的官方附件已下架') from error
+                        if not candidates and isinstance(error,IncompleteRead):
+                            raise ValueError('下载不完整') from error
                         if self.closing.is_set() or not candidates:raise
                         if isinstance(error,OSError) and not isinstance(error,(URLError,TimeoutError,ConnectionError,socket.gaierror,ssl.SSLError)):
                             raise
@@ -713,6 +745,23 @@ class ApplicationUpdates:
             raise
 
     def download(self):
+        # Releases are pruned after publication. Never mix the old SHA file
+        # and a newly published ZIP, even if one transfer already completed.
+        previous=self.data.get('release') or {}
+        try:
+            return self._download_release()
+        except RetiredAsset:
+            if self.closing.is_set():raise
+            self.check(refresh=True)
+            fresh=self.data.get('release') or {}
+            if (not fresh.get('official_metadata') or not fresh.get('available') or
+                    version(fresh['version'])<=version(previous['version'])):
+                raise RuntimeError('旧版附件已下架，尚未确认更高版本的官方安装包，请重新检查更新') from None
+            self.progress=self.speed_bps=0
+            self.change(phase='downloading',message='已获取新的正式版本，正在重新下载并校验')
+            return self._download_release()
+
+    def _download_release(self):
         cached=copy.deepcopy(self.data.get('release'))
         if not cached:raise ValueError('请先检查应用更新')
         release=select_release(self._release_document(cached),self.current)
@@ -792,19 +841,7 @@ class ApplicationUpdates:
             raise ValueError('暂存运行目录已改变，请重新下载')
         target=Path(sys.executable).resolve()
         if target.name not in ('151500px-menu.exe', 'PhotoshopMenu.exe') or target.is_relative_to(self.root):raise ValueError('实际运行入口不适合自动更新')
-        import win32com.client
-        def process_ids():
-            import pythoncom
-            pythoncom.CoInitialize()
-            try:
-                wmi=win32com.client.GetObject('winmgmts:')
-                process=list(wmi.ExecQuery('SELECT ParentProcessId FROM Win32_Process WHERE ProcessId='+str(os.getpid())))[0]
-                ids=[os.getpid()]
-                for parent in wmi.ExecQuery('SELECT ExecutablePath FROM Win32_Process WHERE ProcessId='+str(process.ParentProcessId)):
-                    if parent.ExecutablePath and Path(parent.ExecutablePath).resolve()==target:ids.append(int(process.ParentProcessId))
-                return ids
-            finally:pythoncom.CoUninitialize()
-        ids=await asyncio.to_thread(process_ids)
+        ids=await asyncio.to_thread(update_process_ids,target)
         # A new job per attempt prevents a stale ready/result file from an
         # earlier cancelled helper causing shutdown without a live updater.
         folder=self.root/uuid.uuid4().hex;folder.mkdir()

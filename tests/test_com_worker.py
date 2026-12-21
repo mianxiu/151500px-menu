@@ -161,6 +161,15 @@ class MenuRouteTests(unittest.TestCase):
             loaded.return_value=True
             self.assertTrue(route())
             transport.call.assert_called_once_with('inspect',gradient_view_target=target,expected_session='s',timeout=1.5)
+            def solid(hb=heartbeat, **extras):
+                paint=dict(fill={'kind':'solid','rgb':[1,2,3]},stroke={'kind':'none'},mask={'density':50})
+                return menu_gradient_view(transport,hb,SimpleNamespace(owner_hwnd=2,gradient_overlay=False),
+                                          target,{**paint,**extras})
+            capable=dict(heartbeat,probe_version='0.3.266')
+            self.assertFalse(solid())
+            self.assertFalse(solid(capable,mask_batch=True))
+            self.assertFalse(solid(capable,stroke={'kind':'solid','native':{'model':'gray'}}))
+            self.assertTrue(solid(capable))
             view['document']=[4096,4096]
             self.assertFalse(route())
             transport.call.return_value['session']='stale'

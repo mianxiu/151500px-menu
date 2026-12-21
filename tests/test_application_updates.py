@@ -27,6 +27,46 @@ def release(v='0.4.120'):
 
 
 class UpdateValidationTests(unittest.TestCase):
+    def test_retired_zip_refreshes_once_without_reusing_checksum_or_etag(self):
+        from urllib.error import HTTPError
+        import backend.application_updates as updates
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory,'0.4.119')
+            old=select_release(release(),updater.current)
+            updater.change(release={**old,'official_metadata':True},etag='stale')
+            data=release('0.4.121')
+            stream=io.BytesIO(json.dumps(data).encode());stream.headers={}
+            requests=[]
+            def transfer(url,item,file,*args):
+                requests.append(item['name'])
+                digest=hashlib.sha256(b'zip').hexdigest()
+                if file is None:
+                    return (digest+'  '+item['name'][:-7]+'\n').encode()
+                if item['name']==old['asset']['name']:
+                    raise HTTPError(url,404,'gone',{},None)
+                file.write(b'zip')
+                return digest
+            with patch.object(updater,'_open_url',return_value=stream) as read, \
+                 patch.object(updater,'_transfer',side_effect=transfer), \
+                 patch.object(updates,'unpack_package',return_value={'version':'0.4.121'}) as unpack:
+                updater.download()
+            self.assertEqual(read.call_count,1)
+            self.assertFalse(read.call_args.args[0].has_header('If-none-match'))
+            self.assertEqual(unpack.call_args.args[2],'0.4.121')
+            self.assertEqual(requests,[item['name'] for rel in (release(),data) for item in rel['assets'][::-1]])
+
+    def test_bootloader_pid_requires_same_executable(self):
+        import backend.application_updates as updates
+        target=Path('151500px-menu.exe').resolve()
+        handle=Mock()
+        with patch('backend.process_integrity.parent_process_info',return_value={'pid':777,'name':target.name}), \
+             patch('win32api.OpenProcess',return_value=handle), \
+             patch('win32process.GetModuleFileNameEx',return_value=str(target)) as path:
+            self.assertEqual(updates.update_process_ids(target),[updates.os.getpid(),777])
+            path.return_value=str(target.parent/'elsewhere'/target.name)
+            self.assertEqual(updates.update_process_ids(target),[updates.os.getpid()])
+            self.assertEqual(handle.Close.call_count,2)
+
     def test_slow_stream_switches_at_five_seconds_with_current_chunk_timing(self):
         ticks=[0]
         class SlowStream(io.BytesIO):
@@ -43,6 +83,21 @@ class UpdateValidationTests(unittest.TestCase):
                     updater._fetch_once(API,item,Path(directory)/'pkg.zip',(),'test',True)
             self.assertEqual(ticks[0],5)
             self.assertEqual(updater.speed_bps,65536)
+
+    def test_retired_official_asset_is_not_masked_by_a_direct_timeout(self):
+        from urllib.error import HTTPError
+        from backend.application_updates import RetiredAsset
+        url=release_url('v0.4.120','file.zip')
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory)
+            def opening(req,*,timeout,extra_hosts,direct):
+                self.assertFalse(extra_hosts)
+                if direct:raise TimeoutError()
+                raise HTTPError(url,410,'gone',{},None)
+            with patch('backend.application_updates.local_https_proxy',return_value=True), \
+                 patch.object(updater,'_open_url',side_effect=opening):
+                with self.assertRaises(RetiredAsset):
+                    updater.fetch({'url':url,'size':10})
 
     def test_official_asset_race_starts_late_and_closes_unused_response(self):
         from threading import Event

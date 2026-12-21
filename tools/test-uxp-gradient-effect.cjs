@@ -140,6 +140,7 @@ function fixture(historyIds=[88,89,90]) {
         if(flags.rollbackLost)throw Error('history acknowledgement lost');
         if(!flags.rollbackIncomplete)native=suspended.layer;
         if(flags.rollbackHistoryLost)doc.activeHistoryState.id++;
+        if(flags.rollbackRedoAdded)doc.historyStates.push({id:999});
       }
       suspended=null;
     }};
@@ -649,6 +650,10 @@ async function main() {
   historyLost.flags.reject=true;historyLost.flags.rollbackHistoryLost=true;
   await assert.rejects(historyLost.write(known,edit(known)),error=>error.resultUnknown===true);
   assert.deepEqual(historyLost.events,['suspend','set','rollback']);
+  const branch=fixture(),originalBranch=await branch.read();
+  branch.flags.reject=true;branch.flags.rollbackRedoAdded=true;
+  await assert.rejects(branch.write(originalBranch,edit(originalBranch)),error=>error.resultUnknown===true);
+  assert.deepEqual(branch.events,['suspend','set','rollback']);
 
   for(const [mutate,guard] of [
     [f=>{f.native().layerEffects.gradientFillMulti=[{}];},'multiple_gradient_effects'],

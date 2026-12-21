@@ -70,11 +70,25 @@ def publish_request(temporary, destination):
         if temporary.exists():temporary.unlink()
         raise
 
+def _menu_shape_view(caps, paint):
+    # The 266 executor can redraw single-layer RGB solids and vector masks
+    # with the same authenticated filter. Keep pattern and batch paths separate.
+    if (caps.executor or ()) < (0,3,266) or paint.get('mask_batch'):
+        return False
+    fill, stroke = paint.get('fill'), paint.get('stroke')
+    return (isinstance(fill,dict) and isinstance(stroke,dict) and
+            all(v.get('kind') in ('solid','none') and 'native' not in v for v in (fill,stroke)) and
+            any(v.get('kind')=='solid' and isinstance(v.get('rgb'),list) for v in (fill,stroke)))
+
+
 def gradient_view_candidate(heartbeat, preview, paint):
     """Only opt into the measured host, target and viewport envelope."""
     if ((getattr(preview, 'gradient_overlay', False) is not True and
          getattr(preview, 'menu_gradient_view', False) is not True) or paint.get('mask_batch')
-            or not any((paint.get(k) or {}).get('kind') == 'gradient' for k in ('fill','stroke'))
+            or not (any((paint.get(k) or {}).get('kind') == 'gradient' for k in ('fill','stroke')) or
+                    getattr(preview,'menu_gradient_view',False) is True and
+                    getattr(preview,'gradient_overlay',None) is False and
+                    _menu_shape_view(UxpCapabilities.from_heartbeat(heartbeat),paint))
             or not legacy_preview_available(heartbeat)):
         return False
     caps = UxpCapabilities.from_heartbeat(heartbeat)
@@ -111,7 +125,8 @@ def menu_gradient_view(transport, heartbeat, preview, target, paint):
     if (getattr(preview, 'gradient_overlay', None) is not False or not owner or
             caps.host != (24,0,1) or (caps.executor or ()) < (0,3,265) or not caps.legacy_preview or
             paint.get('mask_batch') or getattr(preview, 'effect_index', None) is not None or
-            not any((paint.get(k) or {}).get('kind') == 'gradient' for k in ('fill','stroke')) or
+            not (any((paint.get(k) or {}).get('kind') == 'gradient' for k in ('fill','stroke')) or
+                 _menu_shape_view(caps,paint)) or
             not loaded_gradient_view(owner)):
         return False
     from .gradient_editor import checked_view
@@ -1718,6 +1733,8 @@ class UxpBridge(PhotoshopBridge):
                 native_contract={'native_batch_validation':2} if native and params.get('mask_batch') else {}
                 if sync_view:
                     native_contract['gradient_view_v1']=True
+                    if getattr(preview,'menu_gradient_view',False) is True and _menu_shape_view(UxpCapabilities.from_heartbeat(heartbeat),params):
+                        native_contract['shape_view_v1']=True
                     preview.native_view=True
                     preview.pause_rotation=(UxpCapabilities.from_heartbeat(heartbeat).executor or ()) >= (0,3,232)
                     if getattr(preview,'effect_index',None) is not None:

@@ -1088,6 +1088,16 @@ class Panel {
                 return v;
             };
             const std::string needle=lowerAscii(shortcutFilter);
+            std::string capsFilter=needle;
+            capsFilter.erase(std::remove(capsFilter.begin(),capsFilter.end(),' '),capsFilter.end());
+            const bool showCaps=std::string_view("切换大小写 shift+capslock ctrl+alt+capslock togglecapslock").find(capsFilter)!=std::string_view::npos;
+            if(showCaps){
+                line(t({"切换大小写    Shift+CapsLock    /    Ctrl+Alt+CapsLock",
+                        "Toggle Caps Lock    Shift+CapsLock    /    Ctrl+Alt+CapsLock"}),MenuTextRole::Control);
+                line(t({"松开 CapsLock 时切换大小写。按住 Shift+CapsLock 再按 W 或 S 可扩展图层多选，大小写保持不变。",
+                        "Release CapsLock to toggle. Hold Shift+CapsLock and press W or S to extend selection without toggling."}),MenuTextRole::Secondary);
+                ImGui::Spacing();
+            }
             std::vector<const Shortcut*> visibleItems;
             visibleItems.reserve(std::size(items));
             for(const auto& item:items){
@@ -1101,7 +1111,8 @@ class Panel {
                     visibleItems.push_back(&item);
             }
             if(visibleItems.empty()){
-                line(t({"未找到匹配的快捷键","No matching shortcuts"}),MenuTextRole::Secondary);
+                if(!showCaps)
+                    line(t({"未找到匹配的快捷键","No matching shortcuts"}),MenuTextRole::Secondary);
             }else if(ImGui::GetContentRegionAvail().x>=640*scale){
                 if(ImGui::BeginTable("##shortcuts-grid",4,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_BordersInnerH)){
                     ImGui::TableSetupColumn("lbl-l",ImGuiTableColumnFlags_WidthStretch,1.1f);

@@ -196,6 +196,17 @@ async function main(){
    assert.equal(f.tool(),'moveTool');assert.equal(result.rollback_verified,true);
    assert.equal(f.state().histories,1);assert.deepEqual(initial,f.raw());count++;
  }
+ for(const end of ['commit','cancel']){
+  const f=await fixture(false,false,false,false,true),original=f.raw(),views=[];
+  const frames=['preview','preview',end].map((phase,i)=>f.packet(i+1,phase,{feather:2,density:50}));
+  for(const packet of frames.slice(1))packet.paint.fill.rgb=[12,99,50];
+  const result=await f.api.setLabel({...f.request,gradient_view_v1:true,shape_view_v1:true},
+   {gradientView:true,read:async()=>frames.shift(),applied:async v=>views.push(v)});
+  assert.equal(views.length,2);
+  assert(views.every(v=>v.redraw_method==='8li.MxPV' && v.redraw_completed));
+  if(end==='cancel'){assert.equal(result.rollback_verified,true);assert.deepEqual(f.raw(),original);}
+  else{assert.equal(result.verified,true);assert.equal(f.raw().fill.color.grain,99);}
+ }
  for(const fault of ['','old','target','missing','drift','zoom','pulse','fit','badFit']){
   const preflight=['old','target','missing'].includes(fault);
   const f=await fixture(false,true,false,false,true,fault),original=f.raw();

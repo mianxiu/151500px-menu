@@ -76,9 +76,10 @@ struct KeyMachine {
     std::array<ULONGLONG,256> downTick{};
     int pending=-1; bool used=false,searchConsumed=false,frameNative=false,frameSolo=false,nativeCaps=false;
     bool capsCopyD=false,capsCopyC=false,capsTipActive=false;
+    bool shiftCapsPending=false,shiftCapsReleased=false;
     ULONGLONG pressTime=0,frameId=0,frameStart=0; int framePhase=2;
     struct ReconcileResult { int count=0; int firstKey=0; ULONGLONG maxAgeMs=0; bool hadPending=false; bool hadCapsTip=false; };
-    void cancelGesture() { pending=-1; used=true; capsCopyD=false; capsCopyC=false; }
+    void cancelGesture() { pending=-1; used=true; capsCopyD=false; capsCopyC=false; shiftCapsPending=false; }
     void seed(int raw,ULONGLONG now=0) { physical[raw]=held[alias(raw)]=true; downTick[raw]=now; }
     // A missing release is cancellation only. Never feed it to event(), where
     // a prefix release could pin a menu or complete an operation.
@@ -88,6 +89,7 @@ struct KeyMachine {
         if(result.hadPending)cancelGesture();
         if(key==VK_CAPITAL){
             capsCopyD=capsCopyC=false;
+            shiftCapsPending=false;
             result.hadCapsTip=std::exchange(capsTipActive,false);
         }
         physical[key]=held[key]=consumed[key]=false;
@@ -168,7 +170,7 @@ struct KeyMachine {
             }
         }
         if(!physical[VK_CAPITAL] && !consumed[VK_CAPITAL]) {
-            nativeCaps=false; capsCopyD=false; capsCopyC=false;
+            nativeCaps=false; capsCopyD=false; capsCopyC=false; shiftCapsPending=false;
             if(capsTipActive) { capsTipActive=false; res.hadCapsTip=true; }
         }
         if(pending!=-1 && !physical[pending] && !consumed[alias(pending)]) {
@@ -187,6 +189,7 @@ struct KeyMachine {
         }
     }
     bool modified() const { return held[16] || held[17] || held[18] || held[91] || held[92]; }
+    bool onlyShift() const {return held[VK_SHIFT] && !held[VK_CONTROL] && !held[VK_MENU] && !held[VK_LWIN] && !held[VK_RWIN];}
     bool screenChord() const {return held[VK_CONTROL] && held[VK_SHIFT] && !held[VK_MENU] && !held[VK_LWIN] && !held[VK_RWIN] && !held[VK_CAPITAL];}
     bool frameChord() const {return !held[VK_CONTROL] && !held[VK_MENU] && !held[VK_LWIN] && !held[VK_RWIN] && !held[VK_CAPITAL];}
     bool nativeCapsRequested(const Config& cfg) const {
@@ -206,6 +209,8 @@ struct KeyMachine {
     bool event(int raw,bool down,bool scope,const Config& cfg,bool visible,Action& action,ULONGLONG now=0,bool reserveOnly=false) {
         action=None; if (raw<0 || raw>=256) return false;
         int key=alias(raw); bool repeated=physical[raw]; physical[raw]=down;
+        shiftCapsReleased=false;
+        if(down && (key!=VK_CAPITAL || !repeated))shiftCapsPending=false;
         if(down && !repeated) downTick[raw]=now?now:GetTickCount64();
         else if(!down) downTick[raw]=0;
         held[key]=false;
@@ -221,7 +226,7 @@ struct KeyMachine {
         // Deliberate native Caps toggle. The original down, repeats and up
         // retain the same owner even if a modifier, focus or settings change.
         if(key==VK_CAPITAL && down && !repeated && scope && !reserveOnly && cfg.enabled &&
-           !visible && ((!cfg.textInput && nativeCapsRequested(cfg)) || (cfg.capsTextInput && !modified()))){
+           !visible && ((!cfg.textInput && nativeCapsRequested(cfg)) || (cfg.capsTextInput && (!modified() || onlyShift())))){
             nativeCaps=true;
             return false;
         }
@@ -229,6 +234,8 @@ struct KeyMachine {
             consumed[key]=false;
             if(key==VK_CAPITAL){
                 capsCopyD=false;capsCopyC=false;
+                shiftCapsReleased=std::exchange(shiftCapsPending,false) && repeated && scope && !reserveOnly &&
+                    cfg.enabled && !visible && !cfg.editorInput;
             }
             if(key=='F'){
                 if(!searchConsumed && frameId && framePhase==0){framePhase=scope && !reserveOnly && now-frameStart<250?1:2;action=framePhase==1?FrameCommit:FrameRestore;}
@@ -355,13 +362,13 @@ struct KeyMachine {
             consumed[key]=true;return true;
         }
         if (key==9 && !modified() && tabPrefix) { consumed[key]=true; return true; }
-        // A configured CapsLock prefix is reserved in PS even if additional
-        // modifiers prevent a command match. Letting that down through toggles
-        // the global CapsLock state. Do not synthesize a corrective keypress.
+        // Wait for release to distinguish Shift+Caps from Shift+Caps+W/S.
+        // Explicit bindings above win. A lost release always cancels the tap.
         if (key==VK_CAPITAL) {
             for (const auto& b:cfg.bindings) for (int i=0;i<b.count;++i)
                 if (b.keys[i]==VK_CAPITAL) {
                     consumed[key]=true;
+                    shiftCapsPending=cfg.enabled && onlyShift() && !visible && !cfg.editorInput;
                     if(cfg.enabled && cfg.shortcutCornerTip && !visible && !cfg.editorInput && !modified()){
                         capsTipActive=true;action=CapsTipShow;
                     }
@@ -394,6 +401,7 @@ static constexpr UINT winRightMessage=WM_APP+20;
 static constexpr UINT resetAndRenewMessage=WM_APP+21;
 static constexpr UINT gradientFocusMessage=WM_APP+22;
 static constexpr UINT explicitRenewMessage=WM_APP+23;
+static constexpr UINT shiftCapsMessage=WM_APP+24;
 static constexpr UINT applyHookConfigMessage=WM_APP+30;
 static constexpr UINT reconcileKeysMessage=WM_APP+31;
 static constexpr UINT renewHooksMessage=WM_APP+32;
@@ -1669,6 +1677,40 @@ static unsigned physicalModifiers(bool altDown=false) {
 // Only the hook thread owns this state. A tap may have already produced
 // HoldPin while the renderer is still hidden. Keep the press identity across
 // that release, but never through another input, focus or menu generation.
+// A fast Enter, Tab can arrive before Photoshop dispatches the Enter.
+// Only a verified Layers edit may hand its very next bare Tab to the menu.
+struct LayerEditEnd {
+    HWND root=nullptr,edit=nullptr,panel=nullptr;
+    DWORD time=0;
+    bool take(HWND owner,const GUITHREADINFO& info,DWORD stamp) {
+        auto saved=std::exchange(*this,LayerEditEnd{});
+        return saved.root && saved.root==owner && DWORD(stamp-saved.time)<=180 &&
+            !info.hwndCapture && !info.hwndMenuOwner && !info.hwndMoveSize &&
+            (info.hwndFocus==saved.edit || (info.hwndFocus==saved.panel && !info.hwndCaret));
+    }
+    void observe(HWND owner,DWORD stamp){
+        *this={};
+        GUITHREADINFO info{};info.cbSize=sizeof(info);
+        const auto tid=GetWindowThreadProcessId(owner,nullptr);
+        if(!tid || !GetGUIThreadInfo(tid,&info) || !info.hwndFocus || info.hwndCapture ||
+           info.hwndMenuOwner || info.hwndMoveSize || GetAncestor(info.hwndFocus,GA_ROOTOWNER)!=owner)return;
+        wchar_t name[32]{};
+        GetClassNameW(info.hwndFocus,name,32);
+        if(wcscmp(name,L"Edit")!=0)return;
+        // Match the same complete control families as panel_context.py.
+        HWND parent=GetParent(info.hwndFocus);
+        for(int i=0;i<4 && parent && parent!=owner;++i,parent=GetParent(parent)){
+            if(!GetClassNameW(parent,name,32) || wcscmp(name,L"PSViewC")!=0 ||
+               !GetDlgItem(parent,2490) || !GetDlgItem(parent,2493))continue;
+            for(const auto& ids:std::array<std::array<int,3>,3>{{{6093,6097,6098},{6037,6038,6039},{6092,6093,6094}}})
+                if(GetDlgItem(parent,ids[0]) && GetDlgItem(parent,ids[1]) && GetDlgItem(parent,ids[2])){
+                    *this={owner,info.hwndFocus,parent,stamp};
+                    return;
+                }
+        }
+    }
+};
+
 struct OpeningMenu {
     ULONGLONG request=0,started=0,epoch=0;
     HWND owner=nullptr,focus=nullptr,overlay=nullptr;
@@ -1946,6 +1988,11 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             localConfig.searchAllowed=searchInputAllowed(localConfig,foreground);
             localConfig.evidenceFresh=localConfig.searchAllowed;
         }
+        static LayerEditEnd layerEnd;
+        if(down && !repeated && logical!=VK_TAB)layerEnd={};
+        if(down && !repeated && logical==VK_RETURN && commandScope && !visible && !keys.modified() &&
+           !keys.held[VK_CAPITAL] && localConfig.enabled && localConfig.primary.toggle==VK_TAB)
+            layerEnd.observe(foreground,input.time);
         const bool checkPrimary=primary && down && !repeated && commandScope && !visible &&
             (logical==VK_CAPITAL || config.primary.toggle==VK_TAB);
         if(checkPrimary){
@@ -1956,6 +2003,9 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                 if(info.hwndFocus)GetClassNameW(info.hwndFocus,name,32);
                 primaryInput(localConfig,evidence,GetAncestor(foreground,GA_ROOTOWNER),info,name,currentEpoch,
                              logical==VK_TAB && !keys.modified() && !keys.held[VK_CAPITAL]);
+                if(logical==VK_TAB && layerEnd.take(foreground,info,input.time) && !keys.modified() &&
+                   !keys.held[VK_CAPITAL] && !localConfig.colorEditor && !localConfig.typesetOpen)
+                    localConfig.editorInput=false;
             }
         }
         static OpeningMenu opening;
@@ -1972,8 +2022,11 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                 opening.clear();
         }
         bool unusedPrefix=keys.pending!=-1 && !keys.used;
+        static HWND shiftCapsOwner=nullptr;
         bool blocked=routeKey(keys,input.vkCode,down,
                      commandScope,processScope,localConfig,visible,action,GetTickCount64());
+        if(key==VK_CAPITAL && down && !repeat)
+            shiftCapsOwner=keys.shiftCapsPending ? foreground : nullptr;
         if(action==HoldBegin && commandScope && !visible && localConfig.overlay &&
            !localConfig.editorInput && (checkPrimary || !tabInputBlocked(localConfig,foreground))){
             if(auto focus=OpeningMenu::inputFocus(foreground)){
@@ -1988,6 +2041,8 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
            (key==VK_CAPITAL || key==VK_TAB || (key=='X' && keys.consumed[VK_CAPITAL])))
             chordRelease(key)->press(input.time,epoch);
         syncKeyAtomics();
+        if(keys.shiftCapsReleased && shiftCapsOwner==foreground && controlThread)
+            PostThreadMessageW(controlThread,shiftCapsMessage,DWORD(now),reinterpret_cast<LPARAM>(foreground));
         if(keys.capsTipActive && (!commandScope || visible)){
             keys.capsTipActive=false;
             emit(CapsTipHide);
@@ -2924,6 +2979,37 @@ static int selfTest() {
         c.bindings[2]={PasteStyle,{VK_CONTROL,VK_MENU,VK_CAPITAL,'V'},4};
         check(custom.event(VK_CAPITAL,true,true,c,false,action) && !custom.nativeCaps && action==None);
         check(custom.event('V',true,true,c,false,action) && action==PasteStyle);
+        Config shortcut;shortcut.enabled=true;
+        shortcut.bindings[0]={ExtendAbove,{VK_SHIFT,VK_CAPITAL,'W'},3};
+        shortcut.bindings[1]={ExtendBelow,{VK_SHIFT,VK_CAPITAL,'S'},3};
+        for(int shift:{VK_LSHIFT,VK_RSHIFT}){
+            KeyMachine tap;tap.seed(shift);
+            check(tap.event(VK_CAPITAL,true,true,shortcut,false,action) && tap.shiftCapsPending);
+            check(tap.event(VK_CAPITAL,true,true,shortcut,false,action) && !tap.shiftCapsReleased);
+            tap.event(shift,false,true,shortcut,false,action);
+            check(tap.event(VK_CAPITAL,false,true,shortcut,false,action) && tap.shiftCapsReleased);
+            check(tap.event(VK_CAPITAL,false,true,shortcut,false,action) && !tap.shiftCapsReleased);
+            for(int key:{'W','S'}){
+                KeyMachine chord;chord.seed(shift);
+                check(chord.event(VK_CAPITAL,true,true,shortcut,false,action));
+                check(chord.event(key,true,true,shortcut,false,action) && action==(key=='W'?ExtendAbove:ExtendBelow));
+                check(chord.event(VK_CAPITAL,false,true,shortcut,false,action) && !chord.shiftCapsReleased);
+            }
+            KeyMachine lost;lost.seed(shift);
+            check(lost.event(VK_CAPITAL,true,true,shortcut,false,action));
+            check(lost.releaseChord(VK_CAPITAL,1000).count && !lost.shiftCapsPending);
+            check(lost.event(VK_CAPITAL,true,true,shortcut,false,action));
+            check(lost.event(VK_CAPITAL,false,false,shortcut,false,action) && !lost.shiftCapsReleased);
+        }
+        LayerEditEnd saved{HWND(1),HWND(2),HWND(3),100};
+        GUITHREADINFO info{};info.hwndFocus=info.hwndCaret=HWND(2);
+        check(!LayerEditEnd(saved).take(HWND(4),info,105));
+        check(!LayerEditEnd(saved).take(HWND(1),info,281));
+        check(LayerEditEnd(saved).take(HWND(1),info,105));
+        info.hwndFocus=HWND(5);
+        check(!LayerEditEnd(saved).take(HWND(1),info,106));
+        info.hwndFocus=HWND(3);info.hwndCaret=nullptr;
+        check(saved.take(HWND(1),info,107) && !saved.take(HWND(1),info,108));
     }
     KeyMachine languageKeys;
     check(!textLanguageIntent('T',languageKeys) && textLanguageIntent(VK_F2,languageKeys) && !textLanguageIntent('A',languageKeys));
@@ -4426,6 +4512,23 @@ static int runRuntimeEntry(DWORD parent) {
             updateForegroundScope(GetForegroundWindow(),true);
         } else if (message.message==explicitRenewMessage) {
             if(hookThread) PostThreadMessageW(hookThread,renewHooksMessage,RenewExplicit,0);
+        } else if (message.message==shiftCapsMessage) {
+            // Never call SendInput inside WH_KEYBOARD_LL. The marked pair
+            // bypasses our prefix handling and the missed-key observer.
+            HWND owner=reinterpret_cast<HWND>(message.lParam);
+            if(GetTickCount()-DWORD(message.wParam)>250 || !owner || owner!=GetForegroundWindow() ||
+               !photoshopProcessWindow(owner) || !controlConfig.enabled || IsWindowVisible(controlConfig.overlay) ||
+               capsPhysicalDown.load() || (GetAsyncKeyState(VK_CAPITAL)&0x8000))continue;
+            if((GetAsyncKeyState(VK_MENU)|GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_LWIN)|GetAsyncKeyState(VK_RWIN))&0x8000)continue;
+            capsRecovery.reset();
+            INPUT pair[2]{};
+            for(auto& key:pair){
+                key.type=INPUT_KEYBOARD; key.ki.wVk=VK_CAPITAL; key.ki.dwExtraInfo=capsRestoreTag;
+            }
+            pair[1].ki.dwFlags=KEYEVENTF_KEYUP;
+            sendingCapsRestore.store(true,std::memory_order_release);
+            if(owner==GetForegroundWindow())SendInput(2,pair,sizeof(INPUT));
+            sendingCapsRestore.store(false,std::memory_order_release);
         } else if (message.message==gradientFocusMessage) {
             // H-7 Step 4: Execute SetForegroundWindow(workspace) on Control Thread, never in WH_KEYBOARD_LL.
             HWND workspace=reinterpret_cast<HWND>(message.lParam);

@@ -372,7 +372,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     if(index<0 || states.some(id=>!Number.isSafeInteger(id) || id<=0) ||
       new Set(states).size!==count || history.length!==count || effectHistory(doc)!==active)
       throw Error('叠加渐变历史顺序不可确认');
-    return {active,atTip:index===states.length-1,applied:states.slice(0,index+1),snapshots};
+    return {active,atTip:index===states.length-1,applied:states.slice(0,index+1),snapshots,states};
   }
   function oneEffectHistoryStep(before,after) {
     const previous=after.applied.slice(0,-1);
@@ -394,7 +394,12 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         if(target.identity!==before.identity)return false;
         if(!committed){
           const restored=await readEffect(expected,null,{index});
-          if(restored.history===before.history && restored.signature===before.signature)return true;
+          const after=effectHistoryPath(target.doc);
+          // Matching the active ID alone misses a replaced undo ancestor or
+          // a lost redo branch. Re-read after resume, never issue another undo.
+          if(restored.history===before.history && restored.signature===before.signature &&
+             path.active===after.active && path.snapshots===after.snapshots &&
+             path.states.length===after.states.length && path.states.every((id,i)=>id===after.states[i]))return true;
           continue;
         }
         const after=effectHistoryPath(target.doc);
@@ -1443,8 +1448,12 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     }
     let params=request.paint;validateParams(params);
     const preview=request.command==='shape.preview';
+    const paints=[params.fill,params.stroke];
+    const solidView=request.shape_view_v1===true && !params.mask_batch &&
+      paints.every(v=>['none','solid'].includes(v.kind) && !v.native) &&
+      paints.some(v=>v.kind==='solid' && Array.isArray(v.rgb));
     const syncView=preview && legacyPreview && previewIO?.gradientView===true && request.gradient_view_v1===true &&
-      typeof ps.core.redrawDocument!=='function' && [params.fill,params.stroke].some(v=>v.kind==='gradient');
+      typeof ps.core.redrawDocument!=='function' && (solidView || paints.some(v=>v.kind==='gradient'));
     if(preview && !syncView && typeof ps.core.redrawDocument!=='function')
       throw Error('当前PS使用本地草稿，实时预览需要PS24.1及官方重绘API');
     const stage=async name=>{if(previewIO?.stage)await previewIO.stage(name);};
