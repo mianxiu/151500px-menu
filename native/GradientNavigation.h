@@ -5,6 +5,7 @@ namespace GradientNavigation {
 inline constexpr wchar_t ownerProperty[]=L"PhotoshopMenu.GradientNavigation.Owner.v1";
 inline constexpr wchar_t imageProperty[]=L"PhotoshopMenu.GradientNavigation.Image.v1";
 inline constexpr wchar_t canvasInputProperty[]=L"PhotoshopMenu.GradientNavigation.CanvasInput.v1";
+inline constexpr wchar_t hitProperty[]=L"PhotoshopMenu.GradientNavigation.Hit.v1";
 inline constexpr wchar_t sampleProperty[]=L"PhotoshopMenu.GradientNavigation.Sample.v1";
 inline constexpr wchar_t editorIdleProperty[]=L"PhotoshopMenu.GradientNavigation.EditorIdle.v1";
 inline constexpr UINT cancelSample=WM_APP+34;
@@ -92,6 +93,23 @@ inline bool sampling(HWND editor){return editor && GetPropW(editor,samplePropert
 
 inline bool canvasInput(HWND hit,HWND editor){
     return hit && editor && GetPropW(hit,canvasInputProperty)==editor && GetWindow(hit,GW_OWNER)==editor;
+}
+
+// The low-level keyboard and mouse callbacks share the hook thread. A
+// physical Z down may precede the asynchronous key-state update.
+struct ZoomPress {
+    HWND editor=nullptr,workspace=nullptr,image=nullptr;
+    DWORD stamp=0;
+    bool matches(HWND window,HWND front,HWND current,DWORD now,DWORD lifetime) const {
+        return editor && editor==window && workspace==front && image && image==current &&
+            DWORD(now-stamp)<lifetime;
+    }
+};
+
+inline HWND ownedHit(HWND editor){
+    const auto hit=static_cast<HWND>(GetPropW(editor,hitProperty));
+    return canvasInput(hit,editor) && GetWindowThreadProcessId(hit,nullptr)==GetWindowThreadProcessId(editor,nullptr)
+        ?hit:nullptr;
 }
 
 inline bool postCanvasButton(HWND hit,UINT message,POINT at){

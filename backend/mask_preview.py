@@ -75,8 +75,10 @@ class MaskPreview:
         self.rotation_exit = None
         self.rotation_ready = 0
         self.navigation = None
+        self.pending_zoom = []
         self.zoom_origin = None
         self.view_ack = 0
+        self.published_navigation = 0
         self.frame_ack = 0
         self.view_ready = False
         self.released_seq = 0
@@ -143,6 +145,7 @@ class MaskPreview:
             self.seq += 1
             self.paint_seq = self.seq
             if commit:
+                self.pending_zoom.clear()
                 self.phase = 'commit'
                 self.return_to_menu = return_to_menu
                 self.terminal_requested_at = time.perf_counter()
@@ -212,7 +215,21 @@ class MaskPreview:
             if last and last.get('rotate') and not last['end'] and not nav.get('rotate'):
                 return
             if nav['zoom'] and not nav.get('fit'):
+                # Each click doubles the *previous* view. The one-slot preview
+                # mailbox may coalesce positions within a drag, never two clicks.
+                if self.binding and last and last['zoom'] and not last.get('fit') and last['end'] and abs(last['dx'])<3:
+                    if nav['gesture']==last['gesture']:
+                        return
+                    if self.view_ack < last['serial']:
+                        if self.pending_zoom and self.pending_zoom[-1]['gesture']==nav['gesture']:
+                            if not self.pending_zoom[-1]['end']:
+                                self.pending_zoom[-1]=nav
+                        elif len(self.pending_zoom)<8 and not any(n['gesture']==nav['gesture'] for n in self.pending_zoom):
+                            self.pending_zoom.append(nav)
+                        return
                 self._align_zoom(nav, view)
+            else:
+                self.pending_zoom.clear()
             if last and not nav.get('rotate') and not last.get('rotate') and not nav.get('fit') and not last.get('fit') and all(
                     last[k] == nav[k] for k in ('gesture','dx','dy','dpi','zoom','w','h')):
                 if last['end'] or not nav['end'] or not nav['zoom'] or abs(nav['dx']) >= 3:
@@ -222,6 +239,26 @@ class MaskPreview:
             self.navigation_started = time.perf_counter()
             notifier = self.publish_notifier
         self.notify_publisher(notifier)
+
+    def acknowledge_navigation(self, serial, view=None):
+        with self.lock:
+            if (type(serial) is not int or self.phase!='preview' or self.closed or self.execution_exited or
+                    not self.navigation or not 1 < serial <= self.published_navigation or
+                    not self.view_ack < serial <= self.navigation['serial']):
+                return False
+            self.view_ack=serial
+            if serial!=self.navigation['serial'] or not self.pending_zoom:
+                return True
+            # Use the confirmed projection for the next gesture. Nothing is
+            # resubmitted on timeout, lost receipts, cancel or terminal exit.
+            nav=self.pending_zoom.pop(0)
+            self._align_zoom(nav,view)
+            self.seq+=1
+            self.navigation=dict(nav,serial=self.seq)
+            self.navigation_started=time.perf_counter()
+            notifier=self.publish_notifier
+        self.notify_publisher(notifier)
+        return True
 
     def awaiting_navigation(self, now):
         # Only poll faster during the first few frames of an actual Z/F/R
@@ -270,6 +307,7 @@ class MaskPreview:
             if not self.closed and self.phase == 'preview':
                 if self.pause_rotation and self.native_view and self.view_ready:
                     self.rotation_exit = rotation_exit
+                self.pending_zoom.clear()
                 self.phase = 'cancel'
                 self.seq += 1
                 self.terminal_requested_at = time.perf_counter()
@@ -319,6 +357,9 @@ class MaskPreview:
             temporary = folder/(identity['id']+'.preview.tmp')
             temporary.write_text(data, 'utf-8')
             publish_request(temporary, folder/('mask-preview-'+identity['id']+'.json'))
+            if 'navigation' in value:
+                with self.lock:
+                    self.published_navigation=value['navigation']['serial']
             if value['phase'] in ('commit','cancel'):
                 with self.lock:
                     if self.terminal_published_at is None:self.terminal_published_at=time.perf_counter()

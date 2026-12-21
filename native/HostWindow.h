@@ -366,8 +366,15 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
         POINT p{short(LOWORD(lp)),short(HIWORD(lp))};
         if(GetPropW(hwnd,GradientNavigation::liveProperty)!=gradientOwner.hwnd ||
            (GetForegroundWindow()!=hwnd && !gradientOwner.foreground(GetForegroundWindow())) || !gradientCanvas.view.current() ||
-           !gradientPanel.overlay || !gradientPanel.editable() || gradientViewDirty || gradientPanel.viewWaiting){
+           !gradientPanel.overlay || !gradientPanel.editable() || gradientViewDirty ||
+           (gradientPanel.viewWaiting && !(gradientPassiveView && (wp=='Z' || (tool=='Z' && wp<=1))))){
             tool=0;return 0;
+        }
+        // A focus-only read may still be in flight when the first Z click
+        // arrives. The live receipt carries a newer verified transform.
+        if(gradientPanel.viewWaiting){
+            ++gradientViewSerial;
+            gradientPanel.viewWaiting=gradientPassiveView=false;
         }
         if(wp=='F'){
             tool=0;
@@ -388,12 +395,17 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
         const HWND front=GetForegroundWindow();
         if(front==reinterpret_cast<HWND>(lp) && gradientOwner.hwnd==reinterpret_cast<HWND>(wp) &&
            (front==hwnd || gradientOwner.foreground(front)) && IsWindowVisible(hwnd) &&
-           gradientPanel.overlay && !gradientViewDirty && !gradientPanel.viewWaiting && !gradientLoadingEpoch &&
+           gradientPanel.overlay && !gradientViewDirty && (!gradientPanel.viewWaiting ||
+               (navigation && gradientPassiveView && gradientCanvas.view.current())) && !gradientLoadingEpoch &&
            !gradientDockMoving && gradientCanvas.active<0 && gradientPanel.gesture==GradientPanel::none &&
            !GetCapture() && !GradientNavigation::sampling(hwnd) && (navigation || !GradientNavigation::held()) &&
            ImGui::GetCurrentContext() && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput &&
            !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId)){
             if(navigation){
+                if(gradientPanel.viewWaiting){
+                    ++gradientViewSerial;
+                    gradientPanel.viewWaiting=gradientPassiveView=false;
+                }
                 // The hook can notify us before GetAsyncKeyState reflects
                 // the down. Give the first drag directly to Photoshop.
                 gradientCanvas.suspendPointer();

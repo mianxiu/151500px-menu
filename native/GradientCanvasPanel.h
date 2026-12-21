@@ -270,6 +270,8 @@ struct GradientCanvasPanel {
     }
     ~GradientCanvasPanel(){
         if(eyedropper)DestroyCursor(eyedropper);
+        if(editor && hit && GetPropW(editor,GradientNavigation::hitProperty)==hit)
+            RemovePropW(editor,GradientNavigation::hitProperty);
         hide();if(hit)DestroyWindow(hit);if(visual)DestroyWindow(visual);
         if(surfaceBitmap){SelectObject(surfaceDC,oldBitmap);DeleteObject(surfaceBitmap);}
         if(surfaceDC)DeleteDC(surfaceDC);
@@ -393,7 +395,8 @@ struct GradientCanvasPanel {
         visual=CreateWindowExW(style|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE,hitClass,L"",WS_POPUP,0,0,0,0,host,nullptr,wc.hInstance,nullptr);
         hit=CreateWindowExW(style|WS_EX_NOACTIVATE,hitClass,L"",WS_POPUP,0,0,0,0,host,nullptr,wc.hInstance,this);
         if(hit && visual && SetLayeredWindowAttributes(hit,0,1,LWA_ALPHA)){
-            if(legacyPreview)SetPropW(hit,GradientNavigation::canvasInputProperty,editor);
+            if(legacyPreview && SetPropW(hit,GradientNavigation::canvasInputProperty,editor))
+                SetPropW(editor,GradientNavigation::hitProperty,hit);
             return true;
         }
         if(hit)DestroyWindow(hit);if(visual)DestroyWindow(visual);

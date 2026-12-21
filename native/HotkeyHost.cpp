@@ -412,6 +412,7 @@ static constexpr UINT rawChordReleaseMessage=WM_APP+36;
 static constexpr WPARAM RenewDeaf=1, RenewMissedInPs=2, RenewExplicit=3, RenewRetry=4;
 static std::array<bool,256> gradientBlocked{};
 static HWND liveKeyEditor=nullptr;
+static GradientNavigation::ZoomPress nativeZoom;
 static HWND rotationEditor=nullptr;
 static unsigned rotationSerial=0;
 static int rotationKey=-1;
@@ -422,6 +423,7 @@ static void endLiveRotation(){
 }
 static int liveKey=0,livePhysicalKey=0;
 static void releaseNavigationKey(int key){
+    if(key=='Z')nativeZoom={};
     if(key==rotationKey){
         rotationKey=-1;
         if(!rotationDown)endLiveRotation();
@@ -1179,13 +1181,13 @@ static bool gradientNavigationLocked(const Config& settings) {
     return settings.gradient && settings.gradientOwner &&
         GetPropW(settings.gradient,GradientNavigation::ownerProperty)==settings.gradientOwner;
 }
-static bool gradientNavigationPointer(HWND pointed,const Config& settings,int button) {
+static bool gradientNavigationPointer(HWND pointed,const Config& settings,int button,bool firstZoom=false) {
     const auto image=static_cast<HWND>(GetPropW(settings.gradient,GradientNavigation::imageProperty));
     const HWND canvas=image?GetParent(image):nullptr;
     if(!canvas || !IsWindowVisible(image) || !gradientWorkspace(image,settings))return false;
     const bool onImage=pointed==image || IsChild(image,pointed);
     const bool onScrollbar=GradientNavigation::scrollbar(pointed,canvas,image);
-    return GradientNavigation::pointer(button,onImage,onScrollbar,GradientNavigation::held());
+    return GradientNavigation::pointer(button,onImage,onScrollbar,firstZoom || GradientNavigation::held());
 }
 static bool taskbarWindow(HWND hwnd) {
     if (!hwnd) return false;
@@ -1799,6 +1801,8 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                 reinterpret_cast<WPARAM>(compareOwner),reinterpret_cast<LPARAM>(foreground));
             compareEditor=compareOwner=nullptr;
         }
+        const auto releasingZoom=nativeZoom;
+        if(down && !repeated)nativeZoom={};
         if(!down)releaseNavigationKey(key);
         if(gradientBlocked[key]){
             if(!down)gradientBlocked[key]=false;
@@ -1871,21 +1875,25 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             // key-down, before the first mouse gesture, without replaying input.
             // Background textInput also means "monitor timed out". Only allow
             // this notification on verified canvas focus, never a local edit.
-            static HWND zoomEditor=nullptr;
-            static DWORD zoomDown=0;
-            if(logical=='Z' && down && !repeated)zoomEditor=nullptr;
             if(editing && down && !repeated && !keys.held[VK_CAPITAL] &&
                gradientToolGesture(logical,keys.modified() || (input.flags&LLKHF_ALTDOWN)) &&
                !GradientNavigation::sampling(config.gradient) && gradientCanvasFocused(foreground,config)){
-                if(logical=='Z'){zoomEditor=config.gradient;zoomDown=input.time;}
+                if(logical=='Z'){
+                    nativeZoom={config.gradient,foreground,
+                        static_cast<HWND>(GetPropW(config.gradient,GradientNavigation::imageProperty)),input.time};
+                    // Ask Windows to retire the hit surface immediately. This
+                    // posts to its owner thread without waiting for a frame.
+                    if(HWND hit=GradientNavigation::ownedHit(config.gradient);hit && IsWindowVisible(hit))
+                        ShowWindowAsync(hit,SW_HIDE);
+                }
                 PostMessageW(config.gradient,GradientNavigation::navigationDown,
                     reinterpret_cast<WPARAM>(config.gradientOwner),reinterpret_cast<LPARAM>(foreground));
             }
             if(editing && !down && gradientToolGesture(logical,false)){
                 // After a rotation PS can retain Zoom even on a long scrub.
                 // The same release packet lets PS verify the tool before acting.
-                const bool zoomReleased=logical=='Z' && zoomEditor==config.gradient && DWORD(input.time-zoomDown)<30000;
-                zoomEditor=nullptr;
+                const bool zoomReleased=logical=='Z' && releasingZoom.matches(config.gradient,foreground,
+                    static_cast<HWND>(GetPropW(config.gradient,GradientNavigation::imageProperty)),input.time,30000);
                 PostMessageW(config.gradient,zoomReleased?GradientNavigation::zoomTapUp:GradientNavigation::navigationUp,
                     reinterpret_cast<WPARAM>(config.gradientOwner),reinterpret_cast<LPARAM>(foreground));
             }
@@ -2393,6 +2401,10 @@ static LRESULT CALLBACK pointer(int code,WPARAM message,LPARAM data) {
             if(up)buttons&=~button;
             // Windows can route an inactive window's wheel event under the pointer.
             const HWND pointed=startedHere?nullptr:WindowFromPoint(mouse.pt);
+            const bool firstZoom=message==WM_LBUTTONDOWN && nativeZoom.editor && !keys.modified() &&
+                nativeZoom.matches(editor,foreground,pointed,mouse.time,100) &&
+                pointed==GetPropW(editor,GradientNavigation::imageProperty) && gradientNavigationLocked(config) &&
+                !GradientNavigation::sampling(editor) && gradientCanvasFocused(foreground,config);
             // A globally held button delays legacy Photoshop redraw even when
             // the canvas overlay owns the drag. Deliver its private click pair.
             if(message==WM_LBUTTONDOWN && gradientNavigationLocked(config) &&
@@ -2405,7 +2417,7 @@ static LRESULT CALLBACK pointer(int code,WPARAM message,LPARAM data) {
                 return 1;
             }
             if(gradientPointerScope(foreground,pointed,config,startedHere)){
-                if(!up && gradientNavigationLocked(config) && !gradientNavigationPointer(pointed,config,index)){
+                if(!up && gradientNavigationLocked(config) && !gradientNavigationPointer(pointed,config,index,firstZoom)){
                     if(message==WM_RBUTTONDOWN && GradientNavigation::sampling(editor))
                         PostMessageW(editor,GradientNavigation::cancelSample,0,0);
                     gradientBlockedButtons|=button;
@@ -4288,6 +4300,7 @@ static void hookThreadMain(HookThreadStart* start) {
             capsRelease.clear();tabRelease.clear();xRelease.clear();
             if(rotationKey>=0)releaseNavigationKey(rotationKey);
             liveKeyEditor=nullptr;
+            nativeZoom={};
             gradientBlocked.fill(false);keyPressed.fill(false);
             if(winRight.physical || winRight.mapped) {
                 winRight.physical=winRight.mapped=false;
@@ -4754,7 +4767,15 @@ int main(int argc,char** argv) {
             check(hit && SetPropW(hit,GradientNavigation::canvasInputProperty,editor) &&
                 GradientNavigation::canvasInput(hit,editor) && !GradientNavigation::canvasInput(hit,other) &&
                 !GradientNavigation::canvasInput(image,editor));
+            check(SetPropW(editor,GradientNavigation::hitProperty,hit) && GradientNavigation::ownedHit(editor)==hit);
+            GradientNavigation::ZoomPress press{editor,hwnd,image,0xfffffff0u};
+            check(press.matches(editor,hwnd,image,2,100) && !press.matches(editor,hwnd,other,2,100) &&
+                !press.matches(editor,other,image,2,100) && !press.matches(other,hwnd,image,2,100) &&
+                !press.matches(editor,hwnd,image,100,100));
+            check(gradientNavigationPointer(image,gradient,0,true) && !gradientNavigationPointer(row,gradient,0,true));
             DestroyWindow(hit);
+            check(!GradientNavigation::ownedHit(editor));
+            RemovePropW(editor,GradientNavigation::hitProperty);
             check(gradientNavigationLocked(gradient) && !gradientNavigationPointer(image,gradient,-1) &&
                 !gradientNavigationPointer(scrollbar,gradient,0) && !gradientNavigationPointer(row,gradient,-1) &&
                 !gradientNavigationPointer(other,gradient,-1));

@@ -461,8 +461,11 @@ class GradientEditor:
         bridge = self.app.bridge
         release_generation = self.view_generation
         target = self.target
-        paused = bool(restore_tool and self.legacy_preview and self.refresh_revision and
-                      not self.resume_preview_after_view and not navigation and not self.preview)
+        # An ordinary release (including a clean or reopened draft) has no
+        # modal writer. Use the session-bound view and tool command even when
+        # a previous preview did not need a rollback or left no revision.
+        release = bool(restore_tool and not navigation and not self.preview)
+        restore_pid = None
         body = VIEW_SCRIPT
         if restore_tool:
             body = ("(function(){var tool=app.currentTool, previous="+json.dumps(restore_tool)+";"
@@ -477,6 +480,7 @@ class GradientEditor:
                     json.dumps(tool)+";\n"+body)
         script = guarded_script(body, self.target)
         def capture():
+            nonlocal restore_pid
             self.require_focus()
             if self.view_generation != release_generation or self.target is not target:
                 raise RuntimeError('渐变导航或 Photoshop 会话已改变')
@@ -496,10 +500,8 @@ class GradientEditor:
                 if not allow_temporary and restore_tool and view.get('tool') in ('handTool','zoomTool','rotateTool') and view['tool'] != restore_tool:
                     raise RuntimeError('Photoshop 临时导航工具尚未恢复')
                 return view
-            # Z, Space and F already run on the Photoshop canvas while paused.
-            # Read the final view without a COM activation. A short Z tap may
-            # leave Zoom selected, so only that case needs a separate write.
-            if paused and (UxpCapabilities.from_heartbeat(heartbeat).executor or ()) >= (0,3,233):
+            if release and (UxpCapabilities.from_heartbeat(heartbeat).executor or ()) >= (0,3,233):
+                restore_pid = owner_pid
                 if zoom_tap and restore_tool!='zoomTool':
                     # A Z gesture can leave the Zoom tool selected. The guarded
                     # command also returns the view if PS already switched back.
@@ -535,16 +537,18 @@ class GradientEditor:
         self.view_read = asyncio.create_task(asyncio.to_thread(capture))
         self.view_read.add_done_callback(lambda future: None if future.cancelled() else future.exception())
         view = await asyncio.wait_for(asyncio.shield(self.view_read), 2)
-        temporary='zoomTool' if paused and zoom_tap and view is None else (view or {}).get('tool')
-        if paused and temporary in ('handTool','zoomTool','rotateTool') and temporary!=restore_tool:
+        temporary='zoomTool' if restore_pid and zoom_tap and view is None else (view or {}).get('tool')
+        if restore_pid and temporary in ('handTool','zoomTool','rotateTool') and temporary!=restore_tool:
             def guard():
                 import win32api
                 self.require_focus()
                 if (release_generation != self.view_generation or self.phase!='editing' or self.cancel_requested
-                        or self.preview or not self.refresh_revision or self.overlay_tool!=restore_tool
+                        or self.preview or self.target is not target or self.overlay_tool!=restore_tool
+                        or photoshop_process_ids() != (restore_pid,)
                         or any(win32api.GetAsyncKeyState(k)&0x8000 for k in (1,2,4,32,ord('Z'),ord('R')))):
                     raise RuntimeError('渐变导航已改变，未切换工具')
-            view = checked_view(await bridge.restore_gradient_tool(self.target, temporary, restore_tool, guard))
+            guard()
+            view = checked_view(await bridge.restore_gradient_tool(target, temporary, restore_tool, guard))
         return view
 
     async def prepare_window(self, desktop, owner=None):
@@ -1851,10 +1855,11 @@ class GradientEditor:
         if preview is not self.preview or self.phase!='preview' or preview.phase!='preview':return
         serial=receipt.get('navigation',0)
         if type(serial) is int and preview.view_ack<serial<=receipt['seq'] and preview.navigation and serial<=preview.navigation['serial']:
-            self.view=checked_view({**self.view,'matrix':receipt['matrix']})
-            preview.view_ack=serial
-            event={'type':'gradient.navigation','view':self.view}
             nav=preview.navigation
+            view=checked_view({**self.view,'matrix':receipt['matrix']})
+            if not preview.acknowledge_navigation(serial,view):return
+            self.view=view
+            event={'type':'gradient.navigation','view':view}
             if (serial==nav['serial'] and nav.get('rotate') and not nav['end']
                     and type(receipt.get('rotate_ready')) is int and receipt['rotate_ready']==nav['gesture']):
                 event['rotate_ready']=nav['gesture']

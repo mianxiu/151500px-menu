@@ -47,11 +47,22 @@ STALL_CHECK_SECONDS = 5.0
 STALL_MIN_BPS = 150 * 1024
 MAX_DOWNLOAD = 128 * 1024 * 1024
 CHECK_INTERVAL = 24 * 60 * 60
+CHECK_RETRY_INTERVAL = 15 * 60
 HASH = re.compile(r'[0-9a-f]{64}')
 
 
 class RetiredAsset(Exception):
     """The official release endpoint no longer has this version."""
+
+
+def _release_body(response, limit, too_large):
+    # read(n) may silently return a short body when the connection drops.
+    body=response.read(limit+1)
+    if len(body)>limit:raise ValueError(too_large)
+    length=getattr(response,'headers',{}).get('Content-Length')
+    if length is not None and len(body)<int(length):
+        raise IncompleteRead(body,int(length)-len(body))
+    return body
 
 
 def update_process_ids(target):
@@ -440,6 +451,7 @@ class ApplicationUpdates:
         self.download_source=''
         self.closing=threading.Event()
         self.on_checked = None
+        self.install_preparing = False
 
     def change(self, **fields):
         with self.lock:
@@ -468,6 +480,8 @@ class ApplicationUpdates:
                 if not self.stage_folder(stage).is_dir():raise ValueError()
                 if version(stage['version'])<=version(self.current):result.pop('staged',None)
             except (ValueError,KeyError,TypeError):result.pop('staged',None)
+        if result['phase']=='ready' and not result.get('staged') and result['available']:
+            result.update(phase='error',message='已下载的文件不可用，请重新下载并校验')
         if verified and not result['available']:
             phase = result['phase']
             if phase in ('current', 'available') or (phase == 'ready' and not result.get('staged')):
@@ -495,11 +509,12 @@ class ApplicationUpdates:
             if not isinstance(stage.get('internal_sha256'),str) or not HASH.fullmatch(stage['internal_sha256']):
                 raise ValueError('暂存内部目录摘要无效')
             if not (folder/'_internal').is_dir():raise ValueError('暂存内部目录缺失')
+            if not (folder/'151500px-menu.exe').is_file():raise ValueError('暂存应用缺失')
         return folder
 
     def start(self, operation):
         if self.worker and not self.worker.done():raise RuntimeError('正在检查或下载更新，请等待完成')
-        if self.snapshot()['phase']=='installing':raise RuntimeError('应用更新正在安装')
+        if self.install_preparing or self.snapshot()['phase']=='installing':raise RuntimeError('应用更新正在安装')
         self.change(phase='checking' if operation=='check' else 'downloading',message='正在检查 GitHub 正式版本' if operation=='check' else '正在下载统一安装包')
         self.progress=0
         self.speed_bps=0
@@ -526,12 +541,11 @@ class ApplicationUpdates:
         for idx, (url, hosts) in enumerate(candidates):
             try:
                 with self._open_url(Request(url,headers=headers), timeout=12 if idx==0 else 10, extra_hosts=hosts) as response:
-                    body=response.read(65537)
-                    if len(body)>65536:raise ValueError('更新清单过大')
+                    body=_release_body(response,65536,'更新清单过大')
                     release=select_release(json.loads(body),self.current)
                     release['official_metadata']=not hosts
                     return release
-            except (URLError, HTTPError, TimeoutError, OSError) as error:
+            except (URLError, HTTPError, TimeoutError, OSError, IncompleteRead) as error:
                 last_error=error
                 continue
             except Exception:
@@ -544,13 +558,14 @@ class ApplicationUpdates:
         raise last_error or RuntimeError('无法读取更新清单')
 
     def check(self, *, refresh=False):
+        self.change(last_attempt=time.time())
+        refresh = refresh or self.data.get('checked_for',self.current) != self.current
         headers={'User-Agent':'PhotoshopMenu/'+self.current,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}
         if refresh:headers['Cache-Control']='no-cache'
         elif self.data.get('etag') and self.data.get('release'):headers['If-None-Match']=self.data['etag']
         try:
             with self._open_url(Request(API,headers=headers),timeout=12) as response:
-                body=response.read(1024*1024+1)
-                if len(body)>1024*1024:raise ValueError('发行记录过大')
+                body=_release_body(response,1024*1024,'发行记录过大')
                 release=select_release(json.loads(body),self.current)
                 release['official_metadata']=True
                 etag=response.headers.get('ETag','')
@@ -567,14 +582,14 @@ class ApplicationUpdates:
                     detail=update_error(fallback)
                     raise RuntimeError(f'GitHub API 请求失败（{error.code}），Release 备用清单也未能读取：'+detail) from None
             else:raise
-        except (URLError, TimeoutError, OSError) as primary_error:
+        except (URLError, TimeoutError, OSError, IncompleteRead) as primary_error:
             try:
                 release=self._fetch_manifest_release();etag=''
             except Exception:
                 raise primary_error from None
         available = release['available']
         message = '发现新版，可以下载更新' if available else current_message(self.current, release['version'])
-        self.change(release=release,etag=etag,last_checked=time.time(),phase='available' if available else 'current',
+        self.change(release=release,etag=etag,last_checked=time.time(),checked_for=self.current,phase='available' if available else 'current',
                     message=message,error='')
         if self.on_checked:
             self.on_checked(release['version'] if release['available'] else '')
@@ -637,7 +652,13 @@ class ApplicationUpdates:
 
     def _fetch_once(self, url, item, destination, extra_hosts, label, allow_stall_switch):
         with (Path(destination).open('xb') if destination else nullcontext()) as file:
-            return self._transfer(url, item, file, extra_hosts, label, allow_stall_switch)
+            try:
+                return self._transfer(url, item, file, extra_hosts, label, allow_stall_switch)
+            except HTTPError as error:
+                error.close()
+                if not extra_hosts and url.startswith(RELEASES+'/download/') and error.code in (404,410):
+                    raise RetiredAsset('指定版本的官方附件已下架') from error
+                raise
 
     def _transfer(self, url, item, file, extra_hosts, label, allow_stall_switch):
         headers={'User-Agent':'PhotoshopMenu/'+self.current,'Accept':'application/octet-stream',
@@ -815,12 +836,34 @@ class ApplicationUpdates:
         self.change(auto_check=enabled)
         return {'message':'自动检查设置已保存'}
 
+    def check_due(self, now):
+        if (not self.data.get('auto_check') or self.install_preparing or self.closing.is_set()
+                or self.worker and not self.worker.done()):
+            return False
+        state = self.snapshot()
+        if state['phase']=='installing' or state.get('staged'):
+            return False
+        last = state.get('last_attempt',0)
+        checked = state.get('last_checked',0)
+        if not last or last>now or checked>now:
+            return True
+        if last>checked:
+            return now-last >= CHECK_RETRY_INTERVAL
+        if state.get('checked_for') != self.current:
+            return True
+        # The installed build may have started just before its public release.
+        cached = state.get('release') or {}
+        try:
+            older = version(cached.get('version')) < version(self.current)
+        except (ValueError,AttributeError):
+            older = True
+        return now-checked >= (CHECK_RETRY_INTERVAL if older else CHECK_INTERVAL)
+
     async def periodic(self):
         while True:
             # No automatic retries for failed downloads or installations.
-            if (self.data.get('auto_check') and time.time()-self.data.get('last_attempt',0)>=CHECK_INTERVAL and
-                self.snapshot()['phase'] not in ('installing','ready') and not (self.worker and not self.worker.done())):
-                self.change(last_attempt=time.time());self.start('check')
+            if self.check_due(time.time()):
+                self.start('check')
             await asyncio.sleep(60)
 
     async def close(self):
@@ -831,14 +874,27 @@ class ApplicationUpdates:
     async def prepare_install(self, port, headless, no_desktop):
         if os.name!='nt' or not getattr(sys,'frozen',False):raise RuntimeError('应用更新安装仅支持打包后的 Windows EXE')
         if self.worker and not self.worker.done():raise RuntimeError('请等待检查或下载完成')
+        if self.install_preparing or self.snapshot()['phase']=='installing':raise RuntimeError('应用更新正在安装')
+        self.install_preparing=True
+        try:
+            return await self._prepare_install(port,headless,no_desktop)
+        finally:
+            self.install_preparing=False
+
+    async def _prepare_install(self, port, headless, no_desktop):
         staged=self.snapshot().get('staged')
         if not staged:raise ValueError('请先下载并校验更高版本更新')
-        stage_folder=self.stage_folder(staged);source=stage_folder/'151500px-menu.exe'
         is_onedir=staged.get('layout')=='onedir'
-        if sha256(source)!=staged['sha256'] or executable_version(source)!=staged['version']:
-            raise ValueError('暂存应用已改变，请重新下载')
-        if is_onedir and await asyncio.to_thread(directory_sha256,stage_folder/'_internal')!=staged['internal_sha256']:
-            raise ValueError('暂存运行目录已改变，请重新下载')
+        try:
+            stage_folder=self.stage_folder(staged);source=stage_folder/'151500px-menu.exe'
+            if sha256(source)!=staged['sha256'] or executable_version(source)!=staged['version']:
+                raise ValueError('暂存应用已改变，请重新下载')
+            if is_onedir and await asyncio.to_thread(directory_sha256,stage_folder/'_internal')!=staged['internal_sha256']:
+                raise ValueError('暂存运行目录已改变，请重新下载')
+        except (FileNotFoundError,ValueError) as error:
+            # Retain the files for diagnostics but release the install-only UI.
+            self.change(phase='error',staged=None,message='安装前校验失败，请重新下载并校验',error=str(error))
+            raise
         target=Path(sys.executable).resolve()
         if target.name not in ('151500px-menu.exe', 'PhotoshopMenu.exe') or target.is_relative_to(self.root):raise ValueError('实际运行入口不适合自动更新')
         ids=await asyncio.to_thread(update_process_ids,target)

@@ -1495,6 +1495,40 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):args[3]()
             attach.assert_not_called()
 
+    async def test_clean_draft_zoom_release_uses_guarded_uxp_without_com(self):
+        target={'session':'s','document_id':3,'active_layer_id':7,'layer_ids':[7]}
+        view={'matrix':[1,0,0,1,0,0],'viewport':[100,100,800,600],
+              'document':[700,500],'layer':None,'tool':'moveTool'}
+        transport=SimpleNamespace(observe=Mock(return_value=(None,{'session':'s','probe_version':'0.3.266'})),
+                                  call=Mock(return_value={'session':'s','gradient_view':view}))
+        bridge=SimpleNamespace(executor=None,transport=transport,restore_gradient_tool=AsyncMock(return_value=view))
+        editor=GradientEditor(SimpleNamespace(bridge=bridge))
+        editor.target,editor.owner,editor.overlay_tool=target,777,'moveTool'
+        editor.legacy_preview=True
+        editor.require_focus=Mock()
+        editor.phase='editing'
+        process=SimpleNamespace(GetWindowThreadProcessId=lambda hwnd:(4,9))
+        keys=Mock(return_value=0)
+        with patch.dict(sys.modules,win32process=process,win32api=SimpleNamespace(GetAsyncKeyState=keys)), \
+                patch('backend.gradient_editor.photoshop_process_ids',return_value=(9,)) as pids, \
+                patch('backend.gradient_editor.ComCall.isolated') as attach:
+            self.assertFalse(editor.refresh_revision)
+            self.assertEqual(await editor.read_view('moveTool'),view)
+            bridge.restore_gradient_tool.assert_not_awaited()
+            self.assertEqual(await editor.read_view('moveTool',zoom_tap=True),view)
+            guard=bridge.restore_gradient_tool.await_args.args[3]
+            guard()
+            keys.return_value=0x8000
+            with self.assertRaises(RuntimeError):await editor.read_view('moveTool',zoom_tap=True)
+            keys.return_value=0
+            pids.return_value=(10,)
+            with self.assertRaises(RuntimeError):guard()
+            pids.return_value=(9,)
+            editor.target=dict(target)
+            with self.assertRaises(RuntimeError):guard()
+            bridge.restore_gradient_tool.assert_awaited_once()
+            attach.assert_not_called()
+
     async def test_paused_fit_only_reuses_confirmed_matching_view(self):
         editor=GradientEditor(SimpleNamespace())
         editor.phase='editing'

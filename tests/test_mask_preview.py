@@ -179,6 +179,33 @@ class MaskPreviewTests(unittest.TestCase):
         preview.update(paint(),commit=True)
         self.assertEqual(wakes,[2,3,4,5])
 
+    def test_fast_zoom_clicks_wait_for_matching_receipt_without_overwriting_first(self):
+        preview=MaskPreview(8,paint())
+        preview.gradient_view={'viewport':[0,0,1600,900]}
+        preview.gradient_overlay=preview.native_view=preview.view_ready=True
+        preview.bind(self.folder,self.request)
+        event=dict(gesture=9,zoom=True,dx=0,dy=0,dpi=2,end=True)
+        preview.navigate(event)
+        preview.navigate(dict(event,gesture=10))
+        preview.navigate(dict(event,gesture=10))
+        preview.publish()
+        first=json.loads(self.path.read_bytes())['navigation']
+        self.assertEqual(first['gesture'],9)
+        self.assertFalse(preview.acknowledge_navigation(1))
+        self.assertFalse(preview.acknowledge_navigation(20))
+        self.assertEqual(preview.navigation,first)
+        self.assertTrue(preview.acknowledge_navigation(first['serial']))
+        self.assertFalse(preview.acknowledge_navigation(first['serial']))
+        preview.publish()
+        second=json.loads(self.path.read_bytes())['navigation']
+        self.assertEqual(second['gesture'],10)
+        self.assertEqual(second['serial'],first['serial']+1)
+        preview.navigate(dict(event,gesture=11))
+        preview.cancel()
+        self.assertFalse(preview.acknowledge_navigation(second['serial']))
+        preview.publish()
+        self.assertNotIn('navigation',json.loads(self.path.read_bytes()))
+
     def test_coalesces_updates_and_binds_identity(self):
         preview=MaskPreview(8,paint());preview.bind(self.folder,self.request)
         for i in range(1,1001):preview.update(paint(i,50))

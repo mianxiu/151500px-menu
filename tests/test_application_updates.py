@@ -27,6 +27,30 @@ def release(v='0.4.120'):
 
 
 class UpdateValidationTests(unittest.TestCase):
+    def test_daily_check_uses_running_version_and_retries_failed_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory,'0.4.120')
+            record=select_release(release(),updater.current)
+            updater.change(release=record,last_checked=1001,last_attempt=1000,phase='current')
+            self.assertTrue(updater.check_due(1010))
+            updater.change(checked_for=updater.current)
+            self.assertFalse(updater.check_due(1010))
+            self.assertTrue(updater.check_due(1001+86400))
+            updater.change(last_attempt=1200,phase='error')
+            self.assertFalse(updater.check_due(1201))
+            self.assertTrue(updater.check_due(2100))
+            updater.change(phase='installing')
+            self.assertFalse(updater.check_due(2100))
+            updater.change(phase='current',auto_check=False)
+            self.assertFalse(updater.check_due(100000))
+            updater.change(auto_check=True)
+            upgraded=ApplicationUpdates(directory,'0.4.121')
+            upgraded.change(last_checked=1201,checked_for='0.4.120')
+            self.assertTrue(upgraded.check_due(1202))
+            upgraded.change(checked_for=upgraded.current)
+            self.assertFalse(upgraded.check_due(1202))
+            self.assertTrue(upgraded.check_due(2101))
+
     def test_retired_zip_refreshes_once_without_reusing_checksum_or_etag(self):
         from urllib.error import HTTPError
         import backend.application_updates as updates
@@ -298,6 +322,18 @@ class UpdateValidationTests(unittest.TestCase):
                     self.assertEqual(updater.data['phase'], phase)
                     self.assertTrue(folder.is_dir())
 
+    def test_short_api_and_manifest_reads_fall_back_without_trusting_the_mirror(self):
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory,'0.4.119')
+            partial=[io.BytesIO(b'{"id":') for _ in range(2)]
+            for response in partial:response.headers={'Content-Length':'500'}
+            mirror=io.BytesIO(json.dumps(release()).encode())
+            with patch.object(updater,'_open_url',side_effect=[*partial,mirror]) as fetch:
+                updater.check()
+            self.assertEqual(fetch.call_count,3)
+            self.assertEqual(updater.snapshot()['phase'],'available')
+            self.assertFalse(updater.data['release']['official_metadata'])
+
     def test_rate_limit_uses_small_release_manifest_with_identical_asset_validation(self):
         from urllib.error import HTTPError
         from backend.application_updates import MANIFEST
@@ -536,6 +572,29 @@ class UpdateValidationTests(unittest.TestCase):
 
 
 class UpdateAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_stage_allows_redownload_and_keeps_files_for_diagnosis(self):
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory,'0.4.119')
+            folder=updater.root/uuid.uuid4().hex
+            (folder/'_internal').mkdir(parents=True)
+            stage=dict(folder=str(folder),version='0.4.120',layout='onedir',sha256='a'*64,internal_sha256='b'*64)
+            updater.change(phase='ready',staged=stage,release=select_release(release(),updater.current))
+            self.assertNotIn('staged',updater.snapshot())
+            self.assertEqual(updater.snapshot()['phase'],'error')
+            exe=folder/'151500px-menu.exe'
+            exe.write_bytes(b'changed')
+            self.assertTrue(updater.snapshot()['staged'])
+            self.assertFalse(updater.check_due(100000))
+            with patch('backend.application_updates.subprocess.Popen') as run:
+                with self.assertRaisesRegex(ValueError,'暂存应用'):
+                    await updater._prepare_install(15151,True,False)
+                run.assert_not_called()
+            self.assertTrue(exe.exists())
+            state=ApplicationUpdates(directory,updater.current).snapshot()
+            self.assertEqual(state['phase'],'error')
+            self.assertFalse(state.get('staged'))
+            self.assertEqual(state['available_version'],'0.4.120')
+
     async def test_network_truncation_or_digest_mismatch_never_prepares_install(self):
         with tempfile.TemporaryDirectory() as directory:
             updater=ApplicationUpdates(directory,'0.4.119')
