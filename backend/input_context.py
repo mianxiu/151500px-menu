@@ -4,6 +4,7 @@ from ctypes import wintypes as W
 import os
 import secrets
 import hashlib
+import time
 from .paths import resource_root,runtime_dir
 
 
@@ -23,7 +24,16 @@ def _context_library(cache, content):
         plain_path(archive)
         if hashlib.sha256(archive.read_bytes()).hexdigest()!=primary:
             raise RuntimeError('PS输入保护组件原始缓存校验失败')
-    slots=[cache/name/'InputContext.dll' for name in (primary,'secondary')]
+    # PS can retain both prior images across two normal service shutdowns.
+    # Reuse a bounded set of paths (Windows hook registration is path-sensitive).
+    slots=[cache/name/'InputContext.dll' for name in (primary,'secondary','tertiary')]
+    # A migrated installation can also reuse the standard primary location
+    # when PS has pinned all the legacy images. Keep the archive immutable.
+    if primary!='primary':
+        slots.append(cache/'primary'/'InputContext.dll')
+        # On migrated installations PS can pin the archive path plus every
+        # legacy image until exit. Keep a single bounded handoff slot.
+        slots.append(cache/'handoff'/'InputContext.dll')
     for library in slots:
         plain_path(library)
         if library.exists() and library.read_bytes()==content:
@@ -37,7 +47,7 @@ def _context_library(cache, content):
             os.replace(temporary,library)
         except PermissionError as exc:
             # Windows keeps the previous image mapped while PS is running.
-            if library==slots[0] and getattr(exc,'winerror',None) in (5,32):
+            if library!=slots[-1] and getattr(exc,'winerror',None) in (5,32):
                 continue
             raise
         finally:
@@ -50,6 +60,7 @@ def _context_library(cache, content):
 class NativeImeContext:
     def __init__(self,user,frame_host=None):
         self.user=user;self.hooks={};self.extra_hooks={};self.controls={};self.library=None
+        self.library_retry_at=0
         self.frame_host=frame_host;self.frame_bindings={};self.frame_rejected={}
         self.user.RegisterWindowMessageW.argtypes=[W.LPCWSTR];self.user.RegisterWindowMessageW.restype=W.UINT
         self.user.GetPropW.argtypes=[W.HWND,W.LPCWSTR];self.user.GetPropW.restype=W.HANDLE
@@ -110,8 +121,14 @@ class NativeImeContext:
         if sample.get('state')=='outside':return None
         # Both sent focus notifications and queued input stay in the PS UI thread.
         if self.library is None:
+            if time.monotonic()<self.library_retry_at:
+                raise RuntimeError('PS输入保护组件被占用或拒绝访问，稍后自动重试')
             content=(resource_root()/'native/InputContext.dll').read_bytes()
-            library=_context_library(runtime_dir()/'input-context',content)
+            try:
+                library=_context_library(runtime_dir()/'input-context',content)
+            except PermissionError:
+                self.library_retry_at=time.monotonic()+5
+                raise
             self.library=ctypes.WinDLL(str(library))
         identity=tuple(sample['identity'])
         if identity not in self.hooks:

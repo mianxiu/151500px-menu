@@ -26,6 +26,7 @@ from .shared_gradient_map import SharedMapHost, SharedMapIpc, SharedMapNotSent, 
 
 TITLE = "151500px-menu - Actions"
 MAX_CONTEXT_PACKET_BYTES = 256 * 1024
+TAB_QUEUE_DEADLINE_MS = 1000  # tabQueueDeadlineMs in FrameKeyProtocol.h
 
 
 def window_transition(method):
@@ -223,6 +224,7 @@ class Desktop:
         self.settings = settings or dict(DEFAULTS)
         self.runtime = Path(runtime) if runtime else runtime_dir()
         self.target = self.hwnd = None
+        self.layer_tab_stage = None
         self.visible = False
         self.hold_active = False
         self.menu_tools_active = False
@@ -596,6 +598,8 @@ class Desktop:
                             self.notify({'action':'layer.move.cancel','params':{'epoch':epoch}})
                     if self.input_language:self.input_language.click(event['hwnd'],event['root'])
                     if self.input_focus:self.input_focus.click(event['hwnd'],event['root'],event.get('input_epoch'))
+                elif event.get('type') == 'layer.tab':
+                    self.notify({'action':'layer.tab','params':event})
                 elif event.get('type') == 'text.thumbnail':
                     logging.info('Native text thumbnail consumed: %s',event['identity'])
                     self.notify({'action':'text.thumbnail','params':event})
@@ -950,6 +954,7 @@ class Desktop:
                     self.graphics=event.get('graphics',{})
                     logging.info('Menu graphics: %s',self.graphics)
                 elif event.get('type') == 'action':
+                    if self.layer_tab_stage and event.get('session')==self.layer_tab_stage[1]:continue
                     log=logging.debug if event['action']=='mask.preview.update' else logging.info
                     log('Dear ImGui menu action: %s', event['action'])
                     self.notify({'action':event['action'], 'menu_epoch':event.get('session',self.menu_epoch),
@@ -1855,6 +1860,8 @@ class Desktop:
                 panel_target=None
                 with self.window_lock:
                     scoped = self._scope()
+                    if self.layer_tab_stage and (not scoped or self.target!=self.layer_tab_stage[3]):
+                        self._discard_layer_tab()
                     if scoped:
                         self._refresh_document_name()
                     if not self.visible and self.panel_context and self._is_photoshop(self.gui.GetForegroundWindow()):
@@ -1904,6 +1911,7 @@ class Desktop:
 
     @window_transition
     def apply_settings(self, settings):
+        self._discard_layer_tab()
         ime_changed=(self.settings.get('enabled',True)!=settings.get('enabled',True) or
             self.settings.get('ime_hook',True)!=settings.get('ime_hook',True))
         self.settings = settings
@@ -1998,7 +2006,8 @@ class Desktop:
             logging.debug('Photoshop layer tooltip unavailable',exc_info=True)
 
     @window_transition
-    def _open(self, context=False, hold=False, origin=None, _inspection=None, keyboard_anchor=False, clipboard_only=False, *, activate=True, trigger_tick=0):
+    def _open(self, context=False, hold=False, origin=None, _inspection=None, keyboard_anchor=False, clipboard_only=False, *, activate=True, trigger_tick=0, stage_panel=0):
+        self._discard_layer_tab()
         open_started = time.perf_counter()
         shape_not_before_ms = int(time.time()*1000) + 40 if hold else None
         import win32api
@@ -2060,10 +2069,17 @@ class Desktop:
             scale = (monitor_dpi(monitor) or u.GetDpiForWindow(root) or 96) / 96
         if off_host_key:
             cursor = keyboard_menu_anchor(cursor,rect,work)
-        panel = _inspection['panel'] if _inspection else (
-            self.panel_context.snapshot(hwnd) if self.panel_context and not clipboard_only and not off_host_key else {'kind': 'generic'})
+        if stage_panel:
+            panel=PanelContext.result('layers','pending-tab',stage_panel)
+        elif _inspection:
+            panel=_inspection['panel']
+        else:
+            panel=self.panel_context.snapshot(hwnd) if self.panel_context and not clipboard_only and not off_host_key else {'kind':'generic'}
         self.menu_layer_context=None
-        if self.layer_context_provider and not clipboard_only and panel.get('kind')!='home':
+        if stage_panel:
+            from .layer_context import unavailable
+            self.menu_layer_context=unavailable()
+        elif self.layer_context_provider and not clipboard_only and panel.get('kind')!='home':
             from .layer_context import fresh,unavailable
             self.menu_layer_context=dict(self.layer_context) if fresh(self.layer_context) else unavailable()
         self.menu_context_pending=None
@@ -2075,7 +2091,7 @@ class Desktop:
                      and not panel.get('input_focused') and not cached.get('layer_ids'))
         text_only=(not menu_read and panel.get('kind') in ('generic','canvas','layers') and cached.get('kind')=='smart'
                    and not cached.get('locked') and len(cached.get('layer_ids',[]))==1)
-        if self.menu_context_requester and (menu_read or canvas_read or text_only):
+        if not stage_panel and self.menu_context_requester and (menu_read or canvas_read or text_only):
             # Reserve an identity-protected refresh, but do not touch UXP files
             # before showing. Windows read-sharing retries run on the existing
             # layer monitor, outside the window/input lock.
@@ -2100,7 +2116,7 @@ class Desktop:
         anchor, editor_right = bounds[2]//2, False
         if hold:
             home = panel.get('kind') == 'home'
-            color_editor = self.color_editor_active or bool(menu_read and self.menu_context_pending)
+            color_editor = self.color_editor_active or bool(stage_panel or menu_read and self.menu_context_pending)
             right_inset = (self.canvas_pie_right_inset or self.pie_right_inset
                            if panel.get('kind') == 'canvas' else self.pie_right_inset)
             bounds, anchor, editor_right = pie_layout(rect, work, cursor, scale, home=home, color_editor=color_editor,
@@ -2150,15 +2166,41 @@ class Desktop:
         self.preview_hint_anchor=[bounds[0]+anchor,
             round(bounds[1]+bounds[3]*.5)]
         activate=activate and not bool(_inspection)
-        show_popup(self.gui,self.hwnd,root,bounds,activate=activate)
-        self.visible = True
-        self.restore_pending = False
-        if not clipboard_only:self.preview_pending_feedback()
-        try:
-            if activate:self.gui.SetForegroundWindow(self.hwnd)
-        except Exception:
-            pass
-        self._native_config()
+        if stage_panel:
+            # Render the actual radial once. No active popup, input, cached
+            # capabilities or layer request until PS confirms this exact Tab.
+            self.layer_tab_stage=(trigger_tick,self.menu_epoch,self.hwnd,root,stage_panel)
+            self.gui.EnableWindow(self.hwnd,False)
+            if self.gui.IsWindowEnabled(self.hwnd):raise RuntimeError('Tab preview still interactive')
+        # A cross-thread owner joins PS's input queue. Attach only after the
+        # edit has drained, otherwise even SWP_NOACTIVATE waits for PS.
+        # Enter/Esc immediately followed by Tab is already owned by the
+        # ordinary hold path. PS may still be finishing that preceding key.
+        finishing=bool(not stage_panel and hold and not activate and trigger_tick and
+                       panel.get('input_focused') and panel.get('kind')=='text' and
+                       self.settings.get('shortcuts',{}).get('toggle')=='tab')
+        if finishing:
+            self.gui.EnableWindow(self.hwnd,False)
+            try:
+                show_popup(self.gui,self.hwnd,0,bounds,activate=False)
+                self.gui.SetWindowLong(self.hwnd,c.GWL_HWNDPARENT,root)
+                if self.gui.GetWindow(self.hwnd,4)!=root or self._workspace_root(self.gui.GetForegroundWindow())!=root:
+                    raise RuntimeError('Photoshop 焦点已改变，已取消唤出')
+            except Exception:
+                self.gui.ShowWindow(self.hwnd,0)
+                raise
+            finally:self.gui.EnableWindow(self.hwnd,True)
+        else:
+            show_popup(self.gui,self.hwnd,0 if stage_panel else root,bounds,activate=activate)
+        if not stage_panel:
+            self.visible = True
+            self.restore_pending = False
+            if not clipboard_only:self.preview_pending_feedback()
+            try:
+                if activate:self.gui.SetForegroundWindow(self.hwnd)
+            except Exception:
+                pass
+            self._native_config()
         logging.info('Menu shown: hwnd=%s foreground=%s target=%s', self.hwnd, self.gui.GetForegroundWindow(), hwnd)
         if hold:logging.info('Caps placement: cursor=%s centre=%s work=%s bounds=%s dpi=%s editor_right=%s',
                              cursor,self.preview_hint_anchor,work,bounds,round(scale*96),editor_right)
@@ -2414,6 +2456,111 @@ class Desktop:
                 self._native_config()
 
     @window_transition
+    def _discard_layer_tab(self, stage=None):
+        current=getattr(self,'layer_tab_stage',None)
+        if not current or stage is not None and stage!=current:return
+        self.layer_tab_stage=None
+        if current[1:3]==(self.menu_epoch,self.hwnd) and self.gui.IsWindow(self.hwnd):
+            try:self.gui.ShowWindow(self.hwnd,0)
+            finally:self.gui.EnableWindow(self.hwnd,True)
+
+    def _layer_tab_current(self,event):
+        root,panel,tick=event['root'],event['panel'],event['tick']
+        if (not self.input_focus or not self.panel_context or self.visible or self.hold_active or
+                self.preview_input_guard or self.menu_tools_active or self.typeset_open or self.stop.is_set() or
+                not self.settings.get('enabled') or not self.settings.get('ime_hook',True) or
+                self.settings['shortcuts']['toggle']!='tab' or
+                self._workspace_root(self.gui.GetForegroundWindow())!=root or
+                self.input_focus.native_epoch!=event['epoch']):return False
+        sample=self.input_focus.native_sample()
+        if (not sample.get('workspace') or sample.get('blocked') or sample.get('root')!=root or
+                self.gui.GetClassName(panel)!='PSViewC' or self.gui.GetAncestor(panel,3)!=root or
+                not self.gui.IsWindowVisible(panel) or not self.gui.IsWindowEnabled(panel)):return False
+        get=self.input_focus.user.GetPropW
+        ctrl=get(root,'PhotoshopMenu.InputContext.Window.v1')
+        if (not ctrl or get(ctrl,'PhotoshopMenu.InputContext.Owner.v1')!=os.getpid() or not self.frame_host or
+                get(ctrl,'PhotoshopMenu.Tab.EditHost.v2')!=self.frame_host):return False
+        identity=event['identity']
+        if event['phase']==1:
+            return (0<=self._windows_tick()-tick<=TAB_QUEUE_DEADLINE_MS and sample.get('focus')==identity and sample.get('class')=='Edit' and
+                    self.gui.GetParent(identity)==panel and self.gui.GetDlgCtrlID(identity) in (6093,6097,6092,6037,6038))
+        # PS must have posted inside its queue window. Once it has done so,
+        # validate the age of the receipt independently on both sides of the
+        # owner change. A slow SetWindowLong cannot extend either deadline.
+        stamp=get(ctrl,'PhotoshopMenu.Tab.Tick.v1')
+        epoch=get(ctrl,'PhotoshopMenu.Tab.PressEpoch.v2')
+        return (event['phase']==2 and sample.get('focus')==panel and sample.get('state')!='input' and
+                stamp and 0<=stamp-tick<=TAB_QUEUE_DEADLINE_MS and 0<=self._windows_tick()-stamp<=250 and epoch and
+                get(ctrl,'PhotoshopMenu.Tab.PressId.v2')==identity and
+                get(ctrl,'PhotoshopMenu.Tab.LayerTick.v1')==identity and
+                get(ctrl,'PhotoshopMenu.Tab.PressTime.v2')==tick and
+                get(ctrl,'PhotoshopMenu.Tab.PressFocus.v2')==panel and
+                get(ctrl,'PhotoshopMenu.FrameKey.Current.v1')==epoch and
+                get(ctrl,'PhotoshopMenu.Tab.PressId.v2')==identity)
+
+    @window_transition
+    @per_monitor_dpi
+    def layer_tab(self,event):
+        tick,phase=event['tick'],event['phase']
+        stage=self.layer_tab_stage
+        if stage and stage[0]!=tick:
+            if not phase or stage[0]>tick:return
+            self._discard_layer_tab()
+            stage=None
+        try:
+            if not phase or not self._layer_tab_current(event):
+                if stage:self._discard_layer_tab(stage)
+                return
+            # Inline rename can own IME candidates. Start rendering it only
+            # on the DLL's confirmation, still before joining PS's queue.
+            if not stage and self.hwnd and self.menu_context_requester and not self.gui.IsWindowVisible(self.hwnd):
+                self._open(hold=True,origin=event['cursor'],activate=False,trigger_tick=tick,stage_panel=event['panel'])
+                stage=self.layer_tab_stage
+                if phase==1:
+                    timer=threading.Timer(max(.001,(tick+TAB_QUEUE_DEADLINE_MS-self._windows_tick())/1000),self._discard_layer_tab,(stage,))
+                    timer.daemon=True
+                    timer.start()
+            if phase==1:
+                return
+            if stage:
+                if (stage!=(tick,self.menu_epoch,self.hwnd,event['root'],event['panel']) or
+                        self.gui.GetWindow(self.hwnd,4) or not self.gui.IsWindowVisible(self.hwnd)):
+                    self._discard_layer_tab(stage)
+                    return
+                panel=self.panel_context.snapshot(event['root'])
+                if panel.get('input_focused') or not self._layer_tab_current(event):
+                    self._discard_layer_tab(stage)
+                    return
+                if panel.get('kind')!='layers':
+                    self._discard_layer_tab(stage)
+                    stage=None
+            if stage:
+                import win32con
+                self.gui.SetWindowLong(self.hwnd,win32con.GWL_HWNDPARENT,event['root'])
+                if self.gui.GetWindow(self.hwnd,4)!=event['root'] or not self._layer_tab_current(event):
+                    self._discard_layer_tab(stage)
+                    return
+                self.gui.EnableWindow(self.hwnd,True)
+                if not self.gui.IsWindowEnabled(self.hwnd):raise RuntimeError('Tab activation failed')
+                self.layer_tab_stage=None
+                self.visible=self.hold_active=True
+                self.restore_pending=False
+                self.opening_menu=None
+                self.menu_context_pending={'epoch':self.menu_epoch,'unpublished':True,'deadline':time.monotonic()+10,
+                                           'shape_not_before_ms':int(time.time()*1000)+40}
+                self.menu_context_delivery={'phase':'queued','epoch':self.menu_epoch}
+                self.layer_wake.set()
+                self.preview_pending_feedback()
+                self._native_config()
+            else:
+                self.hold_begin(cursor=event['cursor'],trigger_tick=tick)
+            self.hold_pin()
+            logging.info('Layer Tab confirmed: staged=%s elapsed=%sms',bool(stage),self._windows_tick()-tick)
+        except Exception:
+            self._discard_layer_tab()
+            raise
+
+    @window_transition
     def recover_tab(self, cursor=None, *, input_guard=None, trigger_tick=0):
         # PS consumed the down. There is no hook release to wait for. Open
         # and pin under one lock, without replacing a newer menu or drag.
@@ -2494,6 +2641,7 @@ class Desktop:
 
     @window_transition
     def hide(self, restore=True, *, menu_request=0):
+        if not menu_request:self._discard_layer_tab()
         if menu_request and (not self.visible or self.opening_menu != (menu_request, self.menu_epoch)):
             return {"message": "已忽略旧菜单事件"}
         self.opening_menu = None

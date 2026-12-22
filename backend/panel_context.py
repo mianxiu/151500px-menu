@@ -325,7 +325,13 @@ class PanelContext:
             if focused != 'text':
                 kind, source, hwnd = clicked_kind, 'last-click', clicked[0]
         hovered, hovered_kind = self.hover_window(root)
-        if hovered:
+        # Tab can finish the edit without moving the pointer. Its old
+        # numeric field no longer owns keyboard focus.
+        if (hovered and hovered_kind=='text' and focused=='layers' and
+                self.gui.GetParent(hovered)==focus and self.gui.GetClassName(hovered)=='Edit' and
+                self.gui.GetDlgCtrlID(hovered) in (6093,6097,6092,6037,6038)):
+            kind,source,hwnd=focused,'keyboard-focus',focus
+        elif hovered:
             kind, source, hwnd = hovered_kind, 'hover', hovered
         # Home can be shown even with documents open, and floating palettes
         # can remain above it. Visible Home wins over retained editor context.

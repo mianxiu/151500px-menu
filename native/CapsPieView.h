@@ -624,7 +624,7 @@ static void drawCapsBar() {
         const auto& mask=shapeEditor.maskBounds;
         const auto& paint=shapeEditor.bounds;
         const bool attached=!IsRectEmpty(&mask) && !IsRectEmpty(&paint);
-        const float right=attached?paint.right:holdRows[1].left-quickGroupGap*scale;
+        const float right=attached?paint.right:!IsRectEmpty(&mask)?mask.right:holdRows[1].left-quickGroupGap*scale;
         const bool inlineSmart=attached && mask.right<paint.right;
         const bool belowMask=!IsRectEmpty(&mask) && std::abs(mask.right-right)<=1;
         const float top=inlineSmart?std::round((mask.top+mask.bottom-h)*.5f):

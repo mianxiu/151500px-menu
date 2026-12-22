@@ -268,30 +268,151 @@ static bool tabWorkspaceForeground(HWND fg) {
     return GetClassNameW(fg,name,64)>0 &&
         (wcscmp(name,L"OWL.DocumentWindow")==0 || wcscmp(name,L"OWL.Dock")==0);
 }
+// PS can select a different layer without releasing its numeric edit. Move
+// focus on the PS thread before it dispatches that list click. Leave the
+// actual mouse message and Tab navigation inside fields untouched.
+static void finishLayerNumberOnClick(const MSG& m) {
+    if(m.message!=WM_LBUTTONDOWN || !control || !frameHost || !m.hwnd ||
+       GetPropW(frameHost,tabLayerClickProp)!=frameHost ||
+       reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,frameOwnerProp))!=ownerId ||
+       !tabWorkspaceForeground(GetForegroundWindow()) || canvasTextEditing || entryPending ||
+       compositionActive || candidateLists || frameKeyOwned || GetCapture() || changing)return;
+    const HWND edit=GetFocus();
+    if(!edit || GetParent(edit)!=m.hwnd || GetWindowThreadProcessId(m.hwnd,nullptr)!=GetCurrentThreadId())return;
+    wchar_t name[16]{};
+    if(!GetClassNameW(edit,name,16) || wcscmp(name,L"Edit") || !frameLayerList(m.hwnd))return;
+    const int id=GetDlgCtrlID(edit);
+    if(id!=6093 && id!=6097 && id!=6092 && id!=6037 && id!=6038)return;
+    if(GetDlgItem(m.hwnd,id)!=edit || !IsWindowEnabled(m.hwnd) || WindowFromPoint(m.pt)!=m.hwnd)return;
+    // Only the row area, excluding the fill strip and footer buttons.
+    HWND bar=GetDlgItem(m.hwnd,6098);
+    if(!bar)bar=GetDlgItem(m.hwnd,6094);
+    if(!bar)bar=GetDlgItem(m.hwnd,6039);
+    RECT rows{};
+    if(!bar || !GetWindowRect(bar,&rows) || m.pt.y<rows.top || m.pt.y>=rows.bottom || compositionBusy(edit))return;
+    for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,VK_CAPITAL})
+        if(GetKeyState(vk)&0x8000)return;
+    if(GetFocus()==edit && tabWorkspaceForeground(GetForegroundWindow()))SetFocus(m.hwnd);
+}
+// Wait for non-input approval of the list after PS commits the focused
+// edit. Never replay Tab or inject Enter into a subsequent window.
+static HWND tabLayerTarget=nullptr;
+static ULONGLONG tabLayerTick=0,tabLayerEpoch=0,tabRequestId=0;
+static POINT tabLayerPoint{};
+// Only this PS thread writes these properties. Clear the commit marker before
+// updating the payload so a late reader cannot join two different presses.
+static bool postTab(HWND focus,POINT pt,ULONGLONG tick,bool layer){
+    const auto id=++tabRequestId;
+    const auto token=reinterpret_cast<HANDLE>(ULONG_PTR(id));
+    RemovePropW(control,tabPressIdProp);
+    if(!SetPropW(control,tabPressFocusProp,focus) ||
+       !SetPropW(control,tabPressEpochProp,reinterpret_cast<HANDLE>(frameInputEpoch)) ||
+       !SetPropW(control,tabPressXProp,tabCoordinate(pt.x)) ||
+       !SetPropW(control,tabPressYProp,tabCoordinate(pt.y)) ||
+       !SetPropW(control,tabPressTimeProp,reinterpret_cast<HANDLE>(tick)) ||
+       !SetPropW(control,tabFallbackTickProp,reinterpret_cast<HANDLE>(GetTickCount64())) ||
+       (layer && !SetPropW(control,tabLayerTickProp,token)) ||
+       !SetPropW(control,tabPressIdProp,token))return false;
+    return PostMessageW(frameHost,tabFallbackMessage,WPARAM(id),reinterpret_cast<LPARAM>(control))!=FALSE;
+}
+static void cancelLayerTab(){
+    if(tabLayerTarget && control)KillTimer(control,3);
+    tabLayerTarget=nullptr;tabLayerTick=tabLayerEpoch=0;
+}
+static bool layerTabEnabled(){
+    return frameHost && control && GetPropW(frameHost,tabLayerClickProp)==frameHost &&
+        reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,frameOwnerProp))==ownerId &&
+        tabWorkspaceForeground(GetForegroundWindow()) && !canvasTextEditing && !entryPending &&
+        !compositionActive && !candidateLists && !changing && !frameKeyOwned && !GetCapture();
+}
+static void dispatchLayerTab(){
+    HWND panel=tabLayerTarget;
+    if(!panel)return;
+    const bool armed=frameHost && reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,tabPreparedTickProp))==tabLayerTick;
+    if(GetTickCount64()-tabLayerTick>(armed?tabQueueDeadlineMs:tabLayerDeadlineMs) || frameInputEpoch!=tabLayerEpoch ||
+       !layerTabEnabled() || GetFocus()!=panel ||
+       !IsWindowEnabled(panel) || !frameLayerList(panel)){
+        cancelLayerTab();return;
+    }
+    if(GetPropW(frameHost,tabFallbackFocusProp)!=panel)return;
+    bool allowed=false;
+    if(!frameNonInput(&allowed,true) || !allowed)return;
+    // PostMessage failure means no message was queued. Only retry the
+    // notification in that case, never repeat SetFocus or the original key.
+    if(tabLayerTarget==panel && frameInputEpoch==tabLayerEpoch && GetFocus()==panel &&
+       postTab(panel,tabLayerPoint,tabLayerTick,true))cancelLayerTab();
+}
+static bool finishLayerEditOnTab(HWND edit,ULONGLONG tick,POINT pt){
+    wchar_t name[16]{};
+    if(!GetClassNameW(edit,name,16) || wcscmp(name,L"Edit") || !layerTabEnabled() ||
+       !IsWindowVisible(edit) || !IsWindowEnabled(edit) ||
+       GetWindowThreadProcessId(edit,nullptr)!=GetCurrentThreadId())return false;
+    const HWND panel=GetParent(edit);
+    if(!panel || !frameLayerList(panel) || !IsWindowEnabled(panel))return false;
+    const int id=GetDlgCtrlID(edit);
+    const bool numeric=id==6093 || id==6097 || id==6092 || id==6037 || id==6038;
+    // Inline rename has a transient id. Exclude the search strip and combo boxes.
+    HWND bar=GetDlgItem(panel,6098);
+    if(!bar)bar=GetDlgItem(panel,6094);
+    if(!bar)bar=GetDlgItem(panel,6039);
+    RECT rows{},field{};
+    if(!bar || !GetWindowRect(bar,&rows) || !GetWindowRect(edit,&field) ||
+       (numeric ? GetDlgItem(panel,id)!=edit : field.top<rows.top || field.bottom>rows.bottom) ||
+       compositionBusy(edit) || GetFocus()!=edit)return false;
+    SetFocus(panel);
+    if(GetFocus()!=panel || !layerTabEnabled() || !SetTimer(control,3,12,nullptr))return true;
+    tabLayerTarget=panel;tabLayerTick=tick;tabLayerEpoch=frameInputEpoch;tabLayerPoint=pt;
+    dispatchLayerTab();
+    return true;
+}
 // A missed bare Tab hides the toolbar as well as the palettes. Shift+Tab
 // restores only the palettes. Stop the original message before PS handles it.
 static bool takeMissedTab(const MSG& message) {
     if(message.wParam!=VK_TAB)return false;
-    if(message.message==WM_KEYUP){
+    if(message.message==WM_KEYUP || message.message==WM_SYSKEYUP){
         const bool owned=tabFallbackHeld;
         tabFallbackHeld=false;
         return owned;
     }
-    if(message.message!=WM_KEYDOWN)return false;
+    if(message.message!=WM_KEYDOWN && message.message!=WM_SYSKEYDOWN)return false;
     if(message.lParam&0x40000000L)return tabFallbackHeld;
     tabFallbackHeld=false;
+    if(message.message==WM_SYSKEYDOWN)return false;
     if(!frameHost || !control || !tabFallbackMessage || !message.hwnd ||
        !tabWorkspaceForeground(GetForegroundWindow()) || GetFocus()!=message.hwnd ||
-       GetPropW(frameHost,tabFallbackFocusProp)!=message.hwnd ||
        reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,frameOwnerProp))!=ownerId)return false;
     for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,VK_CAPITAL})
         if(GetKeyState(vk)&0x8000)return false;
-    bool allowed=false;
-    if(!frameNonInput(&allowed,true) || !allowed || compositionActive || candidateLists)return false;
     const auto tick=GetTickCount64();
-    if(!tick || DWORD(tick-message.time)>250 || keyClaimedRecently(VK_TAB,tick,message.time,true) || !capsClaimView)return false;
-    if(!SetPropW(control,tabFallbackTickProp,reinterpret_cast<HANDLE>(ULONG_PTR(tick))))return false;
-    tabFallbackHeld=PostMessageW(frameHost,tabFallbackMessage,WPARAM(tick),reinterpret_cast<LPARAM>(control))!=FALSE;
+    const bool mapped=GetPropW(frameHost,tabLayerClickProp)==frameHost;
+    // The mapping is not authority to take text or an IME candidate.
+    if(canvasTextEditing || entryPending || compositionActive || candidateLists || compositionBusy(message.hwnd))return false;
+    const DWORD age=DWORD(tick-message.time);
+    if(!tick || age>tabQueueDeadlineMs || age>=tick)return tabFallbackHeld=mapped;
+    // PS can spend more than 250 ms applying the preceding digits. Only
+    // extend an exact passed down still armed by the hook for this parent.
+    const bool delayed=age>250;
+    if(delayed && (!mapped || !message.time ||
+       reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,tabPreparedTickProp))!=tick-age ||
+       GetPropW(frameHost,tabFallbackFocusProp)!=GetParent(message.hwnd)))return tabFallbackHeld=mapped;
+    if(!capsClaimView)keyClaimedRecently(VK_TAB,tick,message.time,true);
+    const auto decision=lookupKeyClaim(capsClaimView,VK_TAB,message.time,tick,delayed);
+    if(delayed && decision!=2)return tabFallbackHeld=mapped;
+    // The low-level hook deliberately passes Edit messages to this thread.
+    // A consumed key (1) must never commit a second time.
+    if(mapped && capsClaimView && decision!=1 &&
+       finishLayerEditOnTab(message.hwnd,tick-age,message.pt))return tabFallbackHeld=true;
+    if(decision==1)return tabFallbackHeld=true;
+    wchar_t name[32]{};
+    if(GetClassNameW(message.hwnd,name,32) && (!wcscmp(name,L"Edit") || !wcscmp(name,L"ComboBox") ||
+       !wcscmp(name,L"RichEdit20W") || !wcscmp(name,L"RichEdit50W")))return false;
+    if(decision || !capsClaimView)return tabFallbackHeld=mapped;
+    bool allowed=false;
+    if(GetPropW(frameHost,tabFallbackFocusProp)!=message.hwnd ||
+       !frameNonInput(&allowed,true) || !allowed || compositionActive || candidateLists)return tabFallbackHeld=mapped;
+    // Once confirmed, never leak Photoshop's hide-panels key on a failed post.
+    tabFallbackHeld=true;
+    postTab(message.hwnd,message.pt,tick-age,false);
     return tabFallbackHeld;
 }
 static void frameEnd(bool restore,bool released=false) {
@@ -329,7 +450,9 @@ static bool frameKeyboard(int code,WPARAM key,LPARAM data,DWORD messageTime=DWOR
 }
 static bool configureFrameHost(HWND host) {
     if(host==frameHost){if(host && !capsClaimView)openCapsClaimView();return true;}
+    cancelLayerTab();
     tabFallbackHeld=false;
+    RemovePropW(control,tabEditHostProp);
     if(!host){frameEnd(true);closeCapsClaimView();frameHost=nullptr;SetPropW(control,frameHostProp,nullptr);return true;}
     wchar_t name[64]{};GetClassNameW(host,name,64);
     if(wcscmp(name,frameEndpointClass)!=0 || reinterpret_cast<ULONG_PTR>(GetPropW(host,frameOwnerProp))!=ownerId)return false;
@@ -338,5 +461,6 @@ static bool configureFrameHost(HWND host) {
     keyMissedMessage=RegisterWindowMessageW(keyMissedName);
     tabFallbackMessage=RegisterWindowMessageW(tabFallbackName);
     if(!frameBeginMessage || !frameCommitMessage || !frameRestoreMessage)return false;
+    if(tabFallbackMessage)SetPropW(control,tabEditHostProp,host);
     frameHost=host;openCapsClaimView();SetPropW(control,frameRootProp,root);SetPropW(control,frameHostProp,host);SetPropW(control,frameCurrentProp,reinterpret_cast<HANDLE>(frameInputEpoch));return true;
 }

@@ -1483,6 +1483,11 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
                 action = action['action']
                 if 'menu_epoch' in event_args and (not app.desktop or event_args['menu_epoch'] != app.desktop.menu_epoch):
                     return
+            if action=='layer.tab':
+                async with app.panel_lock:
+                    if app.desktop and not app.closing and not app.updating and not app.stability.active:
+                        await asyncio.to_thread(app.desktop.layer_tab,event_args['params'])
+                return
             mapping = {"toggle": "panel.toggle", "context": "panel.context", "open": "panel.open", "hide": "panel.hide", "dismiss": "panel.dismiss", "hold_begin": "panel.hold_begin", "hold_release": "panel.hold_release", "hold_cancel": "panel.hold_cancel", "control": "control.open", "quit": "service.quit"}
             mapping['service.restart'] = 'service.restart'
             mapping['hold_pin'] = 'panel.hold_pin'

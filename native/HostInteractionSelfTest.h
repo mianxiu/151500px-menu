@@ -1197,6 +1197,17 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             MenuToolsPanel editor;std::strcpy(editor.draft,"Draft Font sample suffix");
             editor.selectionStart=6;editor.selectionEnd=17;editor.scopeSupported=true;
             if(editor.chosenFontSample()!=L"Font sample")throw std::runtime_error("Font menu preview did not use the selected draft text");
+            {
+                FontSampleRaster raster;
+                std::vector<unsigned char> bold,regular,psBold,psRegular;
+                auto render=[&](const wchar_t* id,std::vector<unsigned char>& pixels){
+                    return raster.render(id,L"Hello 123",280,84,48,pixels)==FontSampleRaster::Result::pixels;
+                };
+                if(render(L"Noto-Sans-SC-Bold",bold) && render(L"Noto-Sans-SC",regular) &&
+                   (!render(L"NotoSansSC-Bold",psBold) || !render(L"NotoSansSC-Regular",psRegular) ||
+                    bold!=psBold || regular!=psRegular || psBold==psRegular))
+                    throw std::runtime_error("Photoshop variable face name lost its preview weight");
+            }
             const std::vector<std::pair<std::string,std::string>> faces={{"Regular","ArialMT"},{"Bold","Arial-BoldMT"}};
             std::array<ImVec2,2> centers{};bool first=true;int hovered=-1,picked=-1;
             float sampleWindowWidth=280*scale;
@@ -1640,6 +1651,16 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 std::snprintf(t.grouping,sizeof(t.grouping),"1，2，3，4");
                 if(t.computeLocalSplitRanges()!=std::vector<std::array<int,2>>{{1,6},{7,12}})
                     throw std::runtime_error("Split preview disagreed with trailing blank line groups");
+                t.grouping[0]=0;
+                t.sourceDisplay="\xEF\xBB\xBF\nAlpha Alpha\n\xE3\x80\x80\xC2\xA0";
+                std::snprintf(t.draft,sizeof(t.draft),"%s",t.sourceDisplay.c_str());
+                t.findSourceOrigins.clear();t.findOriginAnchor.clear();
+                t.draftBoxSize={60,300};t.boxFontPixels=14;t.docPxPerPt=1;
+                t.styleDraft={};t.styleDraft.set("size",{4,9},14);t.styleDraft.set("size",{10,15},16);
+                if(!t.computeLocalSplitRanges().empty() || !t.breakWrappedLinesForSplit() ||
+                   t.computeLocalSplitRanges()!=std::vector<std::array<int,2>>{{4,9},{10,15}} ||
+                   t.findSourceOrigins.size()!=17 || t.findSourceOrigins[8]!=8)
+                    throw std::runtime_error("Split should rebuild current wrapped rows and skip Unicode blank paragraphs");
             }
             // The split inputs must use the same shaped glyphs for paint, caret and edits.
             const auto priorGroupStyles=editor.styleDraft;
@@ -1979,8 +2000,9 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                style.at("alignments")!=Json({"inherit","right"}) || style.at("mode")!="tags" || style.at("radius")!=18)
                 throw std::runtime_error("Table columns or tag appearance did not round-trip");
             ImGui::ClearActiveID();editor.selectTableCell(0,false);boxFrame();
+            editor.localListRange={0,1};
             activateIcon(options,"##split-mode",0,"按行分组");
-            if(editor.textTab!=3 || !editor.tablePlaced)throw std::runtime_error("Starting split lost the table");
+            if(editor.textTab!=3 || editor.localListRange[0]>=0 || !editor.tablePlaced)throw std::runtime_error("Starting split lost the table or retained a list preview");
             activateIcon(options,"##split-mode",0,"按行分组");
             if(editor.textTab!=0)throw std::runtime_error("Ending split did not return to the text frame");
             if(!editor.tablePlaced || editor.cells[0][1]!="second")throw std::runtime_error("Changing text tools discarded the table");
@@ -3020,8 +3042,10 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     procedure(window,WM_APP+17,rightDockLayout,menuEpoch);io.AddMousePosEvent(-1000,-1000);numberFrame(ImGuiKey_None,false);
     const auto leftEdge=ImGui::GetMainViewport()->Pos.x;
     if(std::abs(pieCenter.x-leftEdge-200*scale)>1.f || holdRows[0].right>=pieCenter.x || holdRows[2].left<leftEdge ||
-       std::abs((holdRows[2].left+capsRows[6].right)*.5f-pieCenter.x)>1.f || capsRows[10].left<leftEdge ||
-       capsRows[10].right>=holdRows[1].left || quickRows[0].left<=holdRows[1].right)
+       std::abs((holdRows[2].left+capsRows[6].right)*.5f-pieCenter.x)>1.f || IsRectEmpty(&shapeEditor.maskBounds) ||
+       shapeEditor.maskBounds.left<=quickRows[6].right || capsRows[10].right!=shapeEditor.maskBounds.right ||
+       capsRows[10].top<shapeEditor.maskBounds.bottom || capsRows[10].right>leftEdge+ImGui::GetMainViewport()->Size.x ||
+       quickRows[0].left<=holdRows[1].right)
         throw std::runtime_error("Left-edge Caps changed the original control layout");
     shapePanelOpen=true;numberFrame(ImGuiKey_None,false);
     if(shapeEditor.bounds.left<=shapeModeBounds.right || shapeEditor.bounds.top>shapeModeBounds.top+1 || shapeEditor.bounds.bottom<=shapeModeBounds.top)
@@ -3087,6 +3111,20 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
        holdActionAt({(maskPanel.left+maskPanel.right)/2,(maskPanel.top+maskPanel.bottom)/2})!=100 ||
        holdActionAt({(smart.left+smart.right)/2,(smart.top+smart.bottom)/2})!=50)
         throw std::runtime_error("Mask and Smart Object placement, footer, or hit regions overlap");
+    const auto savedAnchor=pieAnchorX;
+    const auto savedSide=shapePanelRight;
+    for(bool paste:{false,true}){
+        shapePanelRight=true;pieAnchorX=int(230*scale);gradientClipboardAvailable=paste;
+        numberFrame(ImGuiKey_None,false);
+        const auto m=shapeEditor.maskBounds,b=capsRows[10];
+        if(!IsRectEmpty(&shapeEditor.bounds) || IsRectEmpty(&m) || IsRectEmpty(&b) ||
+           m.left<pieCenter.x+(menuQuickGroupOffset+menuQuickGroupMaxCount*figmaDisplayIconWidth)*scale ||
+           b.right!=m.right || b.top<m.bottom || (paste && (IsRectEmpty(&gradientPasteBounds) || gradientPasteBounds.bottom>m.top)) ||
+           holdActionAt({(m.left+m.right)/2,(m.top+m.bottom)/2})!=100 ||
+           holdActionAt({(b.left+b.right)/2,(b.top+b.bottom)/2})!=50)
+            throw std::runtime_error("Closed picker left the mask group on the wrong side of the Layers menu");
+    }
+    shapePanelRight=savedSide;pieAnchorX=savedAnchor;numberFrame(ImGuiKey_None,false);
     const POINT retiredMaskButton={(shapeModeBounds.left+shapeModeBounds.right)/2,
         LONG(shapeModeBounds.top-(menuControlHeight*.5f+menuCompactGap)*scale)};
     pointer(retiredMaskButton.x,retiredMaskButton.y);

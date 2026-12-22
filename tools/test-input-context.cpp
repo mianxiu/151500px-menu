@@ -575,6 +575,7 @@ int main(int argc,char** argv) {
                 check(takeMissedTab(tab),"Another Tab claim disabled fallback");
                 tab.message=WM_KEYUP;
                 check(takeMissedTab(tab),"Independent Tab release leaked");
+                check(PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"Independent Tab dispatch missing");
                 RemovePropW(host,tabFallbackFocusProp);
                 {
                     WNDCLASSW docClass{};docClass.lpfnWndProc=DefWindowProcW;docClass.hInstance=module;docClass.lpszClassName=L"OWL.DocumentWindow";RegisterClassW(&docClass);
@@ -615,6 +616,86 @@ int main(int argc,char** argv) {
             for(auto value:{std::pair<const wchar_t*,int>{L"ComboBox",2490},{L"ComboBox",2493},{L"Edit",6093},{L"Edit",6097},{L"ScrollBar",6098}})
                 fields[n++]=CreateWindowW(value.first,L"",WS_CHILD|WS_VISIBLE,0,0,10,10,palette,reinterpret_cast<HMENU>(INT_PTR(value.second)),module,nullptr);
             check(frameLayerList(list) && !canvasTarget(list),"Layers PSViewC confused with text canvas");
+            SetParent(fields[2],list);SetParent(fields[4],list);
+            MoveWindow(fields[4],90,25,10,65,TRUE);
+            BringWindowToTop(palette);BringWindowToTop(list);SetFocus(fields[2]);
+            MSG rowClick{list,WM_LBUTTONDOWN,MK_LBUTTON,0,GetTickCount(),{30,35}};
+            ClientToScreen(list,&rowClick.pt);
+            finishLayerNumberOnClick(rowClick);
+            check(GetFocus()==fields[2],"inactive Tab mapping moved focus");
+            SetPropW(host,tabLayerClickProp,host);
+            compositionActive=true;finishLayerNumberOnClick(rowClick);compositionActive=false;
+            check(GetFocus()==fields[2],"Layers click interrupted composition");
+            MSG headerClick=rowClick;headerClick.pt.y-=20;
+            finishLayerNumberOnClick(headerClick);
+            check(GetFocus()==fields[2],"Layers header moved focus");
+            finishLayerNumberOnClick(rowClick);
+            check(GetFocus()==list,"numeric edit retained focus on Layers row click");
+            {
+                CapsClaimShared claims{};
+                const auto previous=capsClaimView;
+                capsClaimView=&claims;
+                SetFocus(fields[2]);
+                MSG tab{fields[2],WM_KEYDOWN,VK_TAB,1,GetTickCount(),{-825,0}};
+                compositionActive=true;
+                check(!takeMissedTab(tab) && GetFocus()==fields[2] && !tabLayerTarget,"Tab interrupted Layers composition");
+                tab.message=WM_KEYUP;check(!takeMissedTab(tab),"composition Tab up consumed");
+                compositionActive=false;
+                tab.message=WM_KEYDOWN;
+                recordKeyClaim(&claims,VK_TAB,tab.time,GetTickCount64(),2);
+                check(takeMissedTab(tab) && GetFocus()==list && tabLayerTarget==list,"Tab did not leave opacity");
+                MSG request{};
+                check(!PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"Layers Tab opened before validation");
+                tabLayerTick-=215; // delayed permission, same focus and generation
+                SetPropW(host,tabFallbackFocusProp,list);
+                dispatchLayerTab();dispatchLayerTab();
+                check(PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE) &&
+                    !PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"Layers Tab dispatch count");
+                check(GetPropW(control,tabPressFocusProp)==list && GetPropW(control,tabPressEpochProp)==GetPropW(control,frameCurrentProp) &&
+                      GetPropW(control,tabPressXProp)==tabCoordinate(-825) && GetPropW(control,tabPressYProp)==tabCoordinate(0) &&
+                      reinterpret_cast<ULONG_PTR>(GetPropW(control,tabPressIdProp))==request.wParam,"Tab request lost its source");
+                tab.message=WM_KEYUP;
+                check(takeMissedTab(tab) && !takeMissedTab(tab),"Layers Tab release was not paired");
+                // Slow PS may only dequeue Tab after applying both digits.
+                // A matching panel alone must never authorize a late commit.
+                const auto delayed=GetTickCount64()-600;
+                SetFocus(fields[2]);tab.message=WM_KEYDOWN;tab.time=DWORD(delayed);
+                recordKeyClaim(&claims,VK_TAB,tab.time,delayed,2);
+                check(takeMissedTab(tab) && GetFocus()==fields[2],"unarmed late Tab committed");
+                SetPropW(host,tabPreparedTickProp,reinterpret_cast<HANDLE>(delayed+1));
+                check(takeMissedTab(tab) && GetFocus()==fields[2],"late Tab borrowed another press");
+                SetPropW(host,tabPreparedTickProp,reinterpret_cast<HANDLE>(delayed));
+                recordKeyClaim(&claims,VK_TAB,tab.time,delayed,1);
+                check(takeMissedTab(tab) && GetFocus()==fields[2],"consumed late Tab committed");
+                recordKeyClaim(&claims,VK_TAB,tab.time,delayed,2);
+                check(takeMissedTab(tab) && GetFocus()==list &&
+                    PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE) &&
+                    !PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"armed late Tab lost");
+                RemovePropW(host,tabPreparedTickProp);
+                tab.message=WM_KEYUP;check(takeMissedTab(tab),"late Tab release");
+                RemovePropW(host,tabFallbackFocusProp);
+                for(bool expired:{false,true}){
+                    SetFocus(fields[2]);tab.message=WM_KEYDOWN;tab.time=GetTickCount();
+                    check(takeMissedTab(tab) && tabLayerTarget==list,"delayed Tab setup");
+                    if(expired)tabLayerTick-=tabLayerDeadlineMs+1;
+                    else {SetFocus(edit);SetFocus(list);}
+                    SetPropW(host,tabFallbackFocusProp,list);
+                    dispatchLayerTab();
+                    check(!tabLayerTarget && !PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"stale Layers approval");
+                    RemovePropW(host,tabFallbackFocusProp);
+                    tab.message=WM_SYSKEYUP;check(takeMissedTab(tab),"Alt after Tab lost the release");
+                }
+                SetFocus(fields[2]);tab.message=WM_KEYDOWN;
+                check(takeMissedTab(tab),"second Tab failed");
+                SetFocus(edit);dispatchLayerTab();
+                check(!tabLayerTarget && GetFocus()==edit,"Layers Tab survived a focus change");
+                tab.message=WM_KEYUP;takeMissedTab(tab);
+                tab.hwnd=edit;tab.message=WM_KEYDOWN;
+                check(!takeMissedTab(tab) && GetFocus()==edit && !tabLayerTarget,"native text input intercepted");
+                tab.message=WM_KEYUP;check(!takeMissedTab(tab),"native text input up intercepted");
+                capsClaimView=previous;
+            }
+            RemovePropW(host,tabLayerClickProp);
             SetFocus(list);typeToolActive=true;SendMessageW(list,WM_LBUTTONDOWN,0,0);
             check(!canvasTextEditing && frameNonInput(),"type-tool Layers click entered canvas text editing");
             DestroyWindow(fields[4]);check(!frameLayerList(list),"incomplete Layers signature accepted");

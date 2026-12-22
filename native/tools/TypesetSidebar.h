@@ -784,6 +784,8 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
                 [&](size_t i){toggled=int(i);});
             if(toggled>=0){
                 directTextTool=-1;showCanvasSource=true;editingCanvasResult=false;
+                // Leave the selection-only list preview before changedText resets its tab.
+                localListRange={-1,-1};
                 if(splitActive && splitMode==toggled){
                     textTab=0;groupFields.clear();pendingGroupFields.clear();pendingGroupGeneration=-1;
                     changedText();

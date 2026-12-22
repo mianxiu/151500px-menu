@@ -4,6 +4,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <map>
@@ -21,17 +22,24 @@ class FontSampleRaster {
     Ptr<IDWriteFactory3> write;
     Ptr<IDWriteFontSet> fonts;
     Ptr<IDWriteFontCollection1> systemCollection;
-    std::shared_ptr<const std::unordered_map<std::wstring,UINT32>> postScriptIndex;
-    static std::shared_ptr<const std::unordered_map<std::wstring,UINT32>> sharedPostScriptIndex(IDWriteFontSet* fontSet){
+    struct FaceIndex {
+        std::unordered_map<std::wstring,UINT32> exact,preview;
+        void addPreview(const std::wstring& name,UINT32 index){
+            auto [entry,added]=preview.try_emplace(name,index);
+            if(!added && entry->second!=index)entry->second=UINT32_MAX;
+        }
+    };
+    std::shared_ptr<const FaceIndex> postScriptIndex;
+    static std::shared_ptr<const FaceIndex> sharedPostScriptIndex(IDWriteFontSet* fontSet){
         static std::mutex cacheLock;
         static UINT32 cachedCount=0;
-        static std::shared_ptr<const std::unordered_map<std::wstring,UINT32>> cached;
+        static std::shared_ptr<const FaceIndex> cached;
         const UINT32 total=fontSet->GetFontCount();
         // Warmup starts multiple workers together. Build the index only once.
         std::lock_guard guard(cacheLock);
         if(cached && cachedCount==total)return cached;
-        auto built=std::make_shared<std::unordered_map<std::wstring,UINT32>>();
-        built->reserve(total);
+        auto built=std::make_shared<FaceIndex>();
+        built->exact.reserve(total);
         for(UINT32 i=0;i<total;++i){
             Ptr<IDWriteLocalizedStrings> psNames;
             BOOL exists=FALSE;
@@ -44,7 +52,26 @@ class FontSampleRaster {
                 std::wstring ps(len+1,L'\0');
                 if(SUCCEEDED(psNames->GetString(j,ps.data(),len+1))){
                     ps.resize(len);
-                    built->try_emplace(std::move(ps),i);
+                    built->exact.try_emplace(ps,i);
+                    // DirectWrite names some variable instances Noto-Sans-SC-Bold
+                    // while Photoshop requests NotoSansSC-Bold. Require both the
+                    // family and the named style, including Regular, to match.
+                    if(j || ps.find(L'-')==std::wstring::npos)continue;
+                    const auto compact=[&](DWRITE_FONT_PROPERTY_ID id){
+                        Ptr<IDWriteLocalizedStrings> values;BOOL available=FALSE;
+                        wchar_t value[513]{};
+                        if(FAILED(fontSet->GetPropertyValues(i,id,&available,values.GetAddressOf())) ||
+                           !available || !values || FAILED(values->GetString(0,value,513)))return std::wstring{};
+                        std::wstring result(value);
+                        result.erase(std::remove(result.begin(),result.end(),L' '),result.end());
+                        return result;
+                    };
+                    const auto family=compact(DWRITE_FONT_PROPERTY_ID_FAMILY_NAME);
+                    const auto style=compact(DWRITE_FONT_PROPERTY_ID_FACE_NAME);
+                    if(family.empty() || style.empty())continue;
+                    ps.erase(std::remove(ps.begin(),ps.end(),L'-'),ps.end());
+                    if(ps==family+style || (style==L"Regular" && ps==family))
+                        built->addPreview(family+L"-"+style,i);
                 }
             }
         }
@@ -67,7 +94,7 @@ class FontSampleRaster {
         DWRITE_FONT_STYLE style=DWRITE_FONT_STYLE_NORMAL;
         DWRITE_FONT_STRETCH stretch=DWRITE_FONT_STRETCH_NORMAL;
     };
-    std::map<std::wstring,Face> draftFaces;
+    std::map<std::pair<std::wstring,bool>,Face> draftFaces;
     std::filesystem::path photoshopFonts;
     bool initializeFonts(){
         if(fonts)return true;
@@ -99,18 +126,27 @@ class FontSampleRaster {
         }
         return false;
     }
-    const Face& draftFace(const std::wstring& name) {
-        if(draftFaces.size()>=2048 && !draftFaces.count(name))draftFaces.clear();
-        auto [at,inserted]=draftFaces.try_emplace(name);
+    const Face& draftFace(const std::wstring& name,bool preview=false) {
+        const auto& exact=postScriptIndex->exact;
+        const auto indexed=exact.find(name);
+        UINT32 index=indexed==exact.end()?UINT32_MAX:indexed->second;
+        if(preview && index==UINT32_MAX){
+            const auto alias=postScriptIndex->preview.find(name);
+            if(alias!=postScriptIndex->preview.end())index=alias->second;
+        }
+        const bool alias=indexed==exact.end() && index!=UINT32_MAX;
+        const auto key=std::make_pair(name,alias);
+        if(draftFaces.size()>=2048 && !draftFaces.count(key))draftFaces.clear();
+        auto [at,inserted]=draftFaces.try_emplace(key);
         auto& face=at->second;
         if(!inserted || name.empty())return face;
-        if(postScriptIndex)if(const auto indexed=postScriptIndex->find(name);indexed!=postScriptIndex->end()){
+        if(index!=UINT32_MAX){
             Ptr<IDWriteFontFaceReference> reference;
-            if(SUCCEEDED(fonts->GetFontFaceReference(indexed->second,reference.GetAddressOf())) &&
+            if(SUCCEEDED(fonts->GetFontFaceReference(index,reference.GetAddressOf())) &&
                reference->GetLocality()==DWRITE_LOCALITY_LOCAL &&
                SUCCEEDED(reference->CreateFontFace(face.physical.GetAddressOf()))){
                 Ptr<IDWriteLocalizedStrings> names;
-                if(systemCollection && SUCCEEDED(face.physical->GetFamilyNames(names.GetAddressOf())) && names && names->GetCount()>0){
+                if(!alias && systemCollection && SUCCEEDED(face.physical->GetFamilyNames(names.GetAddressOf())) && names && names->GetCount()>0){
                     UINT32 length=0;
                     if(SUCCEEDED(names->GetStringLength(0,&length)) && length>0 && length<=512){
                         std::wstring familyName(length+1,L'\0');
@@ -230,7 +266,7 @@ public:
     Result render(const std::wstring& name,const std::wstring& sample,UINT width,UINT height,float em,std::vector<unsigned char>& pixels){
         if(!initialize())return Result::unavailable;
         if(name.empty() || sample.empty() || width<8 || width>2048 || height<8 || height>256)return Result::unavailable;
-        const auto& face=draftFace(name);
+        const auto& face=draftFace(name,true);
         if(!face.physical || face.family.empty())return Result::noFace;
         for(size_t index=0;index<sample.size();++index){
             UINT32 code=sample[index];
@@ -320,7 +356,7 @@ public:
                 const UINT32 last=std::min(to,run.range.startPosition+run.range.length);
                 if(first>=last)continue;
                 const DWRITE_TEXT_RANGE range{first-from,last-first};
-                const auto& face=draftFace(run.font);
+                const auto& face=draftFace(run.font,true);
                 if(!face.family.empty()){
                     layout->SetFontCollection(face.collection.Get(),range);
                     layout->SetFontFamilyName(face.family.c_str(),range);

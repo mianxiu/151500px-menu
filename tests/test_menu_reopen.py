@@ -16,6 +16,82 @@ def pie_bounds(*args, **kwargs):
 
 
 class MenuFocusTests(unittest.TestCase):
+    def test_layer_tab_cancel_and_late_ack_do_not_take_newer_surface(self):
+        d=Desktop.__new__(Desktop)
+        d.window_lock=threading.RLock()
+        d.menu_epoch=4
+        d.hwnd=10
+        d.gui=Mock()
+        d.layer_tab_stage=(110,4,10,20,30)
+        d._layer_tab_current=Mock(return_value=False)
+        d.hold_pin=Mock()
+        # Skip the Windows thread DPI wrapper in this state transition test.
+        handle=Desktop.layer_tab.__wrapped__.__wrapped__
+        for phase in (0,1,2):
+            handle(d,dict(tick=100,phase=phase))
+        d._layer_tab_current.assert_not_called()
+        d.gui.ShowWindow.assert_not_called()
+        handle(d,dict(tick=110,phase=0))
+        self.assertIsNone(d.layer_tab_stage)
+        handle(d,dict(tick=110,phase=2))
+        d.hold_pin.assert_not_called()
+        d.gui.ShowWindow.assert_called_once_with(10,0)
+
+    def test_layer_tab_preview_expires_only_its_own_disabled_surface(self):
+        d=Desktop.__new__(Desktop)
+        d.window_lock=threading.RLock()
+        d.menu_epoch=4
+        d.hwnd=10
+        d.gui=Mock()
+        d.layer_tab_stage=(100,4,10,20,30)
+        d._discard_layer_tab((99,3,10,20,30))
+        d.gui.ShowWindow.assert_not_called()
+        d._discard_layer_tab(d.layer_tab_stage)
+        d._discard_layer_tab()
+        d.gui.ShowWindow.assert_called_once_with(10,0)
+        d.gui.EnableWindow.assert_called_once_with(10,True)
+
+    def test_layer_tab_requires_current_native_confirmation_and_focus(self):
+        import os
+        d=Desktop.__new__(Desktop)
+        d.stop=threading.Event()
+        d.settings={'enabled':True,'shortcuts':{'toggle':'tab'}}
+        d.visible=d.hold_active=d.menu_tools_active=d.typeset_open=d.preview_input_guard=False
+        d.panel_context=d.gui=Mock()
+        d.gui.GetClassName.return_value='PSViewC'
+        d.gui.GetAncestor.return_value=20
+        d._workspace_root=lambda fg:20
+        d._windows_tick=lambda:1200
+        d.frame_host=41
+        d.input_focus=Mock(native_epoch=7)
+        sample=dict(root=20,workspace=True,focus=30,state='unknown')
+        d.input_focus.native_sample.return_value=sample
+        props={'InputContext.Window.v1':40,'InputContext.Owner.v1':os.getpid(),'Tab.EditHost.v2':41,
+               'Tab.Tick.v1':1180,'Tab.PressTime.v2':1000,'Tab.PressId.v2':52,'Tab.LayerTick.v1':52,
+               'Tab.PressFocus.v2':30,'Tab.PressEpoch.v2':9,'FrameKey.Current.v1':9}
+        d.input_focus.user.GetPropW.side_effect=lambda hwnd,key:props.get(key.removeprefix('PhotoshopMenu.'))
+        event=dict(phase=2,root=20,panel=30,identity=52,epoch=7,tick=1000)
+        self.assertTrue(d._layer_tab_current(event))
+        for key in list(props):
+            value=props.pop(key)
+            self.assertFalse(d._layer_tab_current(event),key)
+            props[key]=value
+        for patch_ in (dict(epoch=6),dict(identity=51),dict(tick=999),dict(panel=31),dict(root=21)):
+            self.assertFalse(d._layer_tab_current({**event,**patch_}))
+        for patch_ in (dict(focus=31),dict(state='input'),dict(blocked=True),dict(workspace=False)):
+            d.input_focus.native_sample.return_value={**sample,**patch_}
+            self.assertFalse(d._layer_tab_current(event))
+        d.input_focus.native_sample.return_value=sample
+        d._windows_tick=lambda:1451
+        self.assertFalse(d._layer_tab_current(event))
+        props['Tab.Tick.v1']=1428
+        self.assertTrue(d._layer_tab_current(event))
+        d._windows_tick=lambda:2001
+        props['Tab.Tick.v1']=1989
+        self.assertTrue(d._layer_tab_current(event))
+        props['Tab.Tick.v1']=2001
+        self.assertFalse(d._layer_tab_current(event))
+
     def test_keyboard_anchor_uses_visible_client_without_warping_pointer(self):
         work=(-1920,0,0,1040)
         client=(-2200,100,-100,1200)

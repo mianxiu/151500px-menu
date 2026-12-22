@@ -23,9 +23,9 @@
 #include "ShapeDrawInput.h"
 #include "TextThumbnailObserver.h"
 
-enum Action { None, Toggle, Hide, Select, Color, Top, Bottom, Context, Dismiss, Ready, Error, Configured, PanelClick, HoldBegin, HoldRelease, HoldCancel, HoldPin, CapsTrace, HookHealth, CapsState, ActivationTrace, SelectAbove, SelectBelow, MoveUp, MoveDown, CopyShapeFill, CopyStyle, CopyFillStyle, PasteStyle, EditStyle, TriggerTrace, ExtendAbove, ExtendBelow, ConvertSmartObject, HoldReveal, SearchLayers, LanguageProtect, LanguageActivity, LanguageEditEnd, SearchTrace, FrameLayers, FrameCommit, FrameRestore, CycleScreenMode, TextThumbnail, TextThumbnailTrace, CutMove, CancelLayerMove, CapsTipShow, CapsTipHide, HookReconciled, HookDeaf, HookMissedInPs, RenameLayer, RecoverTab };
-static const char* names[] = {"", "toggle", "hide", "select", "color", "moveToTop", "moveToBottom", "context", "dismiss", "hooks", "configuration", "settings", "panel.click", "hold_begin", "hold_release", "hold_cancel", "hold_pin", "caps.trace", "hook.health", "caps.state", "activation.trace", "selectAbove", "selectBelow", "moveUp", "moveDown", "copyShapeFill", "copyStyle", "copyFillStyle", "pasteStyle", "editStyle", "trigger.trace", "extendAbove", "extendBelow", "convertSmartObject", "hold_reveal", "tools.search", "input.language.protect", "input.language.activity", "input.language.edit_end", "search.trace", "layer.frame", "layer.frame.commit", "layer.frame.restore", "view.screenMode", "text.thumbnail", "text.thumbnail.trace", "cutMove", "layer.move.cancel", "caps.tip.show", "caps.tip.hide", "hook.reconciled", "hook.deaf", "hook.missed_in_ps", "renameLayer", "recover_tab"};
-static_assert(std::size(names) == static_cast<size_t>(RecoverTab) + 1, "Action enum and names[] must stay aligned");
+enum Action { None, Toggle, Hide, Select, Color, Top, Bottom, Context, Dismiss, Ready, Error, Configured, PanelClick, HoldBegin, HoldRelease, HoldCancel, HoldPin, CapsTrace, HookHealth, CapsState, ActivationTrace, SelectAbove, SelectBelow, MoveUp, MoveDown, CopyShapeFill, CopyStyle, CopyFillStyle, PasteStyle, EditStyle, TriggerTrace, ExtendAbove, ExtendBelow, ConvertSmartObject, HoldReveal, SearchLayers, LanguageProtect, LanguageActivity, LanguageEditEnd, SearchTrace, FrameLayers, FrameCommit, FrameRestore, CycleScreenMode, TextThumbnail, TextThumbnailTrace, CutMove, CancelLayerMove, CapsTipShow, CapsTipHide, HookReconciled, HookDeaf, HookMissedInPs, RenameLayer, RecoverTab, LayerTab };
+static const char* names[] = {"", "toggle", "hide", "select", "color", "moveToTop", "moveToBottom", "context", "dismiss", "hooks", "configuration", "settings", "panel.click", "hold_begin", "hold_release", "hold_cancel", "hold_pin", "caps.trace", "hook.health", "caps.state", "activation.trace", "selectAbove", "selectBelow", "moveUp", "moveDown", "copyShapeFill", "copyStyle", "copyFillStyle", "pasteStyle", "editStyle", "trigger.trace", "extendAbove", "extendBelow", "convertSmartObject", "hold_reveal", "tools.search", "input.language.protect", "input.language.activity", "input.language.edit_end", "search.trace", "layer.frame", "layer.frame.commit", "layer.frame.restore", "view.screenMode", "text.thumbnail", "text.thumbnail.trace", "cutMove", "layer.move.cancel", "caps.tip.show", "caps.tip.hide", "hook.reconciled", "hook.deaf", "hook.missed_in_ps", "renameLayer", "recover_tab", "layer.tab"};
+static_assert(std::size(names) == static_cast<size_t>(LayerTab) + 1, "Action enum and names[] must stay aligned");
 struct Binding { Action action=None; std::array<int,6> keys{}; int count=0; };
 static ShapeDrawInput shapeDraw;
 // Compiled by the settings reader, never by the low-level callback. A custom
@@ -46,6 +46,8 @@ struct PrimaryBindings {
 };
 struct Config {
     PrimaryBindings primary;
+    // One local decision on the first down. Never published as a setting.
+    bool reserveTab=false;
     bool focusInput=false;
     HWND shapeDrawOwner=nullptr;
     ULONGLONG shapeDrawEpoch=0;
@@ -279,7 +281,10 @@ struct KeyMachine {
         if(!modified() && (key==VK_TAB || key==VK_CAPITAL)){
             const auto& map=cfg.primary;
             if(map.toggle==key && !(key==VK_TAB?map.customTab:map.customCaps)){
-                if(key==VK_TAB && (visible?cfg.menuTools:cfg.editorInput))return false;
+                if(key==VK_TAB){
+                    if(!visible && cfg.reserveTab)return consumed[key]=true;
+                    if(visible?cfg.menuTools:cfg.editorInput)return false;
+                }
                 consumed[key]=true;
                 toggleMenu(key,visible,cfg.colorEditor,action,now);
                 return true;
@@ -762,6 +767,8 @@ static HANDLE available=nullptr;
 static std::atomic<ULONGLONG> lastInputTick{0};
 static std::atomic<ULONGLONG> lastScanUs{0};
 static std::atomic<ULONGLONG> inputEpoch{0};
+// A second shortcut can be consumed here and never reach the PS message pump.
+static std::atomic<ULONGLONG> tabInterruptedAt{0};
 // The hook only reads the last published input state. It never waits for a
 // host answer: a publication that predates the newest input generation cannot
 // authorise a single-key action, and an unknown state never disables chords.
@@ -876,6 +883,11 @@ struct QueueSlot {
     HookEvent event{};
 };
 static constexpr uint32_t queueCapacity=1024;
+// A diagnostic burst must not take the last slots from a gesture or its release.
+static constexpr uint32_t queueLimit(Action action) {
+    return action==TriggerTrace || action==CapsTrace || action==SearchTrace ||
+           action==ActivationTrace || action==TextThumbnailTrace ? queueCapacity-16 : queueCapacity;
+}
 static std::array<QueueSlot,queueCapacity> queueSlots{};
 static std::atomic<uint32_t> head{0}, tail{0};
 static bool queueHasSpace() {
@@ -885,7 +897,7 @@ static bool pushEvent(const HookEvent& ev) {
     uint32_t pos=head.load(std::memory_order_relaxed);
     for(;;) {
         const uint32_t t=tail.load(std::memory_order_acquire);
-        if(pos-t>=queueCapacity) {
+        if(pos-t>=queueLimit(ev.action)) {
             droppedEvents.fetch_add(1,std::memory_order_relaxed);
             return false;
         }
@@ -1399,6 +1411,11 @@ struct CapsRecovery {
     }
 };
 static CapsRecovery capsRecovery;
+static bool tabRequestCurrent(ULONGLONG now,ULONGLONG press,ULONGLONG posted,
+                              ULONGLONG interruption,bool layer,bool prepared=false){
+    return press && press<=posted && posted<=now && now-posted<=250 &&
+        now-press<=(layer?(prepared?tabQueueDeadlineMs:tabLayerDeadlineMs):250) && interruption<=press;
+}
 static bool tabFallbackBound(const Config& cfg) {
     return cfg.enabled && cfg.imeHook && cfg.searchAllowed && cfg.searchRoot && cfg.searchFocus &&
         !cfg.focusInput && !cfg.textInput && !cfg.colorEditor && !cfg.menuTools &&
@@ -1499,7 +1516,63 @@ static void postFrameAction(std::unique_ptr<FrameAction> action) {
         action.release();
     }
 }
+// The hook can identify a numeric edit before PS drains preceding keystrokes.
+// This token may stage a disabled surface. Only the PS thread can commit it.
+static constexpr UINT prepareLayerTabMessage=WM_APP+37;
+static std::atomic<ULONGLONG> layerPress{0};
+static HWND layerPanel=nullptr; // control thread only
+static ULONGLONG layerStamp=0;
+static bool interactiveMenu(HWND hwnd) {
+    return IsWindowVisible(hwnd) && IsWindowEnabled(hwnd);
+}
+static bool layerMapping(const Config& cfg) {
+    return cfg.enabled && cfg.imeHook && cfg.primary.toggle==VK_TAB && !cfg.primary.customTab &&
+        !cfg.typesetOpen && !cfg.menuTools && !cfg.colorEditor && !cfg.guardOwner && !cfg.layerMoveActive &&
+        !interactiveMenu(cfg.overlay) && !IsWindowVisible(cfg.gradient);
+}
+static bool sameLayerTab(ULONGLONG now,ULONGLONG press,ULONGLONG active,ULONGLONG prepared,
+                         HWND panel,HWND expected){
+    return press && press==active && press==prepared && now>=press && now-press<=tabQueueDeadlineMs &&
+        panel && panel==expected;
+}
+static void updateTabFocus(){
+    const bool mapped=layerMapping(controlConfig);
+    if(mapped)SetPropW(frameEndpoint,tabLayerClickProp,frameEndpoint);
+    else RemovePropW(frameEndpoint,tabLayerClickProp);
+    HWND focus=nullptr;
+    const bool prepared=mapped && layerPanel && layerStamp && layerStamp==layerPress.load() &&
+        GetTickCount64()-layerStamp<=tabQueueDeadlineMs;
+    if(prepared)focus=layerPanel;
+    else if(tabFallbackBound(controlConfig) && !interactiveMenu(controlConfig.overlay) &&
+            !IsWindowVisible(controlConfig.gradient))focus=controlConfig.searchFocus;
+    if(tabFallbackMessage && focus)SetPropW(frameEndpoint,tabFallbackFocusProp,focus);
+    else RemovePropW(frameEndpoint,tabFallbackFocusProp);
+    if(prepared)SetPropW(frameEndpoint,tabPreparedTickProp,reinterpret_cast<HANDLE>(layerStamp));
+    else RemovePropW(frameEndpoint,tabPreparedTickProp);
+}
+static void interruptLayerTab(){
+    if(const auto press=layerPress.exchange(0)){
+        HookEvent ev{};ev.action=LayerTab;ev.gapMs=press;ev.framePhase=0;pushEvent(ev);
+        PostMessageW(frameEndpoint,prepareLayerTabMessage,0,0);
+    }
+}
 static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LPARAM lParam) {
+    if(message==prepareLayerTabMessage){
+        if(wParam && wParam==layerPress.load()){
+            layerStamp=wParam;layerPanel=reinterpret_cast<HWND>(lParam);
+            SetTimer(window,prepareLayerTabMessage,tabQueueDeadlineMs+1,nullptr);
+        }
+        updateTabFocus();
+        return 0;
+    }
+    if(message==WM_TIMER && wParam==prepareLayerTabMessage){
+        if(GetTickCount64()-layerStamp>tabQueueDeadlineMs){
+            KillTimer(window,prepareLayerTabMessage);
+            auto expected=layerStamp;layerPress.compare_exchange_strong(expected,0);
+            layerPanel=nullptr;layerStamp=0;updateTabFocus();
+        }
+        return 0;
+    }
     if(message==frameSetActiveMessage) {
         SetPropW(window,frameActiveProp,reinterpret_cast<HANDLE>(wParam));
         SetPropW(window,frameActiveRootProp,reinterpret_cast<HANDLE>(lParam));
@@ -1571,25 +1644,59 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
         const auto ctrl=reinterpret_cast<HWND>(lParam);
         const auto fg=GetForegroundWindow();
         const auto fgRoot=fg?GetAncestor(fg,GA_ROOTOWNER):nullptr;
+        static HWND lastCtrl=nullptr;
         static ULONG_PTR handled=0;
-        if(!ctrl || !wParam || wParam<=handled || GetTickCount64()-wParam>250 ||
-           !fg || !fgRoot || fgRoot!=controlConfig.searchRoot || !photoshop(fg) || !photoshopProcessWindow(fg) ||
+        if(!ctrl || !wParam || (ctrl==lastCtrl && wParam<=handled) ||
+           !fg || !fgRoot || !photoshop(fg) || !photoshopProcessWindow(fg) ||
            GetPropW(fgRoot,L"PhotoshopMenu.InputContext.Window.v1")!=ctrl ||
-           GetPropW(ctrl,frameHostProp)!=frameEndpoint ||
+           GetPropW(ctrl,frameHostProp)!=frameEndpoint || GetPropW(ctrl,frameRootProp)!=fgRoot ||
            reinterpret_cast<ULONG_PTR>(GetPropW(ctrl,L"PhotoshopMenu.InputContext.Owner.v1"))!=frameParent ||
-           reinterpret_cast<ULONG_PTR>(GetPropW(ctrl,tabFallbackTickProp))!=wParam)return 0;
-        handled=wParam;
-        if(hookThread)PostThreadMessageW(hookThread,renewHooksMessage,RenewMissedInPs,0);
+           reinterpret_cast<ULONG_PTR>(GetPropW(ctrl,tabPressIdProp))!=wParam)return 0;
+        const auto prop=[ctrl](const wchar_t* key){return reinterpret_cast<ULONG_PTR>(GetPropW(ctrl,key));};
+        const auto stamp=prop(tabFallbackTickProp),press=prop(tabPressTimeProp);
+        const auto x=prop(tabPressXProp),y=prop(tabPressYProp),epoch=prop(tabPressEpochProp);
+        const bool layer=prop(tabLayerTickProp)==wParam;
+        const auto panel=static_cast<HWND>(GetPropW(ctrl,tabPressFocusProp));
+        const bool prepared=layer && sameLayerTab(GetTickCount64(),press,layerPress.load(),layerStamp,panel,layerPanel);
+        if(!x || !y || !epoch || epoch!=prop(frameCurrentProp) ||
+           !tabRequestCurrent(GetTickCount64(),press,stamp,tabInterruptedAt.load(),layer,prepared) ||
+           prop(tabPressIdProp)!=wParam)return 0;
+        if(!prepared && (fgRoot!=controlConfig.searchRoot || panel!=controlConfig.searchFocus))return 0;
+        lastCtrl=ctrl;handled=wParam;
+        if(hookThread && !layer)
+            PostThreadMessageW(hookThread,renewHooksMessage,RenewMissedInPs,0);
         Config latest;
         AcquireSRWLockShared(&inputEvidenceLock);latest=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
+        if(prepared){
+            // The DLL validated the actual list, composition and focus after
+            // SetFocus. Recheck that exact edit transition, independently of
+            // UIA/UXP's delayed general-purpose shortcut classification.
+            GUITHREADINFO info{};info.cbSize=sizeof(info);
+            const auto tid=GetWindowThreadProcessId(ctrl,nullptr);
+            auto expected=press;
+            if(layerMapping(controlConfig) && layerMapping(latest) && tid &&
+               GetWindowThreadProcessId(fg,nullptr)==tid && GetWindowThreadProcessId(panel,nullptr)==tid &&
+               GetAncestor(panel,GA_ROOTOWNER)==fgRoot && GetGUIThreadInfo(tid,&info) &&
+               info.hwndFocus==panel && !info.hwndCaret && !info.hwndMenuOwner && !info.hwndCapture &&
+               !info.hwndMoveSize && prop(tabPressIdProp)==wParam && epoch==prop(frameCurrentProp) &&
+               layerPress.compare_exchange_strong(expected,0)){
+                HookEvent ev{};ev.action=LayerTab;ev.framePhase=2;ev.root=fgRoot;ev.hwnd=panel;
+                ev.inputEpoch=inputEpoch.load();ev.gapMs=press;ev.frameId=wParam;
+                ev.cursor={LONG(DWORD(x-1)),LONG(DWORD(y-1))};pushEvent(ev);
+            }
+            updateTabFocus();
+            return 0;
+        }
         if(tabFallbackBound(controlConfig) && tabFallbackBound(latest) &&
            latest.searchRoot==fgRoot && latest.searchFocus==controlConfig.searchFocus &&
            latest.searchEpoch==controlConfig.searchEpoch && !IsWindowVisible(latest.overlay) &&
            !IsWindowVisible(latest.gradient) && searchInputAllowed(latest,fg)) {
             HookEvent ev{};
             ev.action=RecoverTab;ev.root=fgRoot;ev.hwnd=latest.searchFocus;
-            ev.inputEpoch=latest.searchEpoch;ev.gapMs=wParam;
-            if(GetCursorPos(&ev.cursor))pushEvent(ev);
+            ev.inputEpoch=latest.searchEpoch;ev.gapMs=stamp;
+            ev.cursor={LONG(DWORD(x-1)),LONG(DWORD(y-1))};
+            if(prop(tabPressIdProp)==wParam && epoch==prop(frameCurrentProp) &&
+               tabInterruptedAt.load()<=press)pushEvent(ev);
         }
         return 0;
     }
@@ -1829,6 +1936,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             keys.framePhase=processScope && GetTickCount64()-keys.frameStart<250?1:2;emit(keys.framePhase==1?FrameCommit:FrameRestore);finishNativeFrame();
         }
         const bool repeated=std::exchange(keyPressed[key],down);
+        if(down && !repeated){tabInterruptedAt.store(rawEventTick(now,input.time));interruptLayerTab();}
         if(down && !repeated)keyPressedAt[key]=now;
         static HWND compareEditor=nullptr,compareOwner=nullptr;
         if(gradientBlocked[key] && !down && logical==VK_OEM_5 && compareEditor){
@@ -2006,7 +2114,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         localConfig.transformTab=evidence.transformTab;
         localConfig.capsTextInput=false;
         localConfig.searchAllowed=evidence.searchAllowed;localConfig.searchRoot=evidence.searchRoot;localConfig.searchFocus=evidence.searchFocus;localConfig.searchEpoch=evidence.searchEpoch;
-        const bool visible=IsWindowVisible(config.overlay);
+        const bool visible=interactiveMenu(config.overlay);
         localConfig.colorEditor=evidence.colorEditor && (menuWindow(foreground) || visible);
         localConfig.menuTools=evidence.menuTools && visible;
         localConfig.capsMenuKeys=down && commandScope && foreground==config.overlay &&
@@ -2085,6 +2193,33 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             if(visible || !commandScope || (down && !repeated) || evidence.menuAck==opening.request)
                 opening.clear();
         }
+        // Decide before event() records the press. Never claim a repeat that
+        // began in another window, under a modifier or with another binding.
+        HWND delegatedPanel=nullptr;
+        bool stageNumeric=false;
+        if(checkPrimary && !repeat && logical==VK_TAB && !localConfig.primary.customTab &&
+           !keys.modified() && !keys.held[VK_CAPITAL] && !menuWindow(foreground) &&
+           (localConfig.editorInput || !hasLiveGui || !liveGui.hwndFocus)){
+            const HWND root=GetAncestor(foreground,GA_ROOTOWNER);
+            const HWND ctrl=static_cast<HWND>(GetPropW(root,L"PhotoshopMenu.InputContext.Window.v1"));
+            const bool delegated=hasLiveGui && liveGui.hwndFocus && localConfig.imeHook && frameEndpoint && ctrl &&
+                GetPropW(ctrl,tabEditHostProp)==frameEndpoint &&
+                GetPropW(frameEndpoint,tabLayerClickProp)==frameEndpoint &&
+                GetPropW(ctrl,frameRootProp)==root &&
+                reinterpret_cast<ULONG_PTR>(GetPropW(ctrl,L"PhotoshopMenu.InputContext.Owner.v1"))==frameParent &&
+                GetWindowThreadProcessId(ctrl,nullptr)==GetWindowThreadProcessId(foreground,nullptr);
+            localConfig.reserveTab=!delegated && !localConfig.capsTextInput;
+            if(delegated && layerMapping(localConfig)){
+                LayerEditEnd edit;
+                edit.observe(foreground,input.time);
+                if(edit.edit && edit.edit==liveGui.hwndFocus && GetParent(edit.edit)==edit.panel){
+                    delegatedPanel=edit.panel;
+                    const int id=GetDlgCtrlID(edit.edit);
+                    stageNumeric=(id==6093 || id==6097 || id==6092 || id==6037 || id==6038) &&
+                        GetDlgItem(edit.panel,id)==edit.edit;
+                }
+            }
+        }
         bool unusedPrefix=keys.pending!=-1 && !keys.used;
         bool blocked=routeKey(keys,input.vkCode,down,
                      commandScope,processScope,localConfig,visible,action,GetTickCount64());
@@ -2135,6 +2270,17 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             } else if(down && action==RenameLayer && textLanguageIntent(input.vkCode,keys)) {
                 // F2 triggers Photoshop inline layer rename; also notify IME so Chinese input is restored.
                 advanceInput();emit(LanguageProtect);
+            }
+        }
+        if(delegatedPanel && !blocked){
+            const auto press=rawEventTick(now,input.time);
+            layerPress.store(press);
+            if(!PostMessageW(frameEndpoint,prepareLayerTabMessage,WPARAM(press),LPARAM(delegatedPanel)))layerPress.store(0);
+            else if(press && stageNumeric){
+                HookEvent ev{};ev.action=LayerTab;ev.framePhase=1;ev.root=GetAncestor(foreground,GA_ROOTOWNER);
+                ev.hwnd=delegatedPanel;ev.gapMs=press;ev.inputEpoch=inputEpoch.load();
+                ev.frameId=reinterpret_cast<ULONG_PTR>(liveGui.hwndFocus);
+                if(GetCursorPos(&ev.cursor))pushEvent(ev);
             }
         }
         // D-1: Record every plugin-relevant keydown decision in lock-free shared claim ring.
@@ -2302,6 +2448,7 @@ static LRESULT CALLBACK pointer(int code,WPARAM message,LPARAM data) {
                   message==WM_RBUTTONUP || message==WM_RBUTTONDOWN?1:
                   message==WM_MBUTTONUP || message==WM_MBUTTONDOWN?2:-1;
         bool up=message==WM_LBUTTONUP || message==WM_RBUTTONUP || message==WM_MBUTTONUP;
+        if(index>=0 && !up){tabInterruptedAt.store(now);interruptLayerTab();}
         const auto& mouse=*reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
         if(shapeDragView){
             if(foreground!=shapeDragOwner || !IsWindowVisible(shapeDragView) ||
@@ -2522,7 +2669,7 @@ static LRESULT CALLBACK pointer(int code,WPARAM message,LPARAM data) {
                 else activation.clickTarget(photoshopProcessWindowFast(clicked),
                     menuWindow(clicked) && photoshopProcessWindowFast(target.load(std::memory_order_acquire)),now);
             }
-            bool visible=IsWindowVisible(config.overlay);
+            bool visible=interactiveMenu(config.overlay);
             // The typeset HWND routes its own right-click. Editable text opens its
             // paste popup and blank Caps surfaces still cancel in the window procedure.
             const bool canvasMenu=clicked==config.overlay && clicked && GetPropW(clicked,canvasShapeProperty)==clicked;
@@ -2824,7 +2971,12 @@ static void writeActions() {
                 if (!WriteFile(output,line.data(),static_cast<DWORD>(line.size()),&written,nullptr) || written!=line.size()) {stop();return;}
                 continue;
             }
-            if (action==LanguageProtect) line="{\"type\":\"input.language.protect\",\"input_epoch\":"+std::to_string(event.inputEpoch)+"}\n";
+            if(action==LayerTab)line="{\"type\":\"layer.tab\",\"phase\":"+std::to_string(event.framePhase)+
+                ",\"root\":"+std::to_string(reinterpret_cast<ULONG_PTR>(event.root))+
+                ",\"panel\":"+std::to_string(reinterpret_cast<ULONG_PTR>(event.hwnd))+
+                ",\"identity\":"+std::to_string(event.frameId)+",\"epoch\":"+std::to_string(event.inputEpoch)+
+                ",\"tick\":"+std::to_string(event.gapMs)+",\"cursor\":["+std::to_string(event.cursor.x)+","+std::to_string(event.cursor.y)+"]}\n";
+            else if (action==LanguageProtect) line="{\"type\":\"input.language.protect\",\"input_epoch\":"+std::to_string(event.inputEpoch)+"}\n";
             else if (action==LanguageActivity) line="{\"type\":\"input.language.activity\",\"input_epoch\":"+std::to_string(event.inputEpoch)+",\"hwnd\":"+std::to_string(reinterpret_cast<uintptr_t>(event.hwnd))+",\"returned_from_menu\":"+std::to_string(reinterpret_cast<uintptr_t>(event.root))+"}\n";
             else if (action==LanguageEditEnd) line="{\"type\":\"input.language.edit_end\",\"input_epoch\":"+std::to_string(event.inputEpoch)+"}\n";
             else if (action==PanelClick) line="{\"type\":\"panel.click\",\"input_epoch\":"+std::to_string(event.inputEpoch)+",\"hwnd\":"+std::to_string(reinterpret_cast<uintptr_t>(event.hwnd))+",\"root\":"+std::to_string(reinterpret_cast<uintptr_t>(event.root))+"}\n";
@@ -2845,8 +2997,8 @@ static void writeActions() {
                 if(action==CancelLayerMove && event.frameId)line+=",\"move_epoch\":"+std::to_string(event.frameId);
                 if(action==FrameLayers || action==FrameCommit || action==FrameRestore || (action==CycleScreenMode && event.guardAllowed))line+=",\"frame_id\":"+std::to_string(event.frameId);
                 if (action==HoldRelease || action==HoldBegin || action==RecoverTab) line+=",\"cursor\":["+std::to_string(event.cursor.x)+","+std::to_string(event.cursor.y)+"]";
-                if (action==RecoverTab) line+=",\"event_tick_ms\":"+std::to_string(event.gapMs);
-                if (action==HoldBegin || action==Toggle) line+=",\"event_tick_ms\":"+std::to_string(GetTickCount64());
+                if (action==RecoverTab || action==HoldBegin) line+=",\"event_tick_ms\":"+std::to_string(event.gapMs);
+                if (action==Toggle) line+=",\"event_tick_ms\":"+std::to_string(GetTickCount64());
                 line+="}\n";
             }
             DWORD written=0;
@@ -3270,6 +3422,34 @@ static int selfTest() {
         tabCfg.searchAllowed=true;tabCfg.evidenceFresh=true;
         tabCfg.primary.compile(tabCfg.bindings);
         {
+            KeyMachine tab;Action result=None;
+            Config drain=tabCfg;drain.reserveTab=true;
+            check(queueLimit(TriggerTrace)<queueLimit(HoldBegin) && queueLimit(HoldRelease)==queueCapacity);
+            check(tabRequestCurrent(1300,1000,1290,1000,true));
+            check(!tabRequestCurrent(1300,1000,1290,1001,true));
+            check(!tabRequestCurrent(1300,1000,1290,1000,false));
+            check(!tabRequestCurrent(1451,1000,1400,0,true));
+            check(tabRequestCurrent(1610,1000,1600,1000,true,true));
+            check(!tabRequestCurrent(1610,1000,1600,1001,true,true));
+            check(!tabRequestCurrent(2001,1000,2000,1000,true,true));
+            check(!tabRequestCurrent(1300,1000,1049,0,true));
+            for(int i=0;i<1000;++i){
+                check(!routeKey(tab,VK_TAB,true,false,false,tabCfg,false,result,1));
+                check(!routeKey(tab,VK_TAB,true,true,true,drain,false,result,2) && result==None);
+                check(!routeKey(tab,VK_TAB,false,true,true,drain,false,result,3));
+                tab.seed(VK_LSHIFT);
+                check(!tab.event(VK_TAB,true,true,drain,false,result,4));
+                tab.event(VK_LSHIFT,false,true,drain,false,result,5);
+                check(!tab.event(VK_TAB,true,true,drain,false,result,6));
+                check(!tab.event(VK_TAB,false,true,drain,false,result,7));
+                check(tab.event(VK_TAB,true,true,drain,false,result,8) && result==None && tab.pending==-1);
+                check(tab.event(VK_TAB,true,true,tabCfg,true,result,9) && result==None);
+                check(tab.event(VK_TAB,false,false,tabCfg,false,result,10) && result==None);
+                check(tab.event(VK_TAB,true,true,tabCfg,false,result,11) && result==HoldBegin);
+                check(tab.event(VK_TAB,false,true,drain,true,result,12) && result==HoldPin);
+            }
+        }
+        {
             Config saved=tabCfg;
             saved.searchAllowed=false;saved.editorInput=saved.textInput=true;
             saved.searchEpoch=7;saved.searchRoot=HWND(1);saved.searchFocus=HWND(2);
@@ -3321,6 +3501,11 @@ static int selfTest() {
             check(fast.event(VK_TAB,true,true,key,false,result,106) && result==CopyStyle);
         }
         Config fallback=tabCfg;
+        check(sameLayerTab(105,100,100,100,HWND(2),HWND(2)));
+        check(!sameLayerTab(105,100,0,100,HWND(2),HWND(2)));
+        check(!sameLayerTab(105,100,100,99,HWND(2),HWND(2)));
+        check(!sameLayerTab(105,100,100,100,HWND(3),HWND(2)));
+        check(!sameLayerTab(1101,100,100,100,HWND(2),HWND(2)));
         check(!tabFallbackBound(fallback));
         fallback.searchRoot=HWND(1);fallback.searchFocus=HWND(2);
         check(tabFallbackBound(fallback));
@@ -4709,10 +4894,7 @@ static int runRuntimeEntry(DWORD parent) {
             std::unique_ptr<Config> next(reinterpret_cast<Config*>(message.lParam));
             const bool beginDiagnostic=next->diagnostic && !controlConfig.diagnostic;
             controlConfig=*next;
-            if(tabFallbackMessage && tabFallbackBound(controlConfig) &&
-               !IsWindowVisible(controlConfig.overlay) && !IsWindowVisible(controlConfig.gradient))
-                SetPropW(frameEndpoint,tabFallbackFocusProp,controlConfig.searchFocus);
-            else RemovePropW(frameEndpoint,tabFallbackFocusProp);
+            updateTabFocus();
             overlayWindow.store(controlConfig.overlay,std::memory_order_release);
             hooksEnabled.store(controlConfig.enabled,std::memory_order_release);
             thumbnailObserver.update(controlConfig.thumbnail);

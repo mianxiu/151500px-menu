@@ -87,18 +87,12 @@ inline std::vector<std::array<int,2>> MenuToolsPanel::computeLocalSplitRanges()c
     }else{
         return {};
     }
-    const auto hasNonSpace=[&](int from,int to){
-        for(int i=from;i<to;++i){
-            const unsigned char c=static_cast<unsigned char>(text[i]);
-            if(c>' ' && !(i+2<to && c==0xEF && static_cast<unsigned char>(text[i+1])==0xBB && static_cast<unsigned char>(text[i+2])==0xBF))return true;
-        }
-        return false;
-    };
     std::vector<std::array<int,2>> ranges;
     int start=0;
     for(int end:ends){
         const int stop=(end>start && text[end-1]=='\n')?end-1:end;
-        if(hasNonSpace(start,stop))ranges.push_back({start,stop});
+        const auto group=wideText(text.substr(start,stop-start));
+        if(!std::all_of(group.begin(),group.end(),menuGroupSpace))ranges.push_back({start,stop});
         start=end;
     }
     if(ranges.size()<2 || ranges.size()>64)return {};
@@ -113,12 +107,21 @@ inline void MenuToolsPanel::syncLocalSplitFields(){
 
 inline bool MenuToolsPanel::breakWrappedLinesForSplit(){
     const std::string_view current(draft);
-    if(!localDraftReady || localDraftGeneration!=draftGeneration || !localLayoutPlan.empty())return false;
     // Preserve hard paragraph grouping whenever it already gives two or more groups.
     // Blank paragraphs around a single wrapped paragraph must not disable splitting.
-    const size_t first=current.find_first_not_of(" \t\r\n");
-    if(first==std::string_view::npos || current.find('\n',first)<current.find_last_not_of(" \t\r\n"))return false;
-    const size_t index=std::count(current.begin(),current.begin()+first,'\n');
+    const auto text=wideText(current);
+    const auto first=std::find_if_not(text.begin(),text.end(),menuGroupSpace);
+    if(first==text.end())return false;
+    const auto last=std::find_if_not(text.rbegin(),text.rend(),menuGroupSpace).base();
+    if(std::find(first,last,L'\n')!=last)return false;
+    const size_t index=std::count(text.begin(),first,L'\n');
+    // The canvas can be off-screen or still showing the preceding preview.
+    // Rebuild from the current paragraph metrics, never from stale line breaks.
+    if(!localDraftReady || localDraftGeneration!=draftGeneration || !localLayoutPlan.empty()){
+        if(!canvasWrap || textKindChanged() || !hasParagraphMetrics() || !scopedStyles)return false;
+        const float factor=docPxPerPt>0?docPxPerPt:1.f;
+        if(!layoutLocalDraft(draftBoxSize[0]*factor,draftBoxSize[1]*factor,boxFontPixels,false))return false;
+    }
     if(index>=localLayout.size())return false;
     const auto& row=localLayout[index];
     if(!row.text || row.marker.text)return false;

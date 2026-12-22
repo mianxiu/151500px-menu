@@ -77,7 +77,9 @@ class UpdateValidationTests(unittest.TestCase):
             self.assertEqual(read.call_count,1)
             self.assertFalse(read.call_args.args[0].has_header('If-none-match'))
             self.assertEqual(unpack.call_args.args[2],'0.4.121')
-            self.assertEqual(requests,[item['name'] for rel in (release(),data) for item in rel['assets'][::-1]])
+            expected=[item['name'] for rel in (release(),data) for item in rel['assets'][::-1]]
+            # Mirror 404s alone cannot retire a release. Confirm at GitHub.
+            self.assertEqual(requests,expected[:1]+[expected[1]]*len(updates.MIRRORS)+expected[1:])
 
     def test_bootloader_pid_requires_same_executable(self):
         import backend.application_updates as updates
@@ -237,6 +239,37 @@ class UpdateValidationTests(unittest.TestCase):
                 self.assertEqual(len(calls),3+len(MIRRORS))
                 self.assertEqual(calls[-1],(url,'bytes=3-',30))
 
+    def test_pinned_package_starts_on_mirror_and_skips_redirect_before_official_resume(self):
+        import backend.application_updates as updates
+        body=b'0123456789'
+        digest=hashlib.sha256(body).hexdigest()
+        url=release_url('v0.4.120','pkg.zip')
+        item={'url':url,'size':len(body),'digest':'sha256:'+digest}
+        for mode in ('ok','resume','damaged'):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as directory:
+                updater=ApplicationUpdates(directory)
+                calls=[]
+                def opening(req,**kwargs):
+                    calls.append((req.full_url,req.get_header('Range')))
+                    if len(calls)==1:
+                        return io.BytesIO(body if mode=='ok' else body[:3] if mode=='resume' else b'x'*len(body))
+                    if kwargs['extra_hosts']:
+                        return ReleaseRedirects(kwargs['extra_hosts']).redirect_request(
+                            req,None,301,'',{},'https://unlisted.invalid/pkg.zip')
+                    if mode=='damaged':return io.BytesIO(body)
+                    stream=io.BytesIO(body[3:])
+                    stream.status=206
+                    stream.headers={'Content-Range':'bytes 3-9/10'}
+                    return stream
+                path=Path(directory)/'pkg.zip'
+                with patch('backend.application_updates.local_https_proxy',return_value=False), \
+                        patch.object(updater,'_open_url',side_effect=opening):
+                    self.assertEqual(updater.fetch(item,path,mirror_first=True),digest)
+                self.assertEqual(path.read_bytes(),body)
+                urls=[updates.mirror_url(m,url) for m in updates.MIRRORS]
+                self.assertEqual([c[0] for c in calls],urls[:1] if mode=='ok' else urls+[url])
+                self.assertEqual(calls[-1][1],'bytes=3-' if mode=='resume' else None)
+
     def test_download_cancel_and_existing_file_never_publish_or_overwrite(self):
         with tempfile.TemporaryDirectory() as directory:
             updater=ApplicationUpdates(directory)
@@ -261,7 +294,8 @@ class UpdateValidationTests(unittest.TestCase):
             verified['asset']['digest']='sha256:'+'b'*64
             updater.change(release=verified)
             started,received=Event(),Event()
-            def fetch(item,destination=None):
+            def fetch(item,destination=None,*,mirror_first=False):
+                self.assertTrue(mirror_first)
                 if not destination:
                     started.set()
                     self.assertTrue(received.wait(2))

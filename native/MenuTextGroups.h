@@ -19,6 +19,11 @@ static std::string menuDefaultGroups(const std::string& source) {
     for(int from=1;from<=lines;from+=size){int to=std::min(lines,from+size-1);if(!result.empty())result+=',';result+=std::to_string(from);if(to!=from)result+='-'+std::to_string(to);}
     return result;
 }
+// Match the planner's Unicode whitespace and BOM test, independent of the Windows locale.
+static bool menuGroupSpace(wchar_t c){
+    return (c>=9 && c<=13) || (c>=0x1c && c<=0x20) || c==0x85 || c==0xa0 || c==0x1680 ||
+        (c>=0x2000 && c<=0x200a) || c==0x2028 || c==0x2029 || c==0x202f || c==0x205f || c==0x3000 || c==0xfeff;
+}
 struct MenuSplitPreview {Json breaks=Json::array();std::string text,error;int count=0;};
 static MenuSplitPreview menuSplitPreview(const std::string& source,const std::string& expression) {
     MenuSplitPreview result;
@@ -40,8 +45,7 @@ static MenuSplitPreview menuSplitPreview(const std::string& source,const std::st
         if(next!=int(ends.size())+1)return fail();
         int from=0;
         for(const auto& boundary:result.breaks){int end=boundary.get<int>(),to=end && text[end-1]==L'\r'?end-1:end;auto value=text.substr(from,to-from);from=end;
-            auto space=[](wchar_t c){return iswspace(c) || c==0xa0 || c==0xfeff || (c>=0x2000 && c<=0x200a) || c==0x2028 || c==0x2029 || c==0x202f || c==0x205f || c==0x3000;};
-            if(std::all_of(value.begin(),value.end(),space))continue;
+            if(std::all_of(value.begin(),value.end(),menuGroupSpace))continue;
             std::replace(value.begin(),value.end(),L'\r',L'\n');
             if(!result.text.empty())result.text+="\n\n";
             result.text+=std::to_string(++result.count)+":\n"+menuUtf8(value);

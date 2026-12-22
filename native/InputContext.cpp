@@ -730,6 +730,7 @@ static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM wParam,LPARAM 
         if(!focusPolicy || (owner && WaitForSingleObject(owner,0)==WAIT_TIMEOUT))verifyContext();
         return 0;
     }
+    if(message==WM_TIMER && wParam==3){dispatchLayerTab();return 0;}
     if(message==WM_TIMER && wParam==2){KillTimer(window,2);forcedRecheck=false;contextChanged();return 0;}
     if(message==WM_TIMER) {
         if(frameKeyOwned && !(GetAsyncKeyState('F')&0x8000))frameEnd(true,true);
@@ -761,6 +762,7 @@ static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM wParam,LPARAM 
         return 0;
     }
     if(message==WM_DESTROY) {
+        cancelLayerTab();tabFallbackHeld=false;
         frameEnd(true);closeCapsClaimView();frameHost=nullptr;lastMissedNotifyTick.store(0,std::memory_order_relaxed);
         focusPolicy=false;
         clearCanvasState(CanvasNone);
@@ -1013,6 +1015,10 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK InputContextQueueHook(int code
             message.message=WM_NULL;message.wParam=message.lParam=0;
         }
         toolOverlap.filter(message);
+        if(tabLayerTarget && (message.message==WM_LBUTTONDOWN || message.message==WM_RBUTTONDOWN ||
+           message.message==WM_SYSKEYDOWN || (message.message==WM_KEYDOWN &&
+           !(message.wParam==VK_TAB && (message.lParam&0x40000000L)))))cancelLayerTab();
+        finishLayerNumberOnClick(message);
         if(takeMissedTab(message)){
             message.message=WM_NULL;message.wParam=message.lParam=0;
         }

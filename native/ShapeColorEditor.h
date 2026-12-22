@@ -949,7 +949,7 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
     }
     float rightStart=IsRectEmpty(&shapeModeBounds)?pieCenter.x+pieRightInset*scale:
         shapeModeBounds.right+menuPanelGap*scale;
-    if(shapeAutoExpanded && shapePanelRight){
+    if(shapePanelRight && (shapeAutoExpanded || showMask)){
         const float quickRight=pieCenter.x+(menuQuickGroupOffset+menuQuickGroupMaxCount*figmaDisplayIconWidth)*scale;
         rightStart=std::max(rightStart,quickRight+menuPanelGap*scale);
     }
@@ -966,7 +966,9 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
     const float maskMinWidth=showMask?maskLabel+(3*menuCompactGap+menuMaskMinRailWidth)*scale:0.f;
     const auto& paint=shapeEditor.bounds;
     const bool attached=showMask && !IsRectEmpty(&paint);
-    const bool maskBesidePalette=showMask && !attached && !IsRectEmpty(&palette) && maskSpace>=maskMinWidth;
+    // The gradient invitation and multi-selection have no picker rectangle.
+    // Honour the menu's opening side even when the left gutter happens to fit.
+    const bool maskBesidePalette=showMask && !attached && !shapePanelRight && !IsRectEmpty(&palette) && maskSpace>=maskMinWidth;
     const float available=attached?float(paint.right-paint.left):maskBesidePalette?maskSpace:paintSpace;
     if(gradient && (maskBesidePalette || !open && !showMask) && paintSpace>=140*scale){
         const float width=std::floor(std::min(menuPanelWidth*scale,paintSpace));
@@ -1033,7 +1035,8 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
     const float placementHeight=actionHeight+(showMask?maskHeight:std::min(largestContent,windowSize.y-24*scale-actionHeight));
     const float panelX=attached?paint.left:maskBesidePalette?maskRight-width:shapePanelRight?rightStart:
         std::max(windowPos.x+16*scale,panelEntry.left-menuPanelGap*scale-width);
-    const float top=attached?paint.bottom+quickGroupGap*scale:maskBesidePalette?palette.top:showMask || IsRectEmpty(&shapeModeBounds)?panelEntry.top:shapeModeBounds.top;
+    const bool besideActions=maskBesidePalette || (showMask && shapePanelRight && !IsRectEmpty(&palette));
+    const float top=attached?paint.bottom+quickGroupGap*scale:besideActions?palette.top:showMask || IsRectEmpty(&shapeModeBounds)?panelEntry.top:shapeModeBounds.top;
     ImVec2 at={panelX,std::max(windowPos.y+12*scale,top)};
     if(!attached && !alignRight)at.y=std::max(windowPos.y+12*scale,std::min(at.y,windowPos.y+windowSize.y-placementHeight-12*scale));
     float bottom=windowPos.y+windowSize.y-12*scale;

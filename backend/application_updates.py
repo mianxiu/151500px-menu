@@ -39,7 +39,6 @@ MANIFEST = RELEASES+'/latest/download/151500px-menu-update.json'
 MIRRORS = (
     'https://gh-proxy.com/',
     'https://gh-proxy.org/',
-    'https://ghfast.top/',
 )
 TRUSTED_GITHUB_HOSTS = ('github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')
 OFFICIAL_HEAD_START = 1.0
@@ -726,7 +725,7 @@ class ApplicationUpdates:
         if item.get('digest') and item['digest']!='sha256:'+digest.hexdigest():raise ValueError('发行附件 SHA256 不匹配')
         return b''.join(chunks) if not file else digest.hexdigest()
 
-    def fetch(self, item, destination=None):
+    def fetch(self, item, destination=None, *, mirror_first=False):
         candidates=[('GitHub 官方源', item['url'], ())] + [
             (f'镜像 {mirror_host(m)}', mirror_url(m, item['url']), (mirror_host(m),)) for m in MIRRORS
         ]
@@ -734,7 +733,10 @@ class ApplicationUpdates:
         # the original URL one last attempt without switching on low speed.
         # Never follow a rejected redirect or accept a mirror as a trust root.
         if MIRRORS and item.get('digest'):
-            candidates.append(candidates[0])
+            if mirror_first:
+                candidates.append(candidates.pop(0))
+            else:
+                candidates.append(candidates[0])
         path=Path(destination) if destination else None
         output=path.open('xb+') if path else nullcontext()
         try:
@@ -749,6 +751,12 @@ class ApplicationUpdates:
                         if isinstance(error,HTTPError):error.close()
                         if not hosts and isinstance(error,HTTPError) and error.code in (404,410):
                             raise RetiredAsset('指定版本的官方附件已下架') from error
+                        if (not candidates and mirror_first and not hosts and retry and file and
+                                item.get('digest') and offset<file.tell()<item['size'] and
+                                isinstance(error,(IncompleteRead,ConnectionError,TimeoutError)) and not self.closing.is_set()):
+                            candidates.append((label,url,hosts))
+                            retry=False
+                            continue
                         if not candidates and isinstance(error,IncompleteRead):
                             raise ValueError('下载不完整') from error
                         if self.closing.is_set() or not candidates:raise
@@ -803,7 +811,7 @@ class ApplicationUpdates:
         official=cached.get('official_metadata') is True
         def verified_checksum():
             if official and (asset['digest'] or checksum['digest']):
-                body=self.fetch(checksum)
+                body=self.fetch(checksum,mirror_first=True)
             else:
                 body=self._fetch_once(checksum['url'],checksum,None,(),'GitHub',False)
             expected=parse_checksum(body,asset['name'])
@@ -819,11 +827,11 @@ class ApplicationUpdates:
                 # checks must still finish successfully before any extraction.
                 with ThreadPoolExecutor(max_workers=1,thread_name_prefix='update-checksum') as pool:
                     check=pool.submit(verified_checksum)
-                    actual=self.fetch(asset,package)
+                    actual=self.fetch(asset,package,mirror_first=True)
                     expected=check.result()
             else:
                 expected=verified_checksum()
-                actual=self.fetch({**asset,'digest':'sha256:'+expected},package)
+                actual=self.fetch({**asset,'digest':'sha256:'+expected},package,mirror_first=True)
             if actual!=expected:raise ValueError('统一安装包 SHA256 不匹配')
             if self.closing.is_set():raise RuntimeError('后台正在退出，下载已停止；当前应用未更改')
             self.progress=100

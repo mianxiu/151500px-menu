@@ -25,9 +25,27 @@ static constexpr wchar_t frameActiveRootProp[]=L"PhotoshopMenu.FrameKey.ActiveRo
 static constexpr wchar_t capsClaimTickProp[]=L"PhotoshopMenu.Caps.ClaimTick.v1";
 static constexpr wchar_t capsMissedName[]=L"PhotoshopMenu.Caps.Missed.v1";
 static constexpr wchar_t keyMissedName[]=L"PhotoshopMenu.Key.Missed.v1";
-static constexpr wchar_t tabFallbackName[]=L"PhotoshopMenu.Tab.Fallback.v1";
+static constexpr wchar_t tabFallbackName[]=L"PhotoshopMenu.Tab.Fallback.v2";
 static constexpr wchar_t tabFallbackFocusProp[]=L"PhotoshopMenu.Tab.Focus.v1";
+static constexpr wchar_t tabLayerClickProp[]=L"PhotoshopMenu.Tab.LayerClick.v2";
+static constexpr wchar_t tabLayerTickProp[]=L"PhotoshopMenu.Tab.LayerTick.v1";
+static constexpr wchar_t tabEditHostProp[]=L"PhotoshopMenu.Tab.EditHost.v2";
+static constexpr wchar_t tabPreparedTickProp[]=L"PhotoshopMenu.Tab.Prepared.v3";
 static constexpr wchar_t tabFallbackTickProp[]=L"PhotoshopMenu.Tab.Tick.v1";
+static constexpr wchar_t tabPressFocusProp[]=L"PhotoshopMenu.Tab.PressFocus.v2";
+static constexpr wchar_t tabPressEpochProp[]=L"PhotoshopMenu.Tab.PressEpoch.v2";
+static constexpr wchar_t tabPressXProp[]=L"PhotoshopMenu.Tab.PressX.v2";
+static constexpr wchar_t tabPressYProp[]=L"PhotoshopMenu.Tab.PressY.v2";
+static constexpr wchar_t tabPressIdProp[]=L"PhotoshopMenu.Tab.PressId.v2";
+static constexpr wchar_t tabPressTimeProp[]=L"PhotoshopMenu.Tab.PressTime.v2";
+static constexpr ULONGLONG tabLayerDeadlineMs=450;
+// Only for the exact passed Tab still armed by the host. This is an expiry
+// bound for queued PS keystrokes, never a delay before showing the menu.
+static constexpr ULONGLONG tabQueueDeadlineMs=1000;
+// Zero is reserved for a missing property. Preserve signed desktop coordinates.
+static inline HANDLE tabCoordinate(LONG value) {
+    return reinterpret_cast<HANDLE>(ULONG_PTR(DWORD(value))+1);
+}
 static constexpr wchar_t capsClaimMapPrefix[]=L"Local\\PhotoshopMenu.CapsClaim.v1.";
 static constexpr std::size_t claimRingCapacity = 64;
 struct ClaimEntry {
@@ -64,7 +82,7 @@ static inline void recordKeyClaim(CapsClaimShared* shared, std::uint32_t vk, std
 }
 
 // Lock-free reader (PS UI thread or MenuHost). Returns 0=unclaimed, 1=consumed, 2=passed.
-static inline std::uint32_t lookupKeyClaim(const CapsClaimShared* shared, std::uint32_t vk, std::uint32_t messageTime, std::uint64_t nowMs) {
+static inline std::uint32_t lookupKeyClaim(const CapsClaimShared* shared, std::uint32_t vk, std::uint32_t messageTime, std::uint64_t nowMs, bool preparedLayerTab=false) {
     if (!shared) return 0;
     const std::uint64_t head = shared->claimHead.load(std::memory_order_acquire);
     const std::uint64_t count = head < claimRingCapacity ? head : claimRingCapacity;
@@ -80,7 +98,8 @@ static inline std::uint32_t lookupKeyClaim(const CapsClaimShared* shared, std::u
         if (s1 != s2 || svk != vk) continue;
         const bool timeMatch = (stime != 0 && static_cast<std::uint32_t>(messageTime - stime) <= 80u) ||
                                (stime != 0 && static_cast<std::uint32_t>(stime - messageTime) <= 80u);
-        const bool tickMatch = (stick > 0 && nowMs >= stick && (nowMs - stick) <= 250u);
+        const bool tickMatch = (stick > 0 && nowMs >= stick && (nowMs - stick) <=
+                                (preparedLayerTab && vk==VK_TAB ? tabQueueDeadlineMs : 250u));
         // A pass belongs only to that Tab down. A nearby press may be
         // the very first one missed by the low-level hook.
         if (vk == VK_TAB && stime && messageTime) {

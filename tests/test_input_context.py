@@ -29,6 +29,39 @@ class NativeContextTransportTests(unittest.TestCase):
             self.assertEqual(other.read_bytes(),b'three')
             self.assertFalse(list(cache.rglob('*.tmp')))
 
+    def test_two_live_images_are_preserved_and_slots_are_bounded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache=Path(folder)
+            replace=os.replace
+            def busy(src,dst):
+                if dst.exists():
+                    error=PermissionError()
+                    error.winerror=5
+                    raise error
+                replace(src,dst)
+            with patch('backend.input_context.os.replace',side_effect=busy):
+                paths=[_context_library(cache,value) for value in (b'a',b'b',b'c')]
+                self.assertEqual(_context_library(cache,b'c'),paths[2])
+                with self.assertRaises(PermissionError):_context_library(cache,b'd')
+            self.assertEqual([path.read_bytes() for path in paths],[b'a',b'b',b'c'])
+            self.assertFalse(list(cache.rglob('*.tmp')))
+            self.assertEqual(_context_library(cache,b'd'),paths[0])
+
+    def test_locked_slots_back_off_before_retrying(self):
+        value=NativeImeContext(Mock())
+        sample={'root':1,'identity':[1,2,'created',3],'state':'unknown'}
+        with patch('backend.input_context.time.monotonic',return_value=10) as clock, \
+                patch('backend.input_context.resource_root'),patch('backend.input_context.runtime_dir'), \
+                patch('backend.input_context._context_library',side_effect=PermissionError()) as stage:
+            with self.assertRaises(PermissionError):value.control(sample)
+            clock.return_value=14
+            with self.assertRaisesRegex(RuntimeError,'稍后自动重试'):value.control(sample)
+            self.assertEqual(stage.call_count,1)
+            clock.return_value=15
+            with self.assertRaises(PermissionError):value.control(sample)
+            self.assertEqual(stage.call_count,2)
+            self.assertFalse(value.hooks)
+
     def test_migration_requires_verified_local_archive(self):
         with tempfile.TemporaryDirectory() as folder:
             cache=Path(folder)
@@ -43,6 +76,28 @@ class NativeContextTransportTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):_context_library(cache,b'new')
             archive.write_bytes(b'old')
             self.assertEqual(_context_library(cache,b'new'),cache/digest/'InputContext.dll')
+            replace=os.replace
+            def locked(src,dst):
+                if dst.parent.name!='primary':
+                    error=PermissionError()
+                    error.winerror=5
+                    raise error
+                replace(src,dst)
+            with patch('backend.input_context.os.replace',side_effect=locked):
+                self.assertEqual(_context_library(cache,b'next'),cache/'primary'/'InputContext.dll')
+            def pinned(src,dst):
+                if dst.parent.name!='handoff' or dst.exists():
+                    error=PermissionError()
+                    error.winerror=32
+                    raise error
+                replace(src,dst)
+            with patch('backend.input_context.os.replace',side_effect=pinned):
+                handoff=_context_library(cache,b'v2')
+                self.assertEqual(handoff,cache/'handoff'/'InputContext.dll')
+                self.assertEqual(handoff,_context_library(cache,b'v2'))
+                with self.assertRaises(PermissionError):_context_library(cache,b'another')
+            self.assertEqual(handoff.read_bytes(),b'v2')
+            self.assertEqual((cache/'primary'/'InputContext.dll').read_bytes(),b'next')
             self.assertEqual(archive.read_bytes(),b'old')
 
     def test_first_hook_error_survives_ctypes_last_error_swap(self):

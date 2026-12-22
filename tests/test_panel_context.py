@@ -509,6 +509,20 @@ class PanelContextTests(unittest.TestCase):
         detector.hover_window.return_value = (0,None)
         self.assertEqual(detector.snapshot(10)['source'], 'last-click')
 
+    def test_committed_layer_field_under_pointer_does_not_reclaim_focus(self):
+        detector=self.detector()
+        detector.focus_window.return_value=2
+        detector.hover_window.return_value=(3,'text')
+        detector.gui.GetClassName.return_value='Edit'
+        detector.gui.GetParent.return_value=2
+        for control in (6093,6097,6092,6037,6038):
+            detector.gui.GetDlgCtrlID.return_value=control
+            self.assertEqual(detector.snapshot(10)['kind'],'layers')
+        detector.gui.GetParent.return_value=9
+        self.assertEqual(detector.snapshot(10)['kind'],'text')
+        detector.focus_window.return_value=3
+        self.assertTrue(detector.snapshot(10)['input_focused'])
+
     def test_hover_keeps_input_guard_and_unknown_panel_fallback(self):
         detector = self.detector()
         detector.focus_window.return_value = 3
