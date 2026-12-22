@@ -465,6 +465,12 @@ struct ChordRelease {
     std::atomic<uint64_t> owned{0},released{0};
     HANDLE device=nullptr;
     uint64_t matched=0;
+    DWORD downStamp=0;
+    bool deferred=false;
+    static bool stampNear(DWORD rawStamp,DWORD hookStamp){
+        const auto delta=int32_t(rawStamp-hookStamp);
+        return delta>=0 && delta<=16;
+    }
     void press(DWORD stamp,uint64_t epoch){
         owned.store((epoch<<32)|stamp,std::memory_order_release);
     }
@@ -473,14 +479,27 @@ struct ChordRelease {
         if(!up){
             if(!device){
                 device=source;
-                matched=DWORD(current)==stamp?current:0;
-            }else if(device!=source)matched=0;
+                downStamp=stamp;
+                if(current){
+                    matched=stampNear(stamp,DWORD(current))?current:0;
+                    deferred=false;
+                }else{
+                    matched=0;
+                    deferred=true;
+                }
+            }else if(device!=source){
+                matched=0;
+                deferred=false;
+            }
             return 0;
         }
         if(!source || source!=device)return 0;
         device=nullptr;
-        const auto seen=std::exchange(matched,0);
-        if(!seen || seen!=current || int32_t(stamp-DWORD(seen))<0)return 0;
+        const auto pressStamp=std::exchange(downStamp,0);
+        const bool wasDeferred=std::exchange(deferred,false);
+        auto seen=std::exchange(matched,0);
+        if(!seen && wasDeferred && current && stampNear(pressStamp,DWORD(current)))seen=current;
+        if(!seen || seen!=current || int32_t(stamp-pressStamp)<0 || int32_t(stamp-DWORD(seen))<0)return 0;
         // The next LL callback can run before our posted message. Retire
         // only the matching press, never a later generation of this key.
         released.store(seen,std::memory_order_release);
@@ -493,6 +512,7 @@ struct ChordRelease {
         return true;
     }
     void clear(){owned.store(0,std::memory_order_release);}
+    void resetObserver(){device=nullptr;matched=0;downStamp=0;deferred=false;}
 };
 static ChordRelease capsRelease,tabRelease,xRelease;
 static ChordRelease* chordRelease(int key){
@@ -1381,7 +1401,7 @@ struct CapsRecovery {
 static CapsRecovery capsRecovery;
 static bool tabFallbackBound(const Config& cfg) {
     return cfg.enabled && cfg.imeHook && cfg.searchAllowed && cfg.searchRoot && cfg.searchFocus &&
-        !cfg.editorInput && !cfg.textInput && !cfg.colorEditor && !cfg.menuTools &&
+        !cfg.focusInput && !cfg.textInput && !cfg.colorEditor && !cfg.menuTools &&
         !cfg.typesetOpen && !cfg.layerMoveActive && !cfg.guardOwner &&
         std::any_of(cfg.bindings.begin(),cfg.bindings.end(),[](const Binding& b){
             return b.action==Toggle && b.count==1 && b.keys[0]==VK_TAB;
@@ -1550,10 +1570,11 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
         // toggle that could close a newer menu or wait for a lost key-up.
         const auto ctrl=reinterpret_cast<HWND>(lParam);
         const auto fg=GetForegroundWindow();
+        const auto fgRoot=fg?GetAncestor(fg,GA_ROOTOWNER):nullptr;
         static ULONG_PTR handled=0;
         if(!ctrl || !wParam || wParam<=handled || GetTickCount64()-wParam>250 ||
-           !fg || fg!=controlConfig.searchRoot || !photoshopProcessWindow(fg) ||
-           GetPropW(fg,L"PhotoshopMenu.InputContext.Window.v1")!=ctrl ||
+           !fg || !fgRoot || fgRoot!=controlConfig.searchRoot || !photoshop(fg) || !photoshopProcessWindow(fg) ||
+           GetPropW(fgRoot,L"PhotoshopMenu.InputContext.Window.v1")!=ctrl ||
            GetPropW(ctrl,frameHostProp)!=frameEndpoint ||
            reinterpret_cast<ULONG_PTR>(GetPropW(ctrl,L"PhotoshopMenu.InputContext.Owner.v1"))!=frameParent ||
            reinterpret_cast<ULONG_PTR>(GetPropW(ctrl,tabFallbackTickProp))!=wParam)return 0;
@@ -1562,11 +1583,11 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
         Config latest;
         AcquireSRWLockShared(&inputEvidenceLock);latest=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
         if(tabFallbackBound(controlConfig) && tabFallbackBound(latest) &&
-           latest.searchRoot==fg && latest.searchFocus==controlConfig.searchFocus &&
+           latest.searchRoot==fgRoot && latest.searchFocus==controlConfig.searchFocus &&
            latest.searchEpoch==controlConfig.searchEpoch && !IsWindowVisible(latest.overlay) &&
            !IsWindowVisible(latest.gradient) && searchInputAllowed(latest,fg)) {
             HookEvent ev{};
-            ev.action=RecoverTab;ev.root=fg;ev.hwnd=latest.searchFocus;
+            ev.action=RecoverTab;ev.root=fgRoot;ev.hwnd=latest.searchFocus;
             ev.inputEpoch=latest.searchEpoch;ev.gapMs=wParam;
             if(GetCursorPos(&ev.cursor))pushEvent(ev);
         }
@@ -1650,13 +1671,19 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
     }
     return DefWindowProcW(window,message,wParam,lParam);
 }
-static bool photoshopInputFocus(HWND foreground) {
+static bool photoshopInputFocus(HWND foreground,const GUITHREADINFO* cached=nullptr) {
     // Hook path: the foreground snapshot, never a process query or handle wait.
     if(!photoshopKeyScope(foreground) || menuWindow(foreground))return false;
     DWORD pid=0,focusPid=0;const auto thread=GetWindowThreadProcessId(foreground,&pid);
-    GUITHREADINFO info{};info.cbSize=sizeof(info);
-    if(!GetGUIThreadInfo(thread,&info) || !info.hwndFocus)return false;
-    GetWindowThreadProcessId(info.hwndFocus,&focusPid);return pid && focusPid==pid;
+    GUITHREADINFO info{};
+    const GUITHREADINFO* active=cached;
+    if(!active){
+        info.cbSize=sizeof(info);
+        if(!GetGUIThreadInfo(thread,&info))return false;
+        active=&info;
+    }
+    if(!active->hwndFocus)return false;
+    GetWindowThreadProcessId(active->hwndFocus,&focusPid);return pid && focusPid==pid;
 }
 static bool resumeSearchContext(bool fromMenu,const Config& cfg,HWND foreground) {
     if(!fromMenu || IsWindowVisible(cfg.overlay) || cfg.textInput || !cfg.searchAllowed ||
@@ -1698,14 +1725,15 @@ struct LayerEditEnd {
         *this={};
         GUITHREADINFO info{};info.cbSize=sizeof(info);
         const auto tid=GetWindowThreadProcessId(owner,nullptr);
-        if(!tid || !GetGUIThreadInfo(tid,&info) || !info.hwndFocus || info.hwndCapture ||
-           info.hwndMenuOwner || info.hwndMoveSize || GetAncestor(info.hwndFocus,GA_ROOTOWNER)!=owner)return;
+        const auto ownerRoot=GetAncestor(owner,GA_ROOTOWNER);
+        if(!tid || !ownerRoot || !GetGUIThreadInfo(tid,&info) || !info.hwndFocus || info.hwndCapture ||
+           info.hwndMenuOwner || info.hwndMoveSize || GetAncestor(info.hwndFocus,GA_ROOTOWNER)!=ownerRoot)return;
         wchar_t name[32]{};
         GetClassNameW(info.hwndFocus,name,32);
         if(wcscmp(name,L"Edit")!=0)return;
         // Match the same complete control families as panel_context.py.
         HWND parent=GetParent(info.hwndFocus);
-        for(int i=0;i<4 && parent && parent!=owner;++i,parent=GetParent(parent)){
+        for(int i=0;i<4 && parent && parent!=owner && parent!=ownerRoot;++i,parent=GetParent(parent)){
             if(!GetClassNameW(parent,name,32) || wcscmp(name,L"PSViewC")!=0 ||
                !GetDlgItem(parent,2490) || !GetDlgItem(parent,2493))continue;
             for(const auto& ids:std::array<std::array<int,3>,3>{{{6093,6097,6098},{6037,6038,6039},{6092,6093,6094}}})
@@ -1728,12 +1756,15 @@ struct OpeningMenu {
             overlay && overlay==cfg.overlay && cfg.enabled && !cfg.editorInput &&
             !cfg.menuTools && !cfg.typesetOpen && !cfg.guardOwner && !cfg.layerMoveActive;
     }
+    static HWND inputFocus(const GUITHREADINFO& info){
+        if(!info.hwndFocus || info.hwndCapture || info.hwndMenuOwner || info.hwndMoveSize || info.hwndCaret)return nullptr;
+        return info.hwndFocus;
+    }
     static HWND inputFocus(HWND foreground){
         GUITHREADINFO info{};info.cbSize=sizeof(info);
         const auto tid=GetWindowThreadProcessId(foreground,nullptr);
-        if(!tid || !GetGUIThreadInfo(tid,&info) || !info.hwndFocus ||
-           info.hwndCapture || info.hwndMenuOwner || info.hwndMoveSize || info.hwndCaret)return nullptr;
-        return info.hwndFocus;
+        if(!tid || !GetGUIThreadInfo(tid,&info))return nullptr;
+        return inputFocus(info);
     }
 };
 
@@ -1954,14 +1985,24 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         const bool searchOwned=keys.searchConsumed;
         Config localConfig=config;
         Config evidence;
-        if(primary && !TryAcquireSRWLockShared(&inputEvidenceLock)){
-            // The hook thread already owns a complete settings snapshot.
-            evidence=config;
+        if(primary){
+            bool locked=false;
+            for(int attempt=0;attempt<4 && !locked;++attempt){
+                locked=TryAcquireSRWLockShared(&inputEvidenceLock)!=FALSE;
+                if(!locked)YieldProcessor();
+            }
+            if(locked){
+                evidence=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
+            }else{
+                // The hook thread already owns a complete settings snapshot.
+                evidence=config;
+            }
         }else{
-            if(!primary)AcquireSRWLockShared(&inputEvidenceLock);
+            AcquireSRWLockShared(&inputEvidenceLock);
             evidence=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
         }
         localConfig.textInput=evidence.textInput;localConfig.editorInput=evidence.editorInput;
+        localConfig.focusInput=evidence.focusInput;
         localConfig.transformTab=evidence.transformTab;
         localConfig.capsTextInput=false;
         localConfig.searchAllowed=evidence.searchAllowed;localConfig.searchRoot=evidence.searchRoot;localConfig.searchFocus=evidence.searchFocus;localConfig.searchEpoch=evidence.searchEpoch;
@@ -2002,7 +2043,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         }
         static LayerEditEnd layerEnd;
         if(down && !repeated && logical!=VK_TAB)layerEnd={};
-        if(down && !repeated && logical==VK_RETURN && commandScope && !visible && !keys.modified() &&
+        if(down && !repeated && (logical==VK_RETURN || logical==VK_ESCAPE) && commandScope && !visible && !keys.modified() &&
            !keys.held[VK_CAPITAL] && localConfig.enabled && localConfig.primary.toggle==VK_TAB)
             layerEnd.observe(foreground,input.time);
         static HWND shiftCapsOwner=nullptr;
@@ -2014,17 +2055,19 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         const bool checkShiftCaps=commandScope && processScope && !visible &&
             shiftCapsContinuation(keys,logical,down,repeated,shiftCapsOwner,foreground);
         if(checkShiftCaps)localConfig.editorInput=true;
+        GUITHREADINFO liveGui{};liveGui.cbSize=sizeof(liveGui);
+        bool hasLiveGui=false;
         if(checkPrimary || checkShiftCaps){
-            GUITHREADINFO info{};info.cbSize=sizeof(info);
             const auto thread=GetWindowThreadProcessId(foreground,nullptr);
-            if(thread && GetGUIThreadInfo(thread,&info) && (!checkShiftCaps || info.hwndFocus)){
+            hasLiveGui=thread && GetGUIThreadInfo(thread,&liveGui);
+            if(hasLiveGui && (!checkShiftCaps || liveGui.hwndFocus)){
                 wchar_t name[32]{};
-                if(info.hwndFocus)GetClassNameW(info.hwndFocus,name,32);
-                primaryInput(localConfig,evidence,GetAncestor(foreground,GA_ROOTOWNER),info,name,currentEpoch,
+                if(liveGui.hwndFocus)GetClassNameW(liveGui.hwndFocus,name,32);
+                primaryInput(localConfig,evidence,GetAncestor(foreground,GA_ROOTOWNER),liveGui,name,currentEpoch,
                              logical==VK_TAB && !keys.modified() && !keys.held[VK_CAPITAL]);
-                if(logical==VK_CAPITAL && down && info.hwndFocus && !localConfig.editorInput &&
+                if(logical==VK_CAPITAL && down && liveGui.hwndFocus && !localConfig.editorInput &&
                    keys.nativeCapsRequested(localConfig))localConfig.textInput=false;
-                if(logical==VK_TAB && layerEnd.take(foreground,info,input.time) && !keys.modified() &&
+                if(logical==VK_TAB && layerEnd.take(foreground,liveGui,input.time) && !keys.modified() &&
                    !keys.held[VK_CAPITAL] && !localConfig.colorEditor && !localConfig.typesetOpen)
                     localConfig.editorInput=false;
             }
@@ -2049,7 +2092,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             shiftCapsOwner=keys.shiftCapsPending ? foreground : nullptr;
         if(action==HoldBegin && commandScope && !visible && localConfig.overlay &&
            !localConfig.editorInput && (checkPrimary || !tabInputBlocked(localConfig,foreground))){
-            if(auto focus=OpeningMenu::inputFocus(foreground)){
+            if(auto focus=hasLiveGui?OpeningMenu::inputFocus(liveGui):OpeningMenu::inputFocus(foreground)){
                 menuRequest=++nextRequest;
                 opening={menuRequest,now,currentEpoch,foreground,focus,localConfig.overlay};
             }
@@ -2079,7 +2122,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         static int pendingEditEnd=0;
         if(!processScope)pendingEditEnd=0;
         const bool inputEvent=input.vkCode=='F' || input.vkCode==VK_RETURN || input.vkCode==VK_ESCAPE || input.vkCode==VK_TAB || input.vkCode==VK_F2;
-        const bool psInput=inputEvent && photoshopInputFocus(foreground);
+        const bool psInput=inputEvent && photoshopInputFocus(foreground,hasLiveGui?&liveGui:nullptr);
         if(inputEvent && !psInput)pendingEditEnd=0;
         if(psInput && (!down || !repeat)) {
             if(!blocked) {
@@ -3281,7 +3324,9 @@ static int selfTest() {
         check(!tabFallbackBound(fallback));
         fallback.searchRoot=HWND(1);fallback.searchFocus=HWND(2);
         check(tabFallbackBound(fallback));
-        fallback.editorInput=true;check(!tabFallbackBound(fallback));fallback.editorInput=false;
+        fallback.focusInput=true;check(!tabFallbackBound(fallback));fallback.focusInput=false;
+        // Hovering a panel field sets editorInput without focusInput; Tab fallback stays armed.
+        fallback.editorInput=true;check(tabFallbackBound(fallback));fallback.editorInput=false;
         {
             Config transform=fallback;transform.editorInput=transform.textInput=transform.transformTab=true;
             transform.searchEpoch=12;
@@ -3401,6 +3446,25 @@ static int selfTest() {
         check(!release.observe(device,200,false));
         release.clear();
         check(!release.observe(device,215,true));
+        // WM_INPUT make can arrive before keyboard() publishes owned, or up to 16ms after hook stamp.
+        ChordRelease raced;
+        check(!raced.observe(device,300,false));
+        raced.press(300,5);
+        const auto racedToken=raced.observe(device,320,true);
+        check(racedToken && racedToken==raced.owned.load() && raced.take(racedToken));
+        raced.press(400,6);
+        check(!raced.observe(device,412,false));
+        const auto skewedToken=raced.observe(device,430,true);
+        check(skewedToken && skewedToken==raced.owned.load() && raced.take(skewedToken));
+        // An unblocked make before a newer press must never retire the newer press on stale break.
+        raced.resetObserver();
+        check(!raced.observe(device,500,false));
+        raced.press(520,7);
+        check(!raced.observe(device,515,true));
+        raced.resetObserver();
+        check(!raced.observe(device,600,false));
+        raced.press(600,8);
+        check(!raced.observe(device,599,true));
 
         Config cfg;cfg.enabled=cfg.searchAllowed=true;
         cfg.bindings[0]={CutMove,{VK_CAPITAL,'X'},2};
@@ -4546,7 +4610,7 @@ static int runRuntimeEntry(DWORD parent) {
             }
         } else if (message.message==resetAndRenewMessage) {
             capsRecovery.reset();
-            capsRelease.device=tabRelease.device=xRelease.device=nullptr;
+            capsRelease.resetObserver();tabRelease.resetObserver();xRelease.resetObserver();
             rawKeyDown.fill(false);
             rawKeyUpTick.fill(0);rawKeyDownTick.fill(0);
             nativeCapsPass.record(0,0);

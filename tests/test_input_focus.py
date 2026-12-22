@@ -28,6 +28,22 @@ class InputFocusTests(unittest.TestCase):
         self.wait(lambda:self.guard.report.get('tool')=='typeCreateOrEditTool')
         self.assertFalse(self.guard.shortcut_context().get('transform_tab'))
 
+    def test_expired_distort_while_busy_does_not_publish_input_without_transform_tab(self):
+        self.start()
+        busy=[False]
+        self.desktop.input_language_busy=lambda:busy[0]
+        self.desktop.input_language_tool.return_value={
+            'classID':'distort','isModal':True,'created_at_ms':time.time()*1000}
+        self.guard.refresh()
+        self.wait(lambda:self.guard.shortcut_context().get('transform_tab') is True)
+        busy[0]=True
+        self.desktop.input_language_tool.return_value['created_at_ms']-=5000
+        self.guard.wake.set()
+        self.wait(lambda:self.guard.shortcut_context()['state']=='unknown')
+        ctx=self.guard.shortcut_context()
+        self.assertEqual(ctx['state'],'unknown')
+        self.assertFalse(ctx.get('transform_tab'))
+
     def test_caps_lock_belongs_to_text_input_only_while_editing(self):
         self.start()
         self.wait(lambda:self.guard.shortcut_context()['state']=='non-input')

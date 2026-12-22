@@ -405,17 +405,20 @@ class InputFocus(InputLanguage):
                             with self.lock:self.layer_move_origin=self.mouse_focus=None
                             continue
                     if not need_tool:tool=None;examined=None
-                    state=self.focus_state(sample,tool) if sample.get('root') else 'unknown'
+                    row=sample.get('accessibility',{})
+                    tool_fresh=isinstance(tool,dict) and time.monotonic()-tool_observed_at<=2.5
+                    if tool_fresh and 'created_at_ms' in tool:
+                        tool_fresh=0<=time.time()*1000-tool['created_at_ms']<=2500
+                    # Do not publish state='input' with transform_tab=False from an expired
+                    # distort sample while waiting to re-read tool state (e.g. UXP busy).
+                    effective_tool=None if (isinstance(tool,dict) and tool.get('classID')=='distort' and not tool_fresh) else tool
+                    state=self.focus_state(sample,effective_tool) if sample.get('root') else 'unknown'
                     held=bool(self.user.GetAsyncKeyState(1)&0x8000)
                     fresh=self.native_sample()
                     if self.layer_move_scope(fresh)!=key[:3]:
                         with self.lock:self.layer_move_origin=self.mouse_focus=None
                         continue
                     move_focus=None;own_transition=False
-                    row=sample.get('accessibility',{})
-                    tool_fresh=isinstance(tool,dict) and time.monotonic()-tool_observed_at<=2.5
-                    if tool_fresh and 'created_at_ms' in tool:
-                        tool_fresh=0<=time.time()*1000-tool['created_at_ms']<=2500
                     if state=='non-input' and getattr(self.desktop,'layer_move_active',False):
                         tool_current=tool_fresh and tool.get('isModal') is False
                         if ((row.get(30003) not in CONTAINERS or tool_current) and

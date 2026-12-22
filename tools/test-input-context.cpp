@@ -576,6 +576,19 @@ int main(int argc,char** argv) {
                 tab.message=WM_KEYUP;
                 check(takeMissedTab(tab),"Independent Tab release leaked");
                 RemovePropW(host,tabFallbackFocusProp);
+                {
+                    WNDCLASSW docClass{};docClass.lpfnWndProc=DefWindowProcW;docClass.hInstance=module;docClass.lpszClassName=L"OWL.DocumentWindow";RegisterClassW(&docClass);
+                    WNDCLASSW dockClass{};dockClass.lpfnWndProc=DefWindowProcW;dockClass.hInstance=module;dockClass.lpszClassName=L"OWL.Dock";RegisterClassW(&dockClass);
+                    const auto floatingDoc=CreateWindowExW(WS_EX_TOOLWINDOW,L"OWL.DocumentWindow",L"Floating doc",WS_POPUP,0,0,80,80,fixture,nullptr,module,nullptr);
+                    const auto floatingDock=CreateWindowExW(WS_EX_TOOLWINDOW,L"OWL.Dock",L"Floating dock",WS_POPUP,0,0,80,80,fixture,nullptr,module,nullptr);
+                    const auto popupDialog=CreateWindowExW(WS_EX_TOOLWINDOW,L"PSFloatC",L"Owned dialog",WS_POPUP,0,0,80,80,fixture,nullptr,module,nullptr);
+                    check(floatingDoc && floatingDock && popupDialog,"floating Tab workspace fixtures");
+                    check(tabWorkspaceForeground(fixture) && tabWorkspaceForeground(floatingDoc) && tabWorkspaceForeground(floatingDock),"Tab fallback rejected owned workspace window");
+                    check(!tabWorkspaceForeground(popupDialog) && !tabWorkspaceForeground(policyDialog) && !tabWorkspaceForeground(nullptr),"Tab fallback accepted dialog or null foreground");
+                    DestroyWindow(popupDialog);
+                    DestroyWindow(floatingDock);
+                    DestroyWindow(floatingDoc);
+                }
                 capsClaimView=previous;
             }
             check(frameKeyboard(HC_ACTION,'F',1)==1 && frameKeyOwned,"F down not owned");
