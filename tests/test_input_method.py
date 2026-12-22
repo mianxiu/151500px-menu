@@ -236,6 +236,24 @@ class ImeWorkerTests(unittest.TestCase):
         self.wait(lambda:self.c.report['focus_policy'])
         self.assertEqual(self.policy_calls,[True,False,True])
 
+    def test_native_policy_drift_only_rearms_after_clean_readback(self):
+        c=InputMethod(SimpleNamespace(settings={'enabled':True}));c.context_schema=2
+        c.ime=SimpleNamespace(set_policy=Mock(return_value=0x101),
+                              policy_state=lambda w,s:{'focus_policy':True,'policy_tick':0})
+        sample={'ime':12,'identity':[1,2,'created',3],'state':'non-input'}
+        with patch('win32gui.IsWindow',return_value=True):
+            c.sync_focus_policy(sample)
+            c.sync_focus_policy({**sample,'focus_policy':False,'policy_residual':True})
+            self.assertFalse(c.focus_policy)
+            self.assertEqual(c.report['policy_blocked'],'native-restore-pending')
+            c.sync_focus_policy({**sample,'focus_policy':False,'policy_windows':1})
+            c.sync_focus_policy({**sample,'focus_policy':False,'state':'outside'})
+            c.ime.set_policy.assert_called_once_with(12,True)
+            c.sync_focus_policy({**sample,'focus_policy':False,'policy_windows':0,'policy_residual':False})
+            self.assertTrue(c.focus_policy)
+            self.assertNotIn('policy_blocked',c.report)
+            self.assertEqual(c.ime.set_policy.call_count,2)
+
     def test_active_policy_with_residual_is_owned_and_not_reenabled(self):
         desktop=SimpleNamespace(settings={'enabled':True})
         c=InputMethod(desktop);c.context_schema=2

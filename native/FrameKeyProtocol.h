@@ -96,15 +96,13 @@ static inline std::uint32_t lookupKeyClaim(const CapsClaimShared* shared, std::u
         const std::uint32_t sdec = slot.decision.load(std::memory_order_relaxed);
         const std::uint64_t s2 = slot.seq.load(std::memory_order_acquire);
         if (s1 != s2 || svk != vk) continue;
-        const bool timeMatch = (stime != 0 && static_cast<std::uint32_t>(messageTime - stime) <= 80u) ||
-                               (stime != 0 && static_cast<std::uint32_t>(stime - messageTime) <= 80u);
         const bool tickMatch = (stick > 0 && nowMs >= stick && (nowMs - stick) <=
                                 (preparedLayerTab && vk==VK_TAB ? tabQueueDeadlineMs : 250u));
-        // A pass belongs only to that Tab down. A nearby press may be
-        // the very first one missed by the low-level hook.
-        if (vk == VK_TAB && stime && messageTime) {
-            if (stime == messageTime && tickMatch) return sdec;
-        } else if (timeMatch || tickMatch) return sdec;
+        // A nearby press may be the first one missed by the low-level hook.
+        // For observation-only keys a slow PS queue can retain the exact event.
+        if (stime && messageTime) {
+            if (stime == messageTime && (vk!=VK_TAB || tickMatch)) return sdec;
+        } else if (tickMatch) return sdec;
     }
     return 0;
 }

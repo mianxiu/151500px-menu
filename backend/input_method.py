@@ -442,7 +442,15 @@ class InputMethod(InputLanguage):
                 if win32gui.IsWindow(self.policy_window):
                     if not self.stop_focus_policy():return sample
                 self.focus_policy=False;self.policy_window=0;self.policy_identity=None
-        eligible=(self.context_schema==2 and not old_context and self.enabled() and
+        # A live native read supersedes the worker's cached enabled flag.
+        # A missing observation or an unfinished restoration cannot authorize a retry.
+        if window and sample.get('focus_policy') is False:
+            if window==self.policy_window and identity==self.policy_identity:
+                self.focus_policy=False;self.policy_window=0;self.policy_identity=None
+            if sample.get('policy_residual') or sample.get('policy_windows'):
+                self.report['policy_blocked']='native-restore-pending'
+                return sample
+        eligible=(self.context_schema==2 and not old_context and self.enabled() and sample.get('state')!='outside' and
                   window and identity and not self.policy.owned and not self.policy.pending)
         if not self.focus_policy and eligible:
             status=self.ime.set_policy(window,True)
@@ -526,6 +534,12 @@ class InputMethod(InputLanguage):
                             if self.report.get('policy_error')!=msg:
                                 logging.warning('IME focus policy error: %s',msg)
                             self.report['policy_error']=msg
+                        if not self.focus_policy and callable(getattr(self.ime,'set_policy',None)):
+                            # Do not fall through to a second, lease-based disable.
+                            self.report.update(state='unknown',focus_policy=False)
+                            with self.lock:self.ready={}
+                            delay=.25
+                            continue
                     state_reader=getattr(self.desktop,'input_tool_state',None)
                     tool_state=state_reader(max_age_ms=2000) if sample.get('root') and state_reader else None
                     self.push_type_tool(tool_state)
@@ -551,6 +565,9 @@ class InputMethod(InputLanguage):
                             self.canvas_tick(sample,tool_state)
                         self.report.pop('error_type',None);self.report.pop('native_error_code',None)
                         self.report.update(state=sample.get('state'),focus_policy=self.focus_policy,
+                            frame_binding=sample.get('frame_binding'),second_channel_threads=sample.get('second_channel_threads',0),
+                            context_revision=sample.get('context_revision'),tsf_state=sample.get('tsf_state'),
+                            policy_himc_null=sample.get('policy_himc_null'),
                             focus_class=sample.get('class'),keyboard_layout=sample.get('layout'),
                             tsf_disabled=sample.get('tsf_disabled'),native_events=sample.get('native_events'),
                             policy_windows=sample.get('policy_windows',0),policy_reason=sample.get('policy_reason',0),

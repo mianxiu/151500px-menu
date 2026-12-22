@@ -225,6 +225,7 @@ class Desktop:
         self.runtime = Path(runtime) if runtime else runtime_dir()
         self.target = self.hwnd = None
         self.layer_tab_stage = None
+        self.edit_activation = None
         self.visible = False
         self.hold_active = False
         self.menu_tools_active = False
@@ -1862,6 +1863,9 @@ class Desktop:
                     scoped = self._scope()
                     if self.layer_tab_stage and (not scoped or self.target!=self.layer_tab_stage[3]):
                         self._discard_layer_tab()
+                    if self.edit_activation and not self.hold_active:
+                        if scoped and self._await_edit_key():delay=.01
+                        else:self.edit_activation=None
                     if scoped:
                         self._refresh_document_name()
                     if not self.visible and self.panel_context and self._is_photoshop(self.gui.GetForegroundWindow()):
@@ -2135,6 +2139,7 @@ class Desktop:
         context_ready = time.perf_counter()
         logging.info('Menu panel context: %s', panel)
         self.menu_epoch += 1
+        self.edit_activation=None
         flags = panel_flags(panel, context, hold)
         if self.menu_layer_context is not None:
             from .layer_context import flags as layer_flags
@@ -2435,7 +2440,7 @@ class Desktop:
             except Exception:logging.debug('Windows declined Caps activation',exc_info=True)
 
     @window_transition
-    def hold_begin(self, cursor=None, *, trigger_tick=0, menu_request=0):
+    def hold_begin(self, cursor=None, *, trigger_tick=0, menu_request=0, input_guard=None):
         try:
             if self.caps_tip_visible:
                 self.update_shortcut_tip(False)
@@ -2444,7 +2449,11 @@ class Desktop:
             if self.visible:
                 self.hide()
             self.opening_menu = None
+            self.edit_activation=None
             result=self.open(hold=True,origin=cursor,activate=False,trigger_tick=trigger_tick)
+            if (self.visible and trigger_tick and isinstance(input_guard,dict) and
+                    all(type(input_guard.get(k)) is int and 0<input_guard[k]<2**63 for k in ('control','edit','edit_epoch'))):
+                self.edit_activation=(self.menu_epoch,self.target,self.hwnd,trigger_tick,input_guard)
             if menu_request and self.visible:
                 self.opening_menu = (menu_request, self.menu_epoch)
             self.hold_active = True
@@ -2600,6 +2609,30 @@ class Desktop:
             self._menu_message(self.hwnd, 0x8015, cursor[0], cursor[1])
         return {"message": "已结束菜单选择"}
 
+    def _await_edit_key(self):
+        # A queued Esc still belongs to the Layers edit. The menu can paint
+        # immediately, but must not take keyboard focus ahead of Photoshop.
+        epoch,root,menu,tick,guard=self.edit_activation
+        if (not self.visible or (epoch,root,menu)!=(self.menu_epoch,self.target,self.hwnd) or
+                not self.input_focus or not 0<=self._windows_tick()-tick<=TAB_QUEUE_DEADLINE_MS or
+                self._workspace_root(self.gui.GetForegroundWindow())!=root or self.gui.GetWindow(menu,4)!=root):
+            return False
+        get=self.input_focus.user.GetPropW
+        ctrl=guard['control']
+        if (get(root,'PhotoshopMenu.InputContext.Window.v1')!=ctrl or
+                get(ctrl,'PhotoshopMenu.InputContext.Owner.v1')!=os.getpid() or not self.frame_host or
+                get(ctrl,'PhotoshopMenu.FrameKey.Host.v1')!=self.frame_host):return False
+        current=get(ctrl,'PhotoshopMenu.FrameKey.Current.v1')
+        if not current:return False
+        if current==guard['edit_epoch']:return True
+        sample=self.input_focus.native_sample()
+        if (sample.get('root')==root and sample.get('workspace') and not sample.get('blocked') and
+                (sample.get('focus')==guard['edit'] or (sample.get('state')!='input' and
+                 sample.get('class') in ('Photoshop','PSViewC'))) and
+                get(ctrl,'PhotoshopMenu.FrameKey.Current.v1')==current):
+            self._activate_held_menu()
+        return False
+
     @window_transition
     def hold_pin(self):
         if not self.visible or not self.hold_active:
@@ -2611,7 +2644,10 @@ class Desktop:
             return self.hide(restore=False, menu_request=cancelled)
         self.hold_active = False
         self._menu_message(self.hwnd, 0x8010, 1, 0)
-        self._activate_held_menu()
+        if self.edit_activation:
+            if self._await_edit_key():self.window_wake.set()
+            else:self.edit_activation=None
+        else:self._activate_held_menu()
         return {"message": "操作菜单已固定"}
 
     @window_transition
@@ -2644,6 +2680,7 @@ class Desktop:
         if not menu_request:self._discard_layer_tab()
         if menu_request and (not self.visible or self.opening_menu != (menu_request, self.menu_epoch)):
             return {"message": "已忽略旧菜单事件"}
+        self.edit_activation=None
         self.opening_menu = None
         preview=getattr(self,'mask_preview',None)
         if preview:

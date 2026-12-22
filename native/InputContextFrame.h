@@ -21,7 +21,22 @@ static const CapsClaimShared* capsClaimView=nullptr;
 static ULONGLONG capsClaimRetryTick=0;
 static std::atomic<ULONGLONG> lastMissedNotifyTick{0};
 static std::atomic<DWORD> mainAttachThread{0};
+// Secondary UI threads only borrow the mapping for one ring lookup. Never
+// wait in their queue hooks, or retain a pointer across an endpoint change.
+static SRWLOCK observationLock=SRWLOCK_INIT;
+struct ObservationChannel {
+    HWND host=nullptr,ctrl=nullptr;
+    UINT caps=0,key=0;
+    const CapsClaimShared* claims=nullptr;
+};
+static ObservationChannel observationChannel;
+static void publishObservationChannel(ObservationChannel value) {
+    AcquireSRWLockExclusive(&observationLock);
+    observationChannel=value;
+    ReleaseSRWLockExclusive(&observationLock);
+}
 static void closeCapsClaimView() {
+    publishObservationChannel({});
     if(capsClaimView){UnmapViewOfFile(capsClaimView);capsClaimView=nullptr;}
     if(capsClaimMapping){CloseHandle(capsClaimMapping);capsClaimMapping=nullptr;}
     capsClaimRetryTick=0;
@@ -37,6 +52,7 @@ static void openCapsClaimView() {
     if(!view){CloseHandle(mapping);return;}
     capsClaimMapping=mapping;
     capsClaimView=view;
+    publishObservationChannel({frameHost,control,capsMissedMessage,keyMissedMessage,view});
 }
 static bool keyClaimedRecently(UINT vk,ULONGLONG now,DWORD messageTime,bool allowReopen) {
     if(allowReopen && !capsClaimView && ownerId && (!capsClaimRetryTick || now-capsClaimRetryTick>=1000)) {
@@ -46,6 +62,7 @@ static bool keyClaimedRecently(UINT vk,ULONGLONG now,DWORD messageTime,bool allo
     const auto* view=capsClaimView;
     if(view) {
         if(lookupKeyClaim(view,vk,messageTime,now)!=0)return true;
+        if(vk==VK_CAPITAL && messageTime && view->claimHead.load(std::memory_order_acquire))return false;
         if(vk==VK_CAPITAL) {
             const auto claimTick=view->claimTickMs.load(std::memory_order_acquire);
             if(claimTick>0 && now>=claimTick && (now-claimTick)<=250)return true;
@@ -67,8 +84,18 @@ static void observeMissedKey(const MSG& message,bool isMainThread) {
     // Ctrl+Alt+CapsLock always passes through to Windows/Photoshop.
     if(vk==VK_CAPITAL && (GetKeyState(VK_CONTROL)&0x8000) && (GetKeyState(VK_MENU)&0x8000))return;
     if(vk==VK_TAB && ((GetKeyState(VK_CONTROL)&0x8000) || (GetKeyState(VK_MENU)&0x8000) || (GetKeyState(VK_SHIFT)&0x8000)))return;
-    const HWND host=frameHost,ctrl=control;
-    const UINT capsMsg=capsMissedMessage,keyMsg=keyMissedMessage;
+    HWND host=nullptr,ctrl=nullptr;
+    UINT capsMsg=0,keyMsg=0;
+    if(isMainThread){
+        host=frameHost;ctrl=control;capsMsg=capsMissedMessage;keyMsg=keyMissedMessage;
+    }else{
+        if(!TryAcquireSRWLockShared(&observationLock))return;
+        const auto& channel=observationChannel;
+        host=channel.host;ctrl=channel.ctrl;capsMsg=channel.caps;keyMsg=channel.key;
+        const bool claimed=lookupKeyClaim(channel.claims,vk,message.time,GetTickCount64())!=0;
+        ReleaseSRWLockShared(&observationLock);
+        if(claimed)return;
+    }
     if(!host || !ctrl || !capsMsg || !IsWindow(host))return;
     if(isMainThread) {
         if(!policyForeground() || canvasTextEditing || entryPending || compositionActive || candidateLists)return;
@@ -84,10 +111,10 @@ static void observeMissedKey(const MSG& message,bool isMainThread) {
     if(wcscmp(name,L"Edit")==0 || wcscmp(name,L"RichEdit20W")==0 || wcscmp(name,L"RichEdit50W")==0 || wcscmp(name,L"ComboBox")==0)return;
     if(isMainThread && compositionBusy(info.hwndFocus))return;
     const auto now=GetTickCount64();
-    if(keyClaimedRecently(vk,now,message.time,isMainThread))return;
-    const auto prev=lastMissedNotifyTick.load(std::memory_order_relaxed);
+    if(isMainThread && keyClaimedRecently(vk,now,message.time,true))return;
+    auto prev=lastMissedNotifyTick.load(std::memory_order_relaxed);
     if(prev && now>=prev && now-prev<200)return;
-    lastMissedNotifyTick.store(now,std::memory_order_relaxed);
+    if(!lastMissedNotifyTick.compare_exchange_strong(prev,now,std::memory_order_relaxed))return;
     if(vk==VK_CAPITAL || !keyMsg) {
         PostMessageW(host,capsMsg,WPARAM(message.time),reinterpret_cast<LPARAM>(ctrl));
     } else {
@@ -449,11 +476,16 @@ static bool frameKeyboard(int code,WPARAM key,LPARAM data,DWORD messageTime=DWOR
     return 1;
 }
 static bool configureFrameHost(HWND host) {
-    if(host==frameHost){if(host && !capsClaimView)openCapsClaimView();return true;}
+    if(host && host==frameHost && GetPropW(control,frameHostProp)==host &&
+       GetPropW(control,tabEditHostProp)==host && GetPropW(control,frameRootProp)==root &&
+       reinterpret_cast<ULONG_PTR>(GetPropW(host,frameOwnerProp))==ownerId){
+        if(!capsClaimView)openCapsClaimView();
+        return true;
+    }
     cancelLayerTab();
     tabFallbackHeld=false;
     RemovePropW(control,tabEditHostProp);
-    if(!host){frameEnd(true);closeCapsClaimView();frameHost=nullptr;SetPropW(control,frameHostProp,nullptr);return true;}
+    if(!host){frameEnd(true);closeCapsClaimView();frameHost=nullptr;RemovePropW(control,frameHostProp);return true;}
     wchar_t name[64]{};GetClassNameW(host,name,64);
     if(wcscmp(name,frameEndpointClass)!=0 || reinterpret_cast<ULONG_PTR>(GetPropW(host,frameOwnerProp))!=ownerId)return false;
     frameBeginMessage=RegisterWindowMessageW(frameBeginName);frameCommitMessage=RegisterWindowMessageW(frameCommitName);frameRestoreMessage=RegisterWindowMessageW(frameRestoreName);frameReleaseMessage=RegisterWindowMessageW(frameReleaseName);

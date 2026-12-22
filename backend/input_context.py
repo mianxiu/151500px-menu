@@ -32,8 +32,8 @@ def _context_library(cache, content):
     if primary!='primary':
         slots.append(cache/'primary'/'InputContext.dll')
         # On migrated installations PS can pin the archive path plus every
-        # legacy image until exit. Keep a single bounded handoff slot.
-        slots.append(cache/'handoff'/'InputContext.dll')
+        # legacy image until exit. Keep two fixed slots for a live handoff.
+        slots.extend(cache/name/'InputContext.dll' for name in ('handoff','reserve'))
     for library in slots:
         plain_path(library)
         if library.exists() and library.read_bytes()==content:
@@ -60,7 +60,7 @@ def _context_library(cache, content):
 class NativeImeContext:
     def __init__(self,user,frame_host=None):
         self.user=user;self.hooks={};self.extra_hooks={};self.controls={};self.library=None
-        self.library_retry_at=0
+        self.library_retry_at=0;self.thread_check_at=0
         self.frame_host=frame_host;self.frame_bindings={};self.frame_rejected={}
         self.user.RegisterWindowMessageW.argtypes=[W.LPCWSTR];self.user.RegisterWindowMessageW.restype=W.UINT
         self.user.GetPropW.argtypes=[W.HWND,W.LPCWSTR];self.user.GetPropW.restype=W.HANDLE
@@ -105,7 +105,8 @@ class NativeImeContext:
         except Exception:return len(attached)
         for tid in tuple(attached):
             if tid not in threads:
-                self.user.UnhookWindowsHookEx(attached.pop(tid))
+                if self.user.UnhookWindowsHookEx(attached[tid]) or ctypes.get_last_error()==1404:
+                    del attached[tid]
         for tid in threads:
             if tid in attached:continue
             q=self.user.SetWindowsHookExW(3,ctypes.cast(self.library.InputContextQueueHook,ctypes.c_void_p),self.library._handle,tid)
@@ -115,9 +116,16 @@ class NativeImeContext:
     def control(self,sample):
         import win32gui,win32process
         root=sample['root'];thread,pid=sample['identity'][3],sample['identity'][1]
-        window=self.controls.get(tuple(sample['identity']))
+        identity=tuple(sample['identity'])
+        window=self.controls.get(identity)
         if window and win32gui.IsWindow(window) and win32gui.GetClassName(window)=='PhotoshopMenu.InputContext.v1' and list(win32process.GetWindowThreadProcessId(window))==[thread,pid]:
-            if sample.get('state')=='outside' or self.user.GetPropW(window,'PhotoshopMenu.InputContext.Owner.v1')==os.getpid():return window
+            if sample.get('state')=='outside':return window
+            if (self.user.GetPropW(window,'PhotoshopMenu.InputContext.Owner.v1')==os.getpid() and
+                    self.user.GetPropW(root,'PhotoshopMenu.InputContext.Window.v1')==window):
+                if time.monotonic()>=self.thread_check_at:
+                    self.thread_check_at=time.monotonic()+5
+                    self.sync_extra_threads(identity)
+                return window
         if sample.get('state')=='outside':return None
         # Both sent focus notifications and queued input stay in the PS UI thread.
         if self.library is None:
@@ -130,7 +138,6 @@ class NativeImeContext:
                 self.library_retry_at=time.monotonic()+5
                 raise
             self.library=ctypes.WinDLL(str(library))
-        identity=tuple(sample['identity'])
         if identity not in self.hooks:
             self.retire_exited_hooks(identity)
             hook=self.user.SetWindowsHookExW(4,ctypes.cast(self.library.InputContextHook,ctypes.c_void_p),self.library._handle,thread)
@@ -144,6 +151,7 @@ class NativeImeContext:
         window=self.user.GetPropW(root,'PhotoshopMenu.InputContext.Window.v1')
         if not window or not win32gui.IsWindow(window) or win32gui.GetClassName(window)!='PhotoshopMenu.InputContext.v1' or list(win32process.GetWindowThreadProcessId(window))!=[thread,pid] or self.user.GetPropW(window,'PhotoshopMenu.InputContext.Owner.v1')!=os.getpid():raise RuntimeError('PS线程内输入保护未就绪或由另一服务持有')
         self.controls[identity]=window
+        self.thread_check_at=time.monotonic()+5
         self.sync_extra_threads(identity)
         return window
 
@@ -153,26 +161,36 @@ class NativeImeContext:
         if not nonce:raise RuntimeError('PS输入保护身份已失效')
         return win32gui.SendMessageTimeout(window,self.message,(nonce<<8)|operation,focus,2,timeout)[1]
 
-    def sync_frame_binding(self,window):
+    def sync_frame_binding(self,window,root=None):
         host=self.frame_host()
+        def published():
+            actual=self.user.GetPropW(window,'PhotoshopMenu.FrameKey.Host.v1') or 0
+            if actual and (self.user.GetPropW(window,'PhotoshopMenu.Tab.EditHost.v2')!=actual or
+                           (root and self.user.GetPropW(window,'PhotoshopMenu.FrameKey.Root.v1')!=root) or
+                           self.user.GetPropW(actual,'PhotoshopMenu.FrameKey.Owner.v1')!=os.getpid()):
+                return None
+            return actual
         previous=self.frame_bindings.get(window)
+        actual=published()
         if isinstance(previous,tuple):
             wanted=previous[1]
-            if (self.user.GetPropW(window,'PhotoshopMenu.FrameKey.Host.v1') or 0)!=wanted:
-                return 'pending'
-            self.frame_bindings[window]=wanted
-        if self.frame_bindings.get(window)==host:return 'confirmed'
-        if self.frame_rejected.get(window)==host:return 'rejected'
+            if actual!=wanted:return 'pending'
+            previous=self.frame_bindings[window]=wanted
+        if previous==actual==host:
+            self.frame_rejected.pop(window,None)
+            return 'confirmed' if host else 'detached'
+        rejected,retry=self.frame_rejected.get(window,(None,0))
+        if rejected==host and time.monotonic()<retry:return 'rejected'
         self.frame_bindings[window]=('pending',host)
         try:self.command(window,9,host)
         except Exception:return 'pending'
-        actual=self.user.GetPropW(window,'PhotoshopMenu.FrameKey.Host.v1') or 0
+        actual=published()
         self.frame_bindings[window]=actual
         if actual!=host:
-            self.frame_rejected[window]=host
+            self.frame_rejected[window]=(host,time.monotonic()+1)
             return 'rejected'
         self.frame_rejected.pop(window,None)
-        return 'confirmed'
+        return 'confirmed' if host else 'detached'
 
     def read(self,sample):
         value={**sample,'ime':None,'ime_open':None}
@@ -180,7 +198,7 @@ class NativeImeContext:
         window=self.control(sample)
         if not window:return value
         if getattr(self,'frame_host',None):
-            value['frame_binding']=self.sync_frame_binding(window)
+            value['frame_binding']=self.sync_frame_binding(window,sample['root'])
         identity=tuple(sample['identity'])
         value['second_channel_threads']=1+len(self.extra_hooks.get(identity,{}))
         status=self.command(window,1,sample['focus'])

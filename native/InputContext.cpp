@@ -490,6 +490,7 @@ static void verifyContext(DWORD reason=PolicyNone) {
             return;
         }
         if(!policyTsfForeground())return;
+        if((focusIndex(focus)<0 || associated(focus)) && compositionBusy(focus))return;
         if(focusIndex(focus)<0 || associated(focus))
             disableFocus(focus,reason==PolicyNone?focusReason(focus):reason);
         else syncPolicyTsf(focus);
@@ -546,7 +547,8 @@ static LRESULT state(HWND focus,bool inspectComposition=false) {
     if(focusPolicy)value|=0x100;
     if(policyRestoreFailed || (!focusPolicy && (focusCount || policyTsf)) ||
        (focusPolicy && protectedTarget && !canvasOpen &&
-        (focusIndex(focus)<0 || (focus==GetFocus() && policyTsfForeground() && tsf.state()==InputContextTsf::State::NotDisabled))))value|=0x200;
+        (focusIndex(focus)<0 || associated(focus) ||
+         (focus==GetFocus() && policyTsfForeground() && tsf.state()==InputContextTsf::State::NotDisabled))))value|=0x200;
     value|=LRESULT(focusCount&0xff)<<16;
     value|=LRESULT(policyReason&0xff)<<24;
     value|=LRESULT(canvasTextEditing && !entryPending?1:0)<<32;
@@ -565,6 +567,21 @@ static LRESULT state(HWND focus,bool inspectComposition=false) {
     return value;
 }
 #include "InputContextFrame.h"
+// Activation can precede the real focus switch. Recheck on the Photoshop UI
+// thread before translation, without consuming, synthesizing or delaying a key.
+static void recheckWorkspace(HWND target,DWORD reason) {
+    if(!focusPolicy || changing || canvasTextEditing || entryPending || !target ||
+       GetFocus()!=target || !tabWorkspaceForeground(GetForegroundWindow()) ||
+       !ownFocus(target) || !protectedFocus(target))return;
+    GUITHREADINFO info{};info.cbSize=sizeof(info);
+    if(!GetGUIThreadInfo(GetCurrentThreadId(),&info) || info.hwndFocus!=target ||
+       info.hwndCaret || info.hwndCapture || info.hwndMenuOwner || info.hwndMoveSize ||
+       (info.flags&(GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_INMOVESIZE|GUI_SYSTEMMENUMODE)))return;
+    if(focusIndex(target)>=0 && !associated(target) &&
+       tsf.state()!=InputContextTsf::State::NotDisabled)return;
+    if(!compositionBusy(target) && target==GetFocus() && !canvasTextEditing && !entryPending)
+        verifyContext(reason);
+}
 static bool restoreGradientKeyboardFocus(HWND editor){
     const HWND canvas=GradientNavigation::keyboardCanvas(editor,root);
     const HWND front=GetForegroundWindow();
@@ -889,26 +906,18 @@ static void observeMessage(const CWPSTRUCT& event) {
                 recheckAfterDispatch();
                 return;
             }
-            if(event.message==WM_ACTIVATE && event.hwnd==root &&
-               LOWORD(event.wParam)!=WA_INACTIVE && !HIWORD(event.wParam) &&
-               GetForegroundWindow()==root) {
-                // A return to the same canvas may not deliver another WM_SETFOCUS.
-                // Recheck before the first key, using the current PS thread focus.
-                const auto target=GetFocus();
-                GUITHREADINFO info{};
-                info.cbSize=sizeof(info);
-                if(protectedFocus(target) && !canvasTextEditing && !compositionBusy(target) &&
-                   GetGUIThreadInfo(GetCurrentThreadId(),&info) && info.hwndFocus==target &&
-                   !info.hwndCaret && !info.hwndCapture && !info.hwndMenuOwner && !info.hwndMoveSize) {
-                    verifyContext(PolicyActivateCanvas);
-                }
+            if(event.message==WM_ACTIVATE && LOWORD(event.wParam)!=WA_INACTIVE && !HIWORD(event.wParam) &&
+               event.hwnd==GetForegroundWindow() && tabWorkspaceForeground(event.hwnd)) {
+                recheckWorkspace(GetFocus(),PolicyActivateCanvas);
                 recheckAfterDispatch();return;
             }
             if(event.message==WM_INPUTLANGCHANGE || (event.message==WM_IME_SETCONTEXT && event.wParam)) {
                 // Keep the user's chosen IME/layout; only re-detach the current
                 // non-input PS association after a manual language switch.
                 if(canvasTextEditing && canvasTarget(GetFocus()))return;
-                applyFocusPolicy(GetFocus(),PolicyReapplyLanguage);
+                const auto target=GetFocus();
+                if(protectedFocus(target))recheckWorkspace(target,PolicyReapplyLanguage);
+                else applyFocusPolicy(target,PolicyReapplyLanguage);
                 recheckAfterDispatch();
                 return;
             }
@@ -1006,10 +1015,14 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK InputContextQueueHook(int code
         const DWORD mainTid=mainAttachThread.load(std::memory_order_acquire);
         const bool isMain=(mainTid==0 || GetCurrentThreadId()==mainTid);
         if(!isMain) {
-            // D-6: Extra PS UI threads only run lock-free, read-only missed-key observation.
+            // Extra PS UI threads only run nonblocking, read-only missed-key observation.
             if(message.message==WM_KEYDOWN) observeMissedKey(message,false);
             return CallNextHookEx(nullptr,code,wParam,lParam);
         }
+        if(message.message==WM_KEYDOWN && !(message.lParam&0x40000000L) &&
+           ((message.wParam>='A' && message.wParam<='Z') || (message.wParam>='0' && message.wParam<='9') || message.wParam==VK_SPACE) &&
+           !((GetKeyState(VK_CONTROL)|GetKeyState(VK_MENU)|GetKeyState(VK_LWIN)|GetKeyState(VK_RWIN))&0x8000))
+            recheckWorkspace(message.hwnd,PolicyActivateCanvas);
         if(message.wParam=='F' && (message.message==WM_KEYDOWN || message.message==WM_KEYUP || message.message==WM_SYSKEYDOWN || message.message==WM_SYSKEYUP) &&
            frameKeyboard(HC_ACTION,message.wParam,message.lParam,message.time)) {
             message.message=WM_NULL;message.wParam=message.lParam=0;

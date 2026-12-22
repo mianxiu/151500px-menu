@@ -1324,7 +1324,7 @@ class Application(web.Application):
                         raise ValueError('无效的菜单请求编号')
                     options['menu_request']=request
                 tick=args.get('event_tick_ms')
-                if action=='panel.recover_tab':
+                if action=='panel.recover_tab' or (action=='panel.hold_begin' and 'input_guard' in args):
                     options['input_guard']=args.get('input_guard')
                 if action in ('panel.hold_begin','panel.toggle','panel.recover_tab') and type(tick) is int and 0<tick<2**64:
                     options['trigger_tick']=tick

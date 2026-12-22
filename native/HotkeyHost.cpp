@@ -116,6 +116,8 @@ struct KeyMachine {
         res.hadCapsTip=capsTipActive;
         pending=-1; used=false; searchConsumed=false; nativeCaps=false;
         capsCopyD=false; capsCopyC=false; capsTipActive=false;
+        shiftCapsPending=shiftCapsReleased=false;
+        frameSolo=frameNative=false;framePhase=2;frameStart=pressTime=0;
         return res;
     }
     ReconcileResult reconcileTracked(ULONGLONG now,const std::array<bool,256>& rawDown,
@@ -953,7 +955,7 @@ static ULONGLONG eventIdentity(Action action,ULONGLONG pressId,ULONGLONG frame,U
     // Esc cancels the current move. A previous F press can outlive its frame.
     return action==CancelLayerMove?moveEpoch:(pressId?pressId:frame);
 }
-static void emit(Action action,HWND hwnd=nullptr,HWND root=nullptr,bool nativeFrame=false,ULONGLONG pressId=0,ULONGLONG configSequence=0,ULONGLONG menuRequest=0) {
+static void emit(Action action,HWND hwnd=nullptr,HWND root=nullptr,bool nativeFrame=false,ULONGLONG pressId=0,ULONGLONG configSequence=0,ULONGLONG menuRequest=0,ULONGLONG editEpoch=0) {
     if (action==None) return;
     POINT cursor{};
     if (action==HoldRelease && !GetCursorPos(&cursor)) action=HoldCancel;
@@ -969,7 +971,7 @@ static void emit(Action action,HWND hwnd=nullptr,HWND root=nullptr,bool nativeFr
     }
     if(action==Configured)ev.gapMs=configSequence?configSequence:controlConfig.sequence;
     if(action==TextThumbnail)ev.gapMs=GetTickCount64();
-    if(action==HoldBegin){ev.gapMs=GetTickCount64();GetCursorPos(&intentOrigin);ev.cursor=intentOrigin;intentRevealed=false;}
+    if(action==HoldBegin){ev.guardEpoch=editEpoch;ev.gapMs=GetTickCount64();GetCursorPos(&intentOrigin);ev.cursor=intentOrigin;intentRevealed=false;}
     pushEvent(ev);
 }
 static bool photoshop(HWND hwnd) {
@@ -1822,6 +1824,8 @@ static unsigned physicalModifiers(bool altDown=false) {
 struct LayerEditEnd {
     HWND root=nullptr,edit=nullptr,panel=nullptr;
     DWORD time=0;
+    HWND control=nullptr;
+    ULONG_PTR epoch=0;
     bool take(HWND owner,const GUITHREADINFO& info,DWORD stamp) {
         auto saved=std::exchange(*this,LayerEditEnd{});
         return saved.root && saved.root==owner && DWORD(stamp-saved.time)<=180 &&
@@ -1846,6 +1850,9 @@ struct LayerEditEnd {
             for(const auto& ids:std::array<std::array<int,3>,3>{{{6093,6097,6098},{6037,6038,6039},{6092,6093,6094}}})
                 if(GetDlgItem(parent,ids[0]) && GetDlgItem(parent,ids[1]) && GetDlgItem(parent,ids[2])){
                     *this={owner,info.hwndFocus,parent,stamp};
+                    control=static_cast<HWND>(GetPropW(ownerRoot,L"PhotoshopMenu.InputContext.Window.v1"));
+                    if(control && GetPropW(control,frameHostProp)==frameEndpoint)
+                        epoch=reinterpret_cast<ULONG_PTR>(GetPropW(control,frameCurrentProp));
                     return;
                 }
         }
@@ -1875,6 +1882,10 @@ struct OpeningMenu {
     }
 };
 
+// Owned by the hook thread. None of these gestures may cross a desktop switch.
+static LayerEditEnd layerEnd;
+static OpeningMenu opening;
+static int pendingEditEnd=0;
 static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
     CallbackTiming timing{keyboardPeakUs};
     if (code>=0) {
@@ -2149,7 +2160,6 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             localConfig.searchAllowed=searchInputAllowed(localConfig,foreground);
             localConfig.evidenceFresh=localConfig.searchAllowed;
         }
-        static LayerEditEnd layerEnd;
         if(down && !repeated && logical!=VK_TAB)layerEnd={};
         if(down && !repeated && (logical==VK_RETURN || logical==VK_ESCAPE) && commandScope && !visible && !keys.modified() &&
            !keys.held[VK_CAPITAL] && localConfig.enabled && localConfig.primary.toggle==VK_TAB)
@@ -2164,6 +2174,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             shiftCapsContinuation(keys,logical,down,repeated,shiftCapsOwner,foreground);
         if(checkShiftCaps)localConfig.editorInput=true;
         GUITHREADINFO liveGui{};liveGui.cbSize=sizeof(liveGui);
+        LayerEditEnd finishing{};
         bool hasLiveGui=false;
         if(checkPrimary || checkShiftCaps){
             const auto thread=GetWindowThreadProcessId(foreground,nullptr);
@@ -2175,12 +2186,14 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                              logical==VK_TAB && !keys.modified() && !keys.held[VK_CAPITAL]);
                 if(logical==VK_CAPITAL && down && liveGui.hwndFocus && !localConfig.editorInput &&
                    keys.nativeCapsRequested(localConfig))localConfig.textInput=false;
+                const auto prior=layerEnd;
                 if(logical==VK_TAB && layerEnd.take(foreground,liveGui,input.time) && !keys.modified() &&
-                   !keys.held[VK_CAPITAL] && !localConfig.colorEditor && !localConfig.typesetOpen)
+                   !keys.held[VK_CAPITAL] && !localConfig.colorEditor && !localConfig.typesetOpen){
                     localConfig.editorInput=false;
+                    if(prior.edit==liveGui.hwndFocus && prior.epoch)finishing=prior;
+                }
             }
         }
-        static OpeningMenu opening;
         static ULONGLONG nextRequest=ULONGLONG(GetCurrentProcessId())<<32;
         ULONGLONG menuRequest=0;
         if(opening.request) {
@@ -2254,7 +2267,6 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         if(input.vkCode=='F' && !blocked && !repeat && down && commandScope) {
             recordPassedFrame(input.time,GetAncestor(foreground,GA_ROOTOWNER),(keys.frameChord() || keys.screenChord()) && (!keys.held[VK_SHIFT] || !IsWindowVisible(config.overlay)),keys.held[VK_SHIFT] && !keys.held[VK_CONTROL],keys.screenChord());
         }
-        static int pendingEditEnd=0;
         if(!processScope)pendingEditEnd=0;
         const bool inputEvent=input.vkCode=='F' || input.vkCode==VK_RETURN || input.vkCode==VK_ESCAPE || input.vkCode==VK_TAB || input.vkCode==VK_F2;
         const bool psInput=inputEvent && photoshopInputFocus(foreground,hasLiveGui?&liveGui:nullptr);
@@ -2320,7 +2332,9 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             // Other hooks need the F pair too, or they can mistake Ctrl+F for double Ctrl.
             if(input.vkCode=='F' && (searchOwned || keys.searchConsumed))timing.next(code,message,data,false);
             if((action==FrameCommit || action==FrameRestore) && nativeFrameCommonId==keys.frameId)finishNativeFrame();
-            emit(action,(action==SearchLayers || action==FrameLayers || action==CycleScreenMode)?localConfig.searchFocus:nullptr,(action==SearchLayers || action==FrameLayers || action==CycleScreenMode)?localConfig.searchRoot:nullptr,false,0,0,menuRequest); return 1;
+            const bool guarded=action==SearchLayers || action==FrameLayers || action==CycleScreenMode;
+            emit(action,guarded?localConfig.searchFocus:finishing.edit,guarded?localConfig.searchRoot:finishing.control,
+                 false,0,0,menuRequest,finishing.epoch);return 1;
         }
         if(unusedPrefix && keys.used && action==None)emit(HoldCancel);
     }
@@ -2990,6 +3004,8 @@ static void writeActions() {
             else {
                 line=std::string("{\"type\":\"")+type+"\",\"action\":\""+names[action]+"\"";
                 if(event.menuRequest)line+=",\"menu_request\":"+std::to_string(event.menuRequest);
+                if(action==HoldBegin && event.guardEpoch)
+                    line+=",\"input_guard\":{\"edit_epoch\":"+std::to_string(event.guardEpoch)+",\"control\":"+std::to_string(reinterpret_cast<uintptr_t>(event.root))+",\"edit\":"+std::to_string(reinterpret_cast<uintptr_t>(event.hwnd))+"}";
                 if(action==Configured)line+=",\"configuration_sequence\":"+std::to_string(event.gapMs);
                 if(action==SearchLayers || action==FrameLayers || action==CycleScreenMode || action==RecoverTab)line+=",\"input_guard\":{\"epoch\":"+std::to_string(event.inputEpoch)+",\"root\":"+std::to_string(reinterpret_cast<uintptr_t>(event.root))+",\"focus\":"+std::to_string(reinterpret_cast<uintptr_t>(event.hwnd))+"}";
                 if(action==FrameLayers || action==CycleScreenMode)line+=",\"native_non_input\":"+std::string(event.guardAllowed?"true":"false");
@@ -3744,8 +3760,12 @@ static int selfTest() {
         check(r4.count>=1 && !stuck.held[VK_CONTROL] && !stuck.consumed[VK_CONTROL]);
         // Session/desktop reset clears everything cleanly.
         check(stuck.event(VK_TAB,true,true,cfg,false,a,7000) && a==HoldBegin);
+        stuck.shiftCapsPending=stuck.shiftCapsReleased=stuck.frameNative=stuck.frameSolo=true;
+        stuck.frameId=7001;stuck.framePhase=0;
         auto r5=stuck.resetAll(7200);
         check(r5.count>=1 && r5.hadPending && stuck.pending==-1 && !stuck.physical[VK_TAB]);
+        check(!stuck.shiftCapsPending && !stuck.shiftCapsReleased && !stuck.frameSolo &&
+              !stuck.frameNative && stuck.framePhase==2 && stuck.frameId==7001);
         // H-9: Count-based deafness detection (replaces time-based H-2).
         // Must have ZERO false positives for: hook-first, WM_INPUT-first,
         // WM_INPUT delayed 500ms, auto-repeat, rapid typing, and swallowed keys.
@@ -3844,7 +3864,11 @@ static int selfTest() {
         recordKeyClaim(&claimTest,VK_F2,12400,5020,1);
         recordKeyClaim(&claimTest,VK_ESCAPE,12450,5040,2);
         check(lookupKeyClaim(&claimTest,VK_TAB,12345,5050)==1);
-        check(lookupKeyClaim(&claimTest,VK_F2,12405,5060)==1);
+        check(lookupKeyClaim(&claimTest,VK_F2,12400,5060)==1);
+        check(lookupKeyClaim(&claimTest,VK_F2,12405,5060)==0);
+        recordKeyClaim(&claimTest,VK_CAPITAL,12406,5061,2);
+        check(lookupKeyClaim(&claimTest,VK_CAPITAL,12431,5086)==0);
+        check(lookupKeyClaim(&claimTest,VK_CAPITAL,12406,5086)==2);
         check(lookupKeyClaim(&claimTest,VK_ESCAPE,12450,5070)==2);
         check(lookupKeyClaim(&claimTest,VK_F5,12450,5070)==0);
     }
@@ -4472,6 +4496,18 @@ static void hookThreadMain(HookThreadStart* start) {
         }
         deferredRenewPending=false;
     };
+    ULONGLONG lastLossRenew=0;
+    auto renewForLoss=[&]() {
+        const auto now=GetTickCount64();
+        // Raw Input and the PS queue can report the same loss. Preserve the
+        // first deadline and the failure backoff across duplicate reports.
+        if(retryRenewAt || deferredRenewPending || (lastLossRenew && now-lastLossRenew<200))return;
+        lastLossRenew=now;
+        if(anyHookInputHeld()){
+            deferredRenewPending=true;
+            deferredRenewDeadline=now+300;
+        }else doRenew();
+    };
     auto onGapTick=[&]() {
         const auto nowUs=microseconds();
         const auto elapsedUs=nowUs>=prevQpcUs?(nowUs-prevQpcUs):0;
@@ -4560,35 +4596,43 @@ static void hookThreadMain(HookThreadStart* start) {
                     emitReconciledEvent(cleared,req->reason[0]?req->reason:"reconcile");
                 }
             }
-            if(req && req->alsoRenewDeaf) {
-                if(!anyHookInputHeld()) doRenew();
-                else { deferredRenewPending=true; deferredRenewDeadline=GetTickCount64()+300; }
-            }
+            if(req && req->alsoRenewDeaf)renewForLoss();
         } else if(m.message==renewHooksMessage) {
-            const auto now=GetTickCount64();
-            if(m.wParam==RenewDeaf && anyHookInputHeld()) {
-                deferredRenewPending=true;
-                deferredRenewDeadline=now+300;
-            } else {
-                doRenew();
-            }
+            if(m.wParam==RenewDeaf || m.wParam==RenewMissedInPs)renewForLoss();
+            else doRenew();
         } else if(m.message==resetAndRenewMessage) {
             const auto now=GetTickCount64();
             const char* reason=m.wParam==1?"session":m.wParam==2?"power":"desktop";
+            keyboardEpoch.fetch_add(1,std::memory_order_release);
+            advanceInput();
+            interruptLayerTab();
+            layerEnd={};opening.clear();pendingEditEnd=0;
+            mouseConsumed.fill(false);sampleClicks={};thumbnailClicks={};remoteClick={};
+            if(keys.frameId && keys.framePhase==0){
+                keys.framePhase=2;
+                finishNativeFrame();
+                emit(FrameRestore);
+            }
             auto cleared=keys.resetAll(now);
             capsRelease.clear();tabRelease.clear();xRelease.clear();
             if(rotationKey>=0)releaseNavigationKey(rotationKey);
             liveKeyEditor=nullptr;
             nativeZoom={};
             gradientBlocked.fill(false);keyPressed.fill(false);
-            if(winRight.physical || winRight.mapped) {
+            if(winRight.mapped) {
                 winRight.physical=winRight.mapped=false;
                 if(controlThread) PostThreadMessageW(controlThread,winRightMessage,MOUSEEVENTF_RIGHTUP,0);
                 if(!cleared.firstKey) cleared.firstKey=VK_LWIN;
                 ++cleared.count;
             }
+            winRight.physical=false;
+            for(int key:{VK_LSHIFT,VK_RSHIFT,VK_LCONTROL,VK_RCONTROL,VK_LMENU,VK_RMENU,VK_LWIN,VK_RWIN})
+                if(GetAsyncKeyState(key)&0x8000)keys.seed(key,now);
+            winRight.physical=keys.physical[VK_LWIN];
             syncKeyAtomics();
             emitReconciledEvent(cleared,reason);
+            emit(LanguageActivity);
+            lastLossRenew=0;
             doRenew();
         } else if(m.message==frameActionMessage) {
             std::unique_ptr<FrameAction> act(reinterpret_cast<FrameAction*>(m.lParam));

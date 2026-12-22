@@ -16,6 +16,33 @@ def pie_bounds(*args, **kwargs):
 
 
 class MenuFocusTests(unittest.TestCase):
+    def test_layer_escape_stays_in_photoshop_until_its_queue_advances(self):
+        import os
+        d=Desktop('http://localhost',lambda action:None)
+        d.visible=True;d.target=1;d.hwnd=2;d.frame_host=3
+        d.gui=SimpleNamespace(GetForegroundWindow=lambda:1,GetWindow=lambda *_:1)
+        d._workspace_root=lambda h:h
+        d._windows_tick=lambda:150
+        d._activate_held_menu=Mock()
+        d.edit_activation=(d.menu_epoch,1,2,100,{'edit_epoch':8,'edit':5,'control':4})
+        props={'Window':4,'Owner':os.getpid(),'Host':3,'Current':8}
+        d.input_focus=SimpleNamespace(user=SimpleNamespace(GetPropW=lambda h,k:props[k.split('.')[-2]]),
+            native_sample=Mock(return_value={'workspace':True,'root':1,'focus':5,'class':'Edit','state':'input'}))
+        self.assertTrue(d._await_edit_key())
+        d._activate_held_menu.assert_not_called()
+        props['Current']=9
+        self.assertFalse(d._await_edit_key())
+        d._activate_held_menu.assert_called_once_with()
+        d._activate_held_menu.reset_mock()
+        d.input_focus.native_sample.return_value['focus']=6
+        self.assertFalse(d._await_edit_key())
+        d.input_focus.native_sample.return_value['focus']=5
+        props['Host']=7
+        self.assertFalse(d._await_edit_key())
+        props['Host']=3;d.menu_epoch+=1
+        self.assertFalse(d._await_edit_key())
+        d._activate_held_menu.assert_not_called()
+
     def test_layer_tab_cancel_and_late_ack_do_not_take_newer_surface(self):
         d=Desktop.__new__(Desktop)
         d.window_lock=threading.RLock()

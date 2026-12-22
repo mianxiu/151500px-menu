@@ -86,7 +86,7 @@ class NativeContextTransportTests(unittest.TestCase):
             with patch('backend.input_context.os.replace',side_effect=locked):
                 self.assertEqual(_context_library(cache,b'next'),cache/'primary'/'InputContext.dll')
             def pinned(src,dst):
-                if dst.parent.name!='handoff' or dst.exists():
+                if dst.parent.name not in ('handoff','reserve') or dst.exists():
                     error=PermissionError()
                     error.winerror=32
                     raise error
@@ -95,6 +95,7 @@ class NativeContextTransportTests(unittest.TestCase):
                 handoff=_context_library(cache,b'v2')
                 self.assertEqual(handoff,cache/'handoff'/'InputContext.dll')
                 self.assertEqual(handoff,_context_library(cache,b'v2'))
+                self.assertEqual(_context_library(cache,b'v3'),cache/'reserve'/'InputContext.dll')
                 with self.assertRaises(PermissionError):_context_library(cache,b'another')
             self.assertEqual(handoff.read_bytes(),b'v2')
             self.assertEqual((cache/'primary'/'InputContext.dll').read_bytes(),b'next')
@@ -187,7 +188,9 @@ class NativeContextTransportTests(unittest.TestCase):
 
     def test_frame_endpoint_binding_is_confirmed_once_and_rebound_after_restart(self):
         value=self.context();value.control=Mock(return_value=7);value.frame_host=lambda:77;value.frame_bindings={}
-        value.user.GetPropW=Mock(side_effect=lambda window,name:77 if name.endswith('FrameKey.Host.v1') else 123)
+        import os
+        value.user.GetPropW=Mock(side_effect=lambda window,name:os.getpid() if name.endswith('Owner.v1') else
+            1 if name.endswith('Root.v1') else 77 if name.endswith(('FrameKey.Host.v1','Tab.EditHost.v2')) else 123)
         value.read({'root':1,'identity':[1,2,'created',3],'focus':2,'state':'unknown'});value.read({'root':1,'identity':[1,2,'created',3],'focus':2,'state':'unknown'})
         self.assertEqual([c.args for c in value.command.call_args_list],[(7,9,77),(7,1,2),(7,1,2)])
         value.frame_host=lambda:88
@@ -195,11 +198,25 @@ class NativeContextTransportTests(unittest.TestCase):
         self.assertEqual((rejected['frame_binding'],rejected['ime']),('rejected',7))
         self.assertEqual(value.frame_bindings[7],77)
 
+    def test_drift_is_repaired_but_rejected_endpoint_backs_off(self):
+        import os
+        value=self.context();value.frame_host=lambda:77;value.frame_bindings={7:77}
+        props={'PhotoshopMenu.FrameKey.Host.v1':77,'PhotoshopMenu.FrameKey.Owner.v1':os.getpid()}
+        value.user.GetPropW.side_effect=lambda window,name:props.get(name)
+        with patch('backend.input_context.time.monotonic',side_effect=[10,10.1,11.1]):
+            self.assertEqual(value.sync_frame_binding(7),'rejected')
+            self.assertEqual(value.sync_frame_binding(7),'rejected')
+            value.command.assert_called_once_with(7,9,77)
+            value.command.side_effect=lambda *args:props.update({'PhotoshopMenu.Tab.EditHost.v2':77})
+            self.assertEqual(value.sync_frame_binding(7),'confirmed')
+            self.assertEqual(value.command.call_count,2)
+
     def test_frame_binding_timeout_is_not_republished(self):
         value=self.context();value.control=Mock(return_value=7);value.frame_host=lambda:77;value.frame_bindings={}
         value.command.side_effect=[OSError('timeout'),3,3];value.user.GetPropW.return_value=0
         self.assertEqual(value.read({'root':1,'identity':[1,2,'created',3],'focus':2})['frame_binding'],'pending')
         self.assertEqual(value.frame_bindings[7],('pending',77))
+        value.frame_host=lambda:88
         self.assertEqual(value.read({'root':1,'identity':[1,2,'created',3],'focus':2})['ime'],7)
         self.assertEqual([c.args for c in value.command.call_args_list],[(7,9,77),(7,1,2),(7,1,2)])
 

@@ -255,12 +255,18 @@ int main(int argc,char** argv) {
         check(menu!=nullptr,"child menu window readiness");check(ownMenu(menu),"trusted child menu identity");
         HWND gradient=nullptr;
         std::pair<DWORD,HWND*> findGradient{child.dwProcessId,&gradient};
-        EnumWindows([](HWND window,LPARAM value)->BOOL {
+        const auto visibleGradient=[](HWND window,LPARAM value)->BOOL {
             const auto& match=*reinterpret_cast<std::pair<DWORD,HWND*>*>(value);
             DWORD pid=0;GetWindowThreadProcessId(window,&pid);
-            if(pid!=match.first || !GradientNavigation::windowClass(window,L"PhotoshopGradientImGui"))return TRUE;
+            if(pid!=match.first || !IsWindowVisible(window) || !GradientNavigation::windowClass(window,L"PhotoshopGradientImGui"))return TRUE;
             *match.second=window;return FALSE;
-        },reinterpret_cast<LPARAM>(&findGradient));
+        };
+        // The menu HWND is created before the child shows its gradient window.
+        // Wait for both windows, even when the child is scheduled on two cores.
+        const auto gradientEnd=GetTickCount64()+3000;
+        do {
+            EnumWindows(visibleGradient,reinterpret_cast<LPARAM>(&findGradient));
+        }while(!gradient && GetTickCount64()<gradientEnd && WaitForSingleObject(child.hProcess,10)==WAIT_TIMEOUT);
         const auto image=CreateWindowW(L"Static",L"",WS_CHILD|WS_VISIBLE,0,0,30,30,policyCanvas,nullptr,module,nullptr);
         check(gradient && image && SetPropW(gradient,GradientNavigation::ownerProperty,fixture) &&
             SetPropW(gradient,GradientNavigation::imageProperty,image),"gradient focus binding fixture");
@@ -449,10 +455,32 @@ int main(int argc,char** argv) {
         observeMessage(activation);
         check(associated(policyCanvas)==nullptr && focusCount==1 && policyReason==PolicyActivateCanvas,
               "activation left first key unprotected");
+        MSG firstLetter{policyCanvas,WM_KEYDOWN,'V',1,GetTickCount(),{}};
+        auto queuedLetter=[&](WPARAM mode=PM_REMOVE){
+            InputContextQueueHook(HC_ACTION,mode,reinterpret_cast<LPARAM>(&firstLetter));
+            check(firstLetter.message==WM_KEYDOWN && firstLetter.wParam=='V',"workspace swallowed a letter");
+        };
+        changing=true;ImmAssociateContext(policyCanvas,policyCanvasContext);changing=false;
+        check(state(policyCanvas,true)&0x200,"stale HIMC reported protected");
+        queuedLetter(PM_NOREMOVE);
+        check(associated(policyCanvas)==policyCanvasContext,"peek changed association");
+        compositionActive=true;compositionTick=GetTickCount64();
+        queuedLetter();verifyContext();
+        check(associated(policyCanvas)==policyCanvasContext,"first key interrupted composition");
+        compositionActive=false;
+        queuedLetter();
+        check(!associated(policyCanvas) && GetKeyboardLayout(0)==layout,"first key missed silent reassociation");
+        SetFocus(edit);
+        firstLetter.hwnd=edit;
+        const auto editIme=associated(edit);
+        queuedLetter();
+        check(associated(edit)==editIme && !focusCount,"edit letter interrupted IME");
+        SetFocus(policyCanvas);firstLetter.hwnd=policyCanvas;
         check(canvasEntry(policyCanvas,CanvasClickText),"app switch text-edit precondition");
         const CWPSTRUCT deactivation{0,0,WM_ACTIVATEAPP,fixture};
         observeMessage(deactivation);
         observeMessage(activation);
+        queuedLetter();
         check(canvasTextEditing && associated(policyCanvas)==policyCanvasContext,
               "app switch stopped an active canvas text edit");
         canvasExitApply(canvasEpoch,CanvasEsc);
@@ -478,6 +506,9 @@ int main(int argc,char** argv) {
             const auto host=CreateWindowW(frameEndpointClass,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,module,nullptr);
             SetPropW(host,frameOwnerProp,reinterpret_cast<HANDLE>(ULONG_PTR(GetCurrentProcessId())));
             check(configureFrameHost(host),"F endpoint binding failed");
+            RemovePropW(control,frameHostProp);RemovePropW(control,tabEditHostProp);
+            check(configureFrameHost(host) && GetPropW(control,frameHostProp)==host &&
+                  GetPropW(control,tabEditHostProp)==host,"same-host repair failed");
             typeToolKnown=true;typeToolActive=false;frameLayerClick=nullptr;
             check(frameNonInput(),"known canvas non-input F not eligible");
             {

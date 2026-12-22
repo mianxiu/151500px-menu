@@ -20,6 +20,9 @@ def input_report(desktop):
            'maintenance-failed' if health[1].get('renew_ok') is False else 'reporting')
     focus=dict(getattr(getattr(desktop,'input_focus',None),'report',{}))
     ime=dict(getattr(getattr(desktop,'input_language',None),'report',{}))
+    attached=bool(ime.get('focus_policy') or ime.get('state') in ('native-attached','active','policy-active'))
+    if 'frame_binding' in ime:
+        attached=running and ime['frame_binding']=='confirmed' and not ime.get('error_type')
     observation=focus.get('observation') or {}
     event_log=getattr(desktop,'hook_event_log',None)
     return {'read_only':True,'state':state,'process_running':running,'pid':native.pid if native else None,
@@ -30,7 +33,8 @@ def input_report(desktop):
         'last_reconciled':getattr(desktop,'hook_last_reconciled',None),
         'last_missed_in_ps':getattr(desktop,'hook_last_missed_in_ps',None),
         'slow_external_hook':dict(getattr(desktop,'slow_external_hook',None) or {}),
-        'second_channel_attached':bool(ime.get('focus_policy') or ime.get('state') in ('native-attached','disabled','active','policy-active')),
+        'second_channel_attached':attached,
+        'second_channel':pick(ime,('frame_binding','second_channel_threads','tsf_state','policy_himc_null')),
         'hook_events':event_log.recent(30) if event_log else [],
         'health':pick(health[1] if health else {},('scan_us','renew_us','timer_gap_ms','hook_thread_gap_ms','hook_gap_in_next_ms','hook_gap_other_ms','control_thread_gap_ms','since_last_renew_ms','dedicated_hook_thread','power_throttling_disabled','callback_peak_us','keyboard_peak_us','pointer_peak_us','next_hook_peak_us','dropped_total','renew_ok','renew_attempted','input_epoch')),
         'configuration':{'sent':desktop.native_sequence,'applied':desktop.native_applied_sequence,
