@@ -260,6 +260,14 @@ static bool frameNonInput(bool* executable=nullptr,bool tab=false) {
     if(executable)*executable=known && !info.hwndCapture && !canvasTextEditing && !entryPending;
     return known;
 }
+static bool tabWorkspaceForeground(HWND fg) {
+    if(!fg)return false;
+    if(fg==root)return true;
+    if(GetAncestor(fg,GA_ROOTOWNER)!=root)return false;
+    wchar_t name[64]{};
+    return GetClassNameW(fg,name,64)>0 &&
+        (wcscmp(name,L"OWL.DocumentWindow")==0 || wcscmp(name,L"OWL.Dock")==0);
+}
 // A missed bare Tab hides the toolbar as well as the palettes. Shift+Tab
 // restores only the palettes. Stop the original message before PS handles it.
 static bool takeMissedTab(const MSG& message) {
@@ -273,7 +281,7 @@ static bool takeMissedTab(const MSG& message) {
     if(message.lParam&0x40000000L)return tabFallbackHeld;
     tabFallbackHeld=false;
     if(!frameHost || !control || !tabFallbackMessage || !message.hwnd ||
-       GetForegroundWindow()!=root || GetFocus()!=message.hwnd ||
+       !tabWorkspaceForeground(GetForegroundWindow()) || GetFocus()!=message.hwnd ||
        GetPropW(frameHost,tabFallbackFocusProp)!=message.hwnd ||
        reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,frameOwnerProp))!=ownerId)return false;
     for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,VK_CAPITAL})

@@ -2426,8 +2426,10 @@ class Desktop:
                 input_guard != {k:context.get(k) for k in ('root','focus','epoch')}):
             return ignored
         sample = self.input_focus.native_sample()
+        fg = self.gui.GetForegroundWindow()
+        fg_root = fg if fg == input_guard['root'] else self._workspace_root(fg)
         if (not sample.get('workspace') or sample.get('blocked') or sample.get('state')=='input' or
-                self.gui.GetForegroundWindow() != input_guard['root'] or
+                fg_root != input_guard['root'] or
                 any(sample.get(k) != input_guard[k] for k in ('root','focus')) or
                 self.input_focus.native_epoch != input_guard['epoch']):
             return ignored

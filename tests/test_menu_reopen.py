@@ -380,6 +380,30 @@ class MenuFocusTests(unittest.TestCase):
         desktop._activate_held_menu.assert_called_once_with()
         self.assertFalse(desktop.hold_active)
 
+    def test_recovered_tab_accepts_floating_workspace_window_owned_by_root(self):
+        desktop = Desktop('http://localhost', lambda action:None)
+        guard = dict(root=42, focus=43, epoch=7)
+        desktop._windows_tick = lambda: 1200
+        desktop.input_focus = Mock(native_epoch=7)
+        desktop.input_focus.shortcut_context.return_value = dict(guard, state='non-input')
+        desktop.input_focus.native_sample.return_value = dict(workspace=True, root=42, focus=43)
+        desktop.gui = Mock()
+        desktop.gui.GetForegroundWindow.return_value = 99
+        desktop._workspace_root = lambda hwnd: 42 if hwnd == 99 else 0
+        desktop._scope = lambda: True
+        desktop._menu_message = Mock()
+        desktop._activate_held_menu = Mock()
+        desktop.hwnd = 51
+        desktop.open = Mock(side_effect=lambda **kw: setattr(desktop, 'visible', True))
+        desktop.recover_tab([100, 200], input_guard=guard, trigger_tick=1050)
+        desktop.open.assert_called_once_with(hold=True, origin=[100, 200], activate=False, trigger_tick=1050)
+        desktop._menu_message.assert_called_once_with(51, 0x8010, 1, 0)
+        desktop.visible = False
+        desktop.open.reset_mock()
+        desktop.gui.GetForegroundWindow.return_value = 100
+        desktop.recover_tab([100, 200], input_guard=guard, trigger_tick=1050)
+        desktop.open.assert_not_called()
+
     def test_trigger_clock_belongs_only_to_the_open_that_received_it(self):
         desktop = Desktop('http://localhost', lambda action:None)
         desktop.visible = False
