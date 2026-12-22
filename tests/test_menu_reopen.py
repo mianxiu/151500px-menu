@@ -119,6 +119,39 @@ class MenuFocusTests(unittest.TestCase):
         props['Tab.Tick.v1']=2001
         self.assertFalse(d._layer_tab_current(event))
 
+    def test_recover_tab_allows_unknown_refresh_gap_but_rejects_input_and_canvas_text(self):
+        d=Desktop.__new__(Desktop)
+        d.window_lock=threading.RLock()
+        d.visible=d.hold_active=False
+        d.preview_input_guard=None
+        d._windows_tick=lambda:1100
+        d._workspace_root=lambda fg:20
+        d.gui=SimpleNamespace(GetForegroundWindow=lambda:20)
+        d.hold_begin=Mock()
+        d.hold_pin=Mock(return_value={'message':'pinned'})
+        d.input_language=SimpleNamespace(report={'canvas_text_editing':False,'canvas_entry_pending':False,'composition_busy':False})
+        d.input_focus=SimpleNamespace(
+            native_epoch=7,
+            shortcut_context=Mock(return_value={'state':'unknown','root':0,'focus':0,'epoch':7}),
+            native_sample=Mock(return_value={'workspace':True,'blocked':False,'state':'unknown','root':20,'focus':30}),
+        )
+        guard={'root':20,'focus':30,'epoch':7}
+        res=Desktop.recover_tab.__wrapped__(d,cursor=(100,200),input_guard=guard,trigger_tick=1000)
+        self.assertEqual(res,{'message':'pinned'})
+        d.hold_begin.assert_called_once_with(cursor=(100,200),trigger_tick=1000)
+        d.hold_begin.reset_mock();d.hold_pin.reset_mock()
+        # Active canvas text editing must reject unknown-gap recovery.
+        d.input_language.report['canvas_text_editing']=True
+        res=Desktop.recover_tab.__wrapped__(d,cursor=(100,200),input_guard=guard,trigger_tick=1000)
+        self.assertIn('忽略',res['message'])
+        d.hold_begin.assert_not_called()
+        # Explicit input state must reject recovery even without canvas_text_editing.
+        d.input_language.report['canvas_text_editing']=False
+        d.input_focus.shortcut_context.return_value={'state':'input','root':20,'focus':30,'epoch':7}
+        res=Desktop.recover_tab.__wrapped__(d,cursor=(100,200),input_guard=guard,trigger_tick=1000)
+        self.assertIn('忽略',res['message'])
+        d.hold_begin.assert_not_called()
+
     def test_keyboard_anchor_uses_visible_client_without_warping_pointer(self):
         work=(-1920,0,0,1040)
         client=(-2200,100,-100,1200)

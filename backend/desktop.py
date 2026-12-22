@@ -2605,9 +2605,19 @@ class Desktop:
                 not trigger_tick or not 0 <= self._windows_tick() - trigger_tick <= 250 or cursor is None):
             return ignored
         context = self.input_focus.shortcut_context()
-        if (context.get('state') != 'non-input' or
-                input_guard != {k:context.get(k) for k in ('root','focus','epoch')}):
+        state = context.get('state')
+        if state == 'input':
             return ignored
+        if state == 'non-input':
+            if input_guard != {k:context.get(k) for k in ('root','focus','epoch')}:
+                return ignored
+        else:
+            # Allow recovery during a brief post-key/post-focus unknown window
+            # only when the PS thread itself is not in canvas text editing or IME.
+            ime_report = dict(getattr(getattr(self, 'input_language', None), 'report', {}) or {})
+            if (not isinstance(input_guard, dict) or
+                    any(ime_report.get(k) for k in ('canvas_text_editing', 'canvas_entry_pending', 'composition_busy'))):
+                return ignored
         sample = self.input_focus.native_sample()
         fg = self.gui.GetForegroundWindow()
         fg_root = fg if fg == input_guard['root'] else self._workspace_root(fg)

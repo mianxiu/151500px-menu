@@ -192,6 +192,7 @@ static void recordPolicyTrace(DWORD action,DWORD reason,HWND window) {
         SetPropW(control,policyTraceCountProperty,reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(policyTraceCount)));
     }
 }
+static void publishPsInput();
 static void publishCanvas() {
     if(!control)return;
     SetPropW(control,canvasEntryTickProperty,reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(canvasEntryTick)));
@@ -201,6 +202,7 @@ static void publishCanvas() {
     SetPropW(control,canvasExitTriggerProperty,reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(canvasExitTrigger)));
     SetPropW(control,canvasEpochProperty,reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(canvasEpoch)));
     SetPropW(control,canvasCorrectionsProperty,reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(canvasCorrections)));
+    publishPsInput();
 }
 static bool compositionBusy(HWND window) {
     if(!window)return false;
@@ -679,6 +681,7 @@ static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM wParam,LPARAM 
             if(operation==6 || (stamp>=toolIntentWallMs &&
                 (agrees || (!heldTool && stamp>toolIntentWallMs)))){
                 typeToolActive=(lParam&1)!=0;typeToolKnown=true;frameTypeUntil=0;
+                publishPsInput();
             }
             return state(GetFocus());
         }
@@ -719,6 +722,7 @@ static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM wParam,LPARAM 
                 restore();
                 policyChanged(PolicyOff);
             }
+            publishPsInput();
             return state(GetFocus());
         }
         if(operation==2) {
@@ -780,7 +784,7 @@ static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM wParam,LPARAM 
     }
     if(message==WM_DESTROY) {
         cancelLayerTab();tabFallbackHeld=false;
-        frameEnd(true);closeCapsClaimView();frameHost=nullptr;lastMissedNotifyTick.store(0,std::memory_order_relaxed);
+        frameEnd(true);closeCapsClaimView();closePsInputView();frameHost=nullptr;lastMissedNotifyTick.store(0,std::memory_order_relaxed);
         focusPolicy=false;
         clearCanvasState(CanvasNone);
         typeToolActive=false;typeToolKnown=false;
@@ -841,8 +845,10 @@ static void canvasInputMessage(const CWPSTRUCT& event) {
         else if(event.message==WM_IME_ENDCOMPOSITION)compositionActive=false;
         else if(event.wParam==IMN_OPENCANDIDATE)candidateLists|=DWORD(event.lParam);
         else if(event.wParam==IMN_CLOSECANDIDATE)candidateLists&=~DWORD(event.lParam);
-        if(before!=bool(compositionActive || candidateLists))
+        if(before!=bool(compositionActive || candidateLists)) {
             recordPolicyTrace(TraceComposition,before?0:1,event.hwnd);
+            publishPsInput();
+        }
         return;
     }
     if(!canvasTextEditing) {
@@ -903,6 +909,7 @@ static void observeMessage(const CWPSTRUCT& event) {
                     else if(target!=root && !canvasTarget(target))clearCanvasState(CanvasFocusLeave);
                 }
                 applyFocusPolicy(target,focusReason(target));
+                publishPsInput();
                 recheckAfterDispatch();
                 return;
             }
@@ -988,6 +995,7 @@ static bool attach(HWND rootWindow,DWORD ownerProcess,ULONG_PTR nonceValue) {
         DestroyWindow(control);control=nullptr;return false;
     }
     SetPropW(control,GradientNavigation::rotationEndpoint,root);
+    openPsInputView();
     publishCanvas();
     return true;
 }
@@ -1015,7 +1023,12 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK InputContextQueueHook(int code
         const DWORD mainTid=mainAttachThread.load(std::memory_order_acquire);
         const bool isMain=(mainTid==0 || GetCurrentThreadId()==mainTid);
         if(!isMain) {
-            // Extra PS UI threads only run nonblocking, read-only missed-key observation.
+            // Extra PS UI threads run nonblocking read-only observation plus
+            // bare-Tab protection against leaking Photoshop's hide-all UI key.
+            if(takeSecondaryMissedTab(message)) {
+                message.message=WM_NULL;message.wParam=message.lParam=0;
+                return CallNextHookEx(nullptr,code,wParam,lParam);
+            }
             if(message.message==WM_KEYDOWN) observeMissedKey(message,false);
             return CallNextHookEx(nullptr,code,wParam,lParam);
         }

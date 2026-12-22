@@ -16,18 +16,21 @@ static bool frameTypePending() {return GetTickCount64()<frameTypeUntil;}
 static UINT frameBeginMessage=0,frameCommitMessage=0,frameRestoreMessage=0,frameReleaseMessage=0,capsMissedMessage=0,keyMissedMessage=0;
 static UINT tabFallbackMessage=0;
 static bool tabFallbackHeld=false;
-static HANDLE capsClaimMapping=nullptr;
+static HANDLE capsClaimMapping=nullptr,tabHostMapping=nullptr,psInputMapping=nullptr;
 static const CapsClaimShared* capsClaimView=nullptr;
+static const TabHostShared* tabHostView=nullptr;
+static PsInputShared* psInputView=nullptr;
 static ULONGLONG capsClaimRetryTick=0;
 static std::atomic<ULONGLONG> lastMissedNotifyTick{0};
 static std::atomic<DWORD> mainAttachThread{0};
-// Secondary UI threads only borrow the mapping for one ring lookup. Never
+// Secondary UI threads only borrow the mappings for one lock-free lookup. Never
 // wait in their queue hooks, or retain a pointer across an endpoint change.
 static SRWLOCK observationLock=SRWLOCK_INIT;
 struct ObservationChannel {
     HWND host=nullptr,ctrl=nullptr;
     UINT caps=0,key=0;
     const CapsClaimShared* claims=nullptr;
+    const TabHostShared* tabHost=nullptr;
 };
 static ObservationChannel observationChannel;
 static void publishObservationChannel(ObservationChannel value) {
@@ -35,8 +38,45 @@ static void publishObservationChannel(ObservationChannel value) {
     observationChannel=value;
     ReleaseSRWLockExclusive(&observationLock);
 }
+static void closePsInputView() {
+    if(psInputView){UnmapViewOfFile(psInputView);psInputView=nullptr;}
+    if(psInputMapping){CloseHandle(psInputMapping);psInputMapping=nullptr;}
+}
+static void publishPsInput() {
+    if(!psInputView || !root)return;
+    const DWORD mainTid=mainAttachThread.load(std::memory_order_acquire);
+    if(mainTid && GetCurrentThreadId()!=mainTid)return;
+    const HWND focus=GetFocus();
+    std::uint32_t flags=0;
+    if(focusPolicy)flags|=PsInputFocusPolicy;
+    if(canvasTextEditing)flags|=PsInputCanvasText;
+    if(entryPending)flags|=PsInputEntryPending;
+    if(compositionActive || candidateLists)flags|=PsInputComposition;
+    if(typeToolKnown)flags|=PsInputTypeToolKnown;
+    if(typeToolActive)flags|=PsInputTypeToolActive;
+    if(focus && protectedFocus(focus))flags|=PsInputProtectedSurface;
+    if(focus && frameLayerList(focus))flags|=PsInputLayerList;
+    publishPsInputState(psInputView,GetTickCount64(),reinterpret_cast<std::uint64_t>(root),
+                        reinterpret_cast<std::uint64_t>(focus),frameInputEpoch,flags);
+}
+static void openPsInputView() {
+    closePsInputView();
+    if(!ownerId || !root)return;
+    wchar_t name[128]{};
+    std::swprintf(name,128,L"%ls%lu.%llx",psInputMapPrefix,static_cast<unsigned long>(ownerId),
+                  static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(root)));
+    HANDLE mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(PsInputShared),name);
+    if(!mapping)return;
+    auto* view=static_cast<PsInputShared*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(PsInputShared)));
+    if(!view){CloseHandle(mapping);return;}
+    psInputMapping=mapping;
+    psInputView=view;
+    publishPsInput();
+}
 static void closeCapsClaimView() {
     publishObservationChannel({});
+    if(tabHostView){UnmapViewOfFile(tabHostView);tabHostView=nullptr;}
+    if(tabHostMapping){CloseHandle(tabHostMapping);tabHostMapping=nullptr;}
     if(capsClaimView){UnmapViewOfFile(capsClaimView);capsClaimView=nullptr;}
     if(capsClaimMapping){CloseHandle(capsClaimMapping);capsClaimMapping=nullptr;}
     capsClaimRetryTick=0;
@@ -47,12 +87,20 @@ static void openCapsClaimView() {
     wchar_t name[96]{};
     std::swprintf(name,96,L"%ls%lu",capsClaimMapPrefix,static_cast<unsigned long>(ownerId));
     HANDLE mapping=OpenFileMappingW(FILE_MAP_READ,FALSE,name);
-    if(!mapping)return;
-    const auto* view=static_cast<const CapsClaimShared*>(MapViewOfFile(mapping,FILE_MAP_READ,0,0,sizeof(CapsClaimShared)));
-    if(!view){CloseHandle(mapping);return;}
-    capsClaimMapping=mapping;
-    capsClaimView=view;
-    publishObservationChannel({frameHost,control,capsMissedMessage,keyMissedMessage,view});
+    if(mapping) {
+        const auto* view=static_cast<const CapsClaimShared*>(MapViewOfFile(mapping,FILE_MAP_READ,0,0,sizeof(CapsClaimShared)));
+        if(view){capsClaimMapping=mapping;capsClaimView=view;}
+        else CloseHandle(mapping);
+    }
+    std::swprintf(name,96,L"%ls%lu",tabHostMapPrefix,static_cast<unsigned long>(ownerId));
+    HANDLE hostMap=OpenFileMappingW(FILE_MAP_READ,FALSE,name);
+    if(hostMap) {
+        const auto* hostView=static_cast<const TabHostShared*>(MapViewOfFile(hostMap,FILE_MAP_READ,0,0,sizeof(TabHostShared)));
+        if(hostView){tabHostMapping=hostMap;tabHostView=hostView;}
+        else CloseHandle(hostMap);
+    }
+    if(capsClaimView || tabHostView)
+        publishObservationChannel({frameHost,control,capsMissedMessage,keyMissedMessage,capsClaimView,tabHostView});
 }
 static bool keyClaimedRecently(UINT vk,ULONGLONG now,DWORD messageTime,bool allowReopen) {
     if(allowReopen && !capsClaimView && ownerId && (!capsClaimRetryTick || now-capsClaimRetryTick>=1000)) {
@@ -185,6 +233,7 @@ static void frameInputChanged(const CWPSTRUCT& event) {
     } else if(event.message!=WM_SETFOCUS && event.message!=WM_KILLFOCUS && event.message!=WM_INPUTLANGCHANGE && event.message!=WM_ACTIVATEAPP && event.message!=WM_IME_STARTCOMPOSITION && event.message!=WM_IME_ENDCOMPOSITION)return;
     ++frameInputEpoch;
     if(control)SetPropW(control,frameCurrentProp,reinterpret_cast<HANDLE>(frameInputEpoch));
+    publishPsInput();
 }
 static bool protectedToolFocus(HWND focus) {
     return focusIndex(focus)>=0 && !policyRestoreFailed && !associated(focus) &&
@@ -293,7 +342,8 @@ static bool tabWorkspaceForeground(HWND fg) {
     if(GetAncestor(fg,GA_ROOTOWNER)!=root)return false;
     wchar_t name[64]{};
     return GetClassNameW(fg,name,64)>0 &&
-        (wcscmp(name,L"OWL.DocumentWindow")==0 || wcscmp(name,L"OWL.Dock")==0);
+        (wcscmp(name,L"OWL.DocumentWindow")==0 || wcscmp(name,L"OWL.Dock")==0 ||
+         wcscmp(name,L"OWL.FrameDrawer")==0);
 }
 // PS can select a different layer without releasing its numeric edit. Move
 // focus on the PS thread before it dispatches that list click. Leave the
@@ -325,13 +375,17 @@ static void finishLayerNumberOnClick(const MSG& m) {
 // edit. Never replay Tab or inject Enter into a subsequent window.
 static HWND tabLayerTarget=nullptr;
 static ULONGLONG tabLayerTick=0,tabLayerEpoch=0,tabRequestId=0;
+static std::uint64_t tabLayerDelegation=0;
 static POINT tabLayerPoint{};
 // Only this PS thread writes these properties. Clear the commit marker before
 // updating the payload so a late reader cannot join two different presses.
-static bool postTab(HWND focus,POINT pt,ULONGLONG tick,bool layer){
+static bool postTab(HWND focus,POINT pt,ULONGLONG tick,bool layer,std::uint64_t delegationId=0){
     const auto id=++tabRequestId;
     const auto token=reinterpret_cast<HANDLE>(ULONG_PTR(id));
     RemovePropW(control,tabPressIdProp);
+    if(delegationId) {
+        if(!SetPropW(control,tabPressDelegationProp,reinterpret_cast<HANDLE>(ULONG_PTR(delegationId))))return false;
+    } else RemovePropW(control,tabPressDelegationProp);
     if(!SetPropW(control,tabPressFocusProp,focus) ||
        !SetPropW(control,tabPressEpochProp,reinterpret_cast<HANDLE>(frameInputEpoch)) ||
        !SetPropW(control,tabPressXProp,tabCoordinate(pt.x)) ||
@@ -344,10 +398,13 @@ static bool postTab(HWND focus,POINT pt,ULONGLONG tick,bool layer){
 }
 static void cancelLayerTab(){
     if(tabLayerTarget && control)KillTimer(control,3);
-    tabLayerTarget=nullptr;tabLayerTick=tabLayerEpoch=0;
+    tabLayerTarget=nullptr;tabLayerTick=tabLayerEpoch=0;tabLayerDelegation=0;
 }
 static bool layerTabEnabled(){
-    return frameHost && control && GetPropW(frameHost,tabLayerClickProp)==frameHost &&
+    const auto hostState=readTabHostState(tabHostView);
+    const bool hostLayer=hostState.valid && (hostState.flags&TabHostLayerMapped) &&
+        (!hostState.activeRoot || hostState.activeRoot==reinterpret_cast<std::uint64_t>(root));
+    return frameHost && control && (GetPropW(frameHost,tabLayerClickProp)==frameHost || hostLayer) &&
         reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,frameOwnerProp))==ownerId &&
         tabWorkspaceForeground(GetForegroundWindow()) && !canvasTextEditing && !entryPending &&
         !compositionActive && !candidateLists && !changing && !frameKeyOwned && !GetCapture();
@@ -355,21 +412,22 @@ static bool layerTabEnabled(){
 static void dispatchLayerTab(){
     HWND panel=tabLayerTarget;
     if(!panel)return;
-    const bool armed=frameHost && reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,tabPreparedTickProp))==tabLayerTick;
+    const bool armed=(tabLayerDelegation!=0) ||
+        (frameHost && reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,tabPreparedTickProp))==tabLayerTick);
     if(GetTickCount64()-tabLayerTick>(armed?tabQueueDeadlineMs:tabLayerDeadlineMs) || frameInputEpoch!=tabLayerEpoch ||
        !layerTabEnabled() || GetFocus()!=panel ||
        !IsWindowEnabled(panel) || !frameLayerList(panel)){
         cancelLayerTab();return;
     }
-    if(GetPropW(frameHost,tabFallbackFocusProp)!=panel)return;
+    if(!tabLayerDelegation && GetPropW(frameHost,tabFallbackFocusProp)!=panel)return;
     bool allowed=false;
     if(!frameNonInput(&allowed,true) || !allowed)return;
     // PostMessage failure means no message was queued. Only retry the
     // notification in that case, never repeat SetFocus or the original key.
     if(tabLayerTarget==panel && frameInputEpoch==tabLayerEpoch && GetFocus()==panel &&
-       postTab(panel,tabLayerPoint,tabLayerTick,true))cancelLayerTab();
+       postTab(panel,tabLayerPoint,tabLayerTick,true,tabLayerDelegation))cancelLayerTab();
 }
-static bool finishLayerEditOnTab(HWND edit,ULONGLONG tick,POINT pt){
+static bool finishLayerEditOnTab(HWND edit,ULONGLONG tick,POINT pt,std::uint64_t delegationId=0){
     wchar_t name[16]{};
     if(!GetClassNameW(edit,name,16) || wcscmp(name,L"Edit") || !layerTabEnabled() ||
        !IsWindowVisible(edit) || !IsWindowEnabled(edit) ||
@@ -388,8 +446,48 @@ static bool finishLayerEditOnTab(HWND edit,ULONGLONG tick,POINT pt){
        compositionBusy(edit) || GetFocus()!=edit)return false;
     SetFocus(panel);
     if(GetFocus()!=panel || !layerTabEnabled() || !SetTimer(control,3,12,nullptr))return true;
-    tabLayerTarget=panel;tabLayerTick=tick;tabLayerEpoch=frameInputEpoch;tabLayerPoint=pt;
+    tabLayerTarget=panel;tabLayerTick=tick;tabLayerEpoch=frameInputEpoch;tabLayerPoint=pt;tabLayerDelegation=delegationId;
     dispatchLayerTab();
+    return true;
+}
+// Secondary PS UI threads run a non-blocking guard against missed bare Tab
+// so a floating palette/panel on another UI thread cannot leak Tab to PS's
+// hide-all UI shortcut.
+static bool takeSecondaryMissedTab(const MSG& message) {
+    thread_local bool secondaryTabHeld=false;
+    if(message.wParam!=VK_TAB)return false;
+    if(message.message==WM_KEYUP || message.message==WM_SYSKEYUP){
+        const bool owned=secondaryTabHeld;
+        secondaryTabHeld=false;
+        return owned;
+    }
+    if(message.message!=WM_KEYDOWN && message.message!=WM_SYSKEYDOWN)return false;
+    if(message.lParam&0x40000000L)return secondaryTabHeld;
+    secondaryTabHeld=false;
+    if(message.message==WM_SYSKEYDOWN || !message.hwnd)return false;
+    for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,VK_CAPITAL})
+        if(GetKeyState(vk)&0x8000)return false;
+    if(!TryAcquireSRWLockShared(&observationLock))return false;
+    const auto channel=observationChannel;
+    const auto hostState=readTabHostState(channel.tabHost);
+    const auto tick=GetTickCount64();
+    const auto decision=lookupKeyClaim(channel.claims,VK_TAB,message.time,tick);
+    ReleaseSRWLockShared(&observationLock);
+    if(!hostState.valid || !(hostState.flags&TabHostGuardActive) || decision!=0)return false;
+    const HWND fg=GetForegroundWindow();
+    if(!fg)return false;
+    DWORD fgPid=0;
+    GetWindowThreadProcessId(fg,&fgPid);
+    if(fgPid!=GetCurrentProcessId())return false;
+    wchar_t fgClass[64]{};
+    if(!GetClassNameW(fg,fgClass,64) || wcscmp(fgClass,L"#32770")==0 || wcscmp(fgClass,L"PSFloatC")==0 ||
+       explicitInputClass(fgClass))return false;
+    GUITHREADINFO info{};info.cbSize=sizeof(info);
+    if(!GetGUIThreadInfo(0,&info) || !info.hwndFocus || info.hwndCaret || info.hwndMenuOwner || info.hwndMoveSize)return false;
+    wchar_t focusClass[64]{};
+    if(!GetClassNameW(info.hwndFocus,focusClass,64) || explicitInputClass(focusClass))return false;
+    secondaryTabHeld=true;
+    observeMissedKey(message,false);
     return true;
 }
 // A missed bare Tab hides the toolbar as well as the palettes. Shift+Tab
@@ -405,42 +503,85 @@ static bool takeMissedTab(const MSG& message) {
     if(message.lParam&0x40000000L)return tabFallbackHeld;
     tabFallbackHeld=false;
     if(message.message==WM_SYSKEYDOWN)return false;
+    const HWND fg=GetForegroundWindow();
+    const HWND focus=GetFocus();
     if(!frameHost || !control || !tabFallbackMessage || !message.hwnd ||
-       !tabWorkspaceForeground(GetForegroundWindow()) || GetFocus()!=message.hwnd ||
+       (!tabWorkspaceForeground(fg) && !menuReturning()) || !focus ||
+       (focus!=message.hwnd && !IsChild(message.hwnd,focus) && !IsChild(focus,message.hwnd)) ||
        reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,frameOwnerProp))!=ownerId)return false;
     for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,VK_CAPITAL})
         if(GetKeyState(vk)&0x8000)return false;
     const auto tick=GetTickCount64();
-    const bool mapped=GetPropW(frameHost,tabLayerClickProp)==frameHost;
+    if(!capsClaimView || !tabHostView)keyClaimedRecently(VK_TAB,tick,message.time,true);
+    const auto hostState=readTabHostState(tabHostView);
+    const auto hostDelegation=readTabDelegation(tabHostView);
+    const bool rootMatches=!hostState.activeRoot || hostState.activeRoot==reinterpret_cast<std::uint64_t>(root);
+    const bool hostGuard=hostState.valid && (hostState.flags&TabHostGuardActive) && rootMatches;
+    const bool hostMapped=hostState.valid && (hostState.flags&TabHostMapped) && rootMatches;
+    const bool hostLayer=hostState.valid && (hostState.flags&TabHostLayerMapped) && rootMatches;
+    const bool mapped=(GetPropW(frameHost,tabLayerClickProp)==frameHost) || hostLayer;
+    const bool guardActive=hostGuard || mapped;
     // The mapping is not authority to take text or an IME candidate.
-    if(canvasTextEditing || entryPending || compositionActive || candidateLists || compositionBusy(message.hwnd))return false;
+    if(canvasTextEditing || entryPending || compositionActive || candidateLists || compositionBusy(focus))return false;
     const DWORD age=DWORD(tick-message.time);
-    if(!tick || age>tabQueueDeadlineMs || age>=tick)return tabFallbackHeld=mapped;
+    const bool delayed=age>250;
+    std::uint64_t matchedDelegation=0;
+    if(hostDelegation.valid && hostDelegation.id!=0 &&
+       hostDelegation.root==reinterpret_cast<std::uint64_t>(root) &&
+       (hostDelegation.edit==reinterpret_cast<std::uint64_t>(focus) ||
+        hostDelegation.panel==reinterpret_cast<std::uint64_t>(GetParent(focus))) &&
+       tick>=hostDelegation.tickMs && tick-hostDelegation.tickMs<=tabQueueDeadlineMs) {
+        const auto msgDelta=static_cast<std::int32_t>(message.time-hostDelegation.msgTime);
+        if(!hostDelegation.msgTime || !message.time ||
+           (msgDelta>=-2 && msgDelta<=static_cast<std::int32_t>(tabQueueDeadlineMs))) {
+            matchedDelegation=hostDelegation.id;
+        }
+    }
+    wchar_t name[64]{};
+    const bool isInputClass=!GetClassNameW(focus,name,64) || explicitInputClass(name);
+    if(!tick || age>tabQueueDeadlineMs || age>=tick)return tabFallbackHeld=guardActive;
     // PS can spend more than 250 ms applying the preceding digits. Only
     // extend an exact passed down still armed by the hook for this parent.
-    const bool delayed=age>250;
-    if(delayed && (!mapped || !message.time ||
-       reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,tabPreparedTickProp))!=tick-age ||
-       GetPropW(frameHost,tabFallbackFocusProp)!=GetParent(message.hwnd)))return tabFallbackHeld=mapped;
-    if(!capsClaimView)keyClaimedRecently(VK_TAB,tick,message.time,true);
+    const bool legacyDelayedArmed=mapped && message.time &&
+        reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,tabPreparedTickProp))==tick-age &&
+        GetPropW(frameHost,tabFallbackFocusProp)==GetParent(focus);
+    if(delayed && !matchedDelegation && !legacyDelayedArmed)
+        return tabFallbackHeld=guardActive;
     const auto decision=lookupKeyClaim(capsClaimView,VK_TAB,message.time,tick,delayed);
-    if(delayed && decision!=2)return tabFallbackHeld=mapped;
+    if(delayed && !matchedDelegation && decision!=2)
+        return tabFallbackHeld=guardActive;
     // The low-level hook deliberately passes Edit messages to this thread.
     // A consumed key (1) must never commit a second time.
-    if(mapped && capsClaimView && decision!=1 &&
-       finishLayerEditOnTab(message.hwnd,tick-age,message.pt))return tabFallbackHeld=true;
+    if((matchedDelegation || (mapped && capsClaimView)) && decision!=1 &&
+       finishLayerEditOnTab(focus,matchedDelegation?hostDelegation.tickMs:(tick-age),message.pt,matchedDelegation))
+        return tabFallbackHeld=true;
     if(decision==1)return tabFallbackHeld=true;
-    wchar_t name[32]{};
-    if(GetClassNameW(message.hwnd,name,32) && (!wcscmp(name,L"Edit") || !wcscmp(name,L"ComboBox") ||
-       !wcscmp(name,L"RichEdit20W") || !wcscmp(name,L"RichEdit50W")))return false;
-    if(decision || !capsClaimView)return tabFallbackHeld=mapped;
+    if(isInputClass)return false;
+    // Deliberately passed non-delegated Tab must not be turned into a dead key.
+    if(decision==2)return false;
+    if(!capsClaimView)return tabFallbackHeld=guardActive;
+    // decision == 0: true LL hook miss in Photoshop. Never let a bare Tab in a
+    // verified non-input workspace surface leak to PS's hide-all UI shortcut.
     bool allowed=false;
-    if(GetPropW(frameHost,tabFallbackFocusProp)!=message.hwnd ||
-       !frameNonInput(&allowed,true) || !allowed || compositionActive || candidateLists)return tabFallbackHeld=mapped;
-    // Once confirmed, never leak Photoshop's hide-panels key on a failed post.
-    tabFallbackHeld=true;
-    postTab(message.hwnd,message.pt,tick-age,false);
-    return tabFallbackHeld;
+    const bool nonInput=frameNonInput(&allowed,true) && allowed && !compositionActive && !candidateLists;
+    const bool hostApproved=(GetPropW(frameHost,tabFallbackFocusProp)==focus) ||
+        (hostState.valid && (hostState.flags&TabHostAllowRecover) && rootMatches &&
+         (!hostState.fallbackFocus || hostState.fallbackFocus==reinterpret_cast<std::uint64_t>(focus)));
+    if(hostApproved && nonInput) {
+        tabFallbackHeld=true;
+        postTab(focus,message.pt,tick-age,false);
+        return true;
+    }
+    if(guardActive && workspaceSurface(focus) && !compositionActive && !candidateLists) {
+        tabFallbackHeld=true;
+        if(nonInput && hostMapped) {
+            postTab(focus,message.pt,tick-age,false);
+        } else {
+            observeMissedKey(message,true);
+        }
+        return true;
+    }
+    return false;
 }
 static void frameEnd(bool restore,bool released=false) {
     if(!frameKeyOwned)return;
@@ -479,7 +620,8 @@ static bool configureFrameHost(HWND host) {
     if(host && host==frameHost && GetPropW(control,frameHostProp)==host &&
        GetPropW(control,tabEditHostProp)==host && GetPropW(control,frameRootProp)==root &&
        reinterpret_cast<ULONG_PTR>(GetPropW(host,frameOwnerProp))==ownerId){
-        if(!capsClaimView)openCapsClaimView();
+        if(!capsClaimView || !tabHostView)openCapsClaimView();
+        if(!psInputView)openPsInputView();
         return true;
     }
     cancelLayerTab();
@@ -494,5 +636,5 @@ static bool configureFrameHost(HWND host) {
     tabFallbackMessage=RegisterWindowMessageW(tabFallbackName);
     if(!frameBeginMessage || !frameCommitMessage || !frameRestoreMessage)return false;
     if(tabFallbackMessage)SetPropW(control,tabEditHostProp,host);
-    frameHost=host;openCapsClaimView();SetPropW(control,frameRootProp,root);SetPropW(control,frameHostProp,host);SetPropW(control,frameCurrentProp,reinterpret_cast<HANDLE>(frameInputEpoch));return true;
+    frameHost=host;openCapsClaimView();if(!psInputView)openPsInputView();SetPropW(control,frameRootProp,root);SetPropW(control,frameHostProp,host);SetPropW(control,frameCurrentProp,reinterpret_cast<HANDLE>(frameInputEpoch));return true;
 }

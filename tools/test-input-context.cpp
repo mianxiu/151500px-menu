@@ -607,17 +607,48 @@ int main(int argc,char** argv) {
                 tab.message=WM_KEYUP;
                 check(takeMissedTab(tab),"Independent Tab release leaked");
                 check(PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"Independent Tab dispatch missing");
+                // TabHostShared v2: guard active must block unclaimed canvas Tab
+                // even during the 50-200ms InputFocus refresh window (no tabFallbackFocusProp),
+                // while deliberately passed (decision==2) non-delegated Tab passes through.
+                TabHostShared hostShared{};
+                CapsClaimShared freshClaims{};
+                const auto prevTabHost=tabHostView;
+                const auto prevClaims=capsClaimView;
+                tabHostView=&hostShared;
+                capsClaimView=&freshClaims;
+                publishTabHostState(&hostShared,TabHostEnabled|TabHostMapped|TabHostLayerMapped|TabHostGuardActive,
+                                    reinterpret_cast<std::uint64_t>(fixture),0,GetTickCount64());
                 RemovePropW(host,tabFallbackFocusProp);
+                tab.hwnd=policyCanvas;tab.message=WM_KEYDOWN;tab.lParam=1;tab.time=GetTickCount();
+                check(takeMissedTab(tab),"Unclaimed canvas Tab leaked during InputFocus refresh gap");
+                tab.message=WM_KEYUP;
+                check(takeMissedTab(tab) && !takeMissedTab(tab),"Guard-blocked Tab release was not paired");
+                check(PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"Guard-blocked canvas Tab did not dispatch menu");
+                const auto passedTick=GetTickCount64()-20;
+                const auto passedTime=DWORD(passedTick);
+                tab.message=WM_KEYDOWN;tab.time=passedTime;
+                recordKeyClaim(&freshClaims,VK_TAB,passedTime,passedTick,2);
+                check(!takeMissedTab(tab),"Deliberately passed Tab turned into dead key when mapped");
+                tab.time=passedTime+12; // 12ms forward skew from slow external LL hook still matches claim
+                check(!takeMissedTab(tab),"Forward-skewed passed Tab misclassified as missed");
+                SetFocus(edit);tab.hwnd=edit;tab.message=WM_KEYDOWN;tab.time=GetTickCount();
+                check(!takeMissedTab(tab),"Guard intercepted Tab in native Edit");
+                SetFocus(policyCanvas);tab.hwnd=policyCanvas;
+                tabHostView=prevTabHost;
+                capsClaimView=prevClaims;
                 {
                     WNDCLASSW docClass{};docClass.lpfnWndProc=DefWindowProcW;docClass.hInstance=module;docClass.lpszClassName=L"OWL.DocumentWindow";RegisterClassW(&docClass);
                     WNDCLASSW dockClass{};dockClass.lpfnWndProc=DefWindowProcW;dockClass.hInstance=module;dockClass.lpszClassName=L"OWL.Dock";RegisterClassW(&dockClass);
+                    WNDCLASSW drawerClass{};drawerClass.lpfnWndProc=DefWindowProcW;drawerClass.hInstance=module;drawerClass.lpszClassName=L"OWL.FrameDrawer";RegisterClassW(&drawerClass);
                     const auto floatingDoc=CreateWindowExW(WS_EX_TOOLWINDOW,L"OWL.DocumentWindow",L"Floating doc",WS_POPUP,0,0,80,80,fixture,nullptr,module,nullptr);
                     const auto floatingDock=CreateWindowExW(WS_EX_TOOLWINDOW,L"OWL.Dock",L"Floating dock",WS_POPUP,0,0,80,80,fixture,nullptr,module,nullptr);
+                    const auto floatingDrawer=CreateWindowExW(WS_EX_TOOLWINDOW,L"OWL.FrameDrawer",L"Floating drawer",WS_POPUP,0,0,80,80,fixture,nullptr,module,nullptr);
                     const auto popupDialog=CreateWindowExW(WS_EX_TOOLWINDOW,L"PSFloatC",L"Owned dialog",WS_POPUP,0,0,80,80,fixture,nullptr,module,nullptr);
-                    check(floatingDoc && floatingDock && popupDialog,"floating Tab workspace fixtures");
-                    check(tabWorkspaceForeground(fixture) && tabWorkspaceForeground(floatingDoc) && tabWorkspaceForeground(floatingDock),"Tab fallback rejected owned workspace window");
+                    check(floatingDoc && floatingDock && floatingDrawer && popupDialog,"floating Tab workspace fixtures");
+                    check(tabWorkspaceForeground(fixture) && tabWorkspaceForeground(floatingDoc) && tabWorkspaceForeground(floatingDock) && tabWorkspaceForeground(floatingDrawer),"Tab fallback rejected owned workspace window");
                     check(!tabWorkspaceForeground(popupDialog) && !tabWorkspaceForeground(policyDialog) && !tabWorkspaceForeground(nullptr),"Tab fallback accepted dialog or null foreground");
                     DestroyWindow(popupDialog);
+                    DestroyWindow(floatingDrawer);
                     DestroyWindow(floatingDock);
                     DestroyWindow(floatingDoc);
                 }
@@ -721,7 +752,33 @@ int main(int argc,char** argv) {
                 SetFocus(edit);dispatchLayerTab();
                 check(!tabLayerTarget && GetFocus()==edit,"Layers Tab survived a focus change");
                 tab.message=WM_KEYUP;takeMissedTab(tab);
-                tab.hwnd=edit;tab.message=WM_KEYDOWN;
+                // Synchronous shared-memory TabDelegation commits and dispatches
+                // immediately without waiting for controlThread tabFallbackFocusProp.
+                {
+                    TabHostShared delHost{};
+                    const auto prevHostView=tabHostView;
+                    tabHostView=&delHost;
+                    RemovePropW(host,tabFallbackFocusProp);
+                    RemovePropW(host,tabPreparedTickProp);
+                    const auto delTick=GetTickCount64()-400;
+                    const auto delMsgTime=DWORD(delTick);
+                    publishTabHostState(&delHost,TabHostEnabled|TabHostMapped|TabHostLayerMapped|TabHostGuardActive,
+                                        reinterpret_cast<std::uint64_t>(fixture),0,GetTickCount64());
+                    publishTabDelegation(&delHost,77,reinterpret_cast<std::uint64_t>(fixture),
+                                         reinterpret_cast<std::uint64_t>(fields[2]),
+                                         reinterpret_cast<std::uint64_t>(list),delTick,delMsgTime);
+                    SetFocus(fields[2]);
+                    MSG delTab{fields[2],WM_KEYDOWN,VK_TAB,1,delMsgTime+8,{-825,0}};
+                    recordKeyClaim(&claims,VK_TAB,delMsgTime,delTick,2);
+                    check(takeMissedTab(delTab) && GetFocus()==list && !tabLayerTarget &&
+                          PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE) &&
+                          reinterpret_cast<ULONG_PTR>(GetPropW(control,tabPressDelegationProp))==77,
+                          "Shared-memory TabDelegation did not dispatch immediately");
+                    delTab.message=WM_KEYUP;check(takeMissedTab(delTab),"Delegated Tab release leaked");
+                    tabHostView=prevHostView;
+                }
+                SetFocus(edit);
+                tab.hwnd=edit;tab.message=WM_KEYDOWN;tab.time=GetTickCount();
                 check(!takeMissedTab(tab) && GetFocus()==edit && !tabLayerTarget,"native text input intercepted");
                 tab.message=WM_KEYUP;check(!takeMissedTab(tab),"native text input up intercepted");
                 capsClaimView=previous;

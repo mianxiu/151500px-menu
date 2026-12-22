@@ -38,6 +38,7 @@ static constexpr wchar_t tabPressXProp[]=L"PhotoshopMenu.Tab.PressX.v2";
 static constexpr wchar_t tabPressYProp[]=L"PhotoshopMenu.Tab.PressY.v2";
 static constexpr wchar_t tabPressIdProp[]=L"PhotoshopMenu.Tab.PressId.v2";
 static constexpr wchar_t tabPressTimeProp[]=L"PhotoshopMenu.Tab.PressTime.v2";
+static constexpr wchar_t tabPressDelegationProp[]=L"PhotoshopMenu.Tab.DelegationId.v1";
 static constexpr ULONGLONG tabLayerDeadlineMs=450;
 // Only for the exact passed Tab still armed by the host. This is an expiry
 // bound for queued PS keystrokes, never a delay before showing the menu.
@@ -100,9 +101,187 @@ static inline std::uint32_t lookupKeyClaim(const CapsClaimShared* shared, std::u
                                 (preparedLayerTab && vk==VK_TAB ? tabQueueDeadlineMs : 250u));
         // A nearby press may be the first one missed by the low-level hook.
         // For observation-only keys a slow PS queue can retain the exact event.
+        // External slow LL hooks can shift MSG::time slightly after KBDLLHOOKSTRUCT::time;
+        // accept a tight forward skew [-2, +25]ms for Tab without matching an earlier or 40ms+ later press.
         if (stime && messageTime) {
-            if (stime == messageTime && (vk!=VK_TAB || tickMatch)) return sdec;
+            if (vk == VK_TAB) {
+                const auto delta = static_cast<std::int32_t>(messageTime - stime);
+                if (delta >= -2 && delta <= 25 && tickMatch) return sdec;
+            } else if (stime == messageTime) {
+                return sdec;
+            }
         } else if (tickMatch) return sdec;
     }
     return 0;
+}
+
+// V2 lock-free single-writer shared channels (independent from CapsClaim.v1 to stay
+// ABI-safe when an older pinned InputContext.dll is still resident in Photoshop).
+static constexpr wchar_t tabHostMapPrefix[]=L"Local\\PhotoshopMenu.TabHost.v1.";
+static constexpr wchar_t psInputMapPrefix[]=L"Local\\PhotoshopMenu.PsInput.v1.";
+
+static constexpr std::uint32_t TabHostEnabled      = 1u << 0;
+static constexpr std::uint32_t TabHostMapped       = 1u << 1;
+static constexpr std::uint32_t TabHostLayerMapped  = 1u << 2;
+static constexpr std::uint32_t TabHostAllowRecover = 1u << 3;
+static constexpr std::uint32_t TabHostGuardActive  = 1u << 4;
+
+struct TabHostState {
+    std::uint32_t flags=0;
+    std::uint64_t activeRoot=0;
+    std::uint64_t fallbackFocus=0;
+    std::uint64_t updatedTickMs=0;
+    bool valid=false;
+};
+
+struct TabDelegation {
+    std::uint64_t id=0;
+    std::uint64_t root=0;
+    std::uint64_t edit=0;
+    std::uint64_t panel=0;
+    std::uint64_t tickMs=0;
+    std::uint32_t msgTime=0;
+    bool valid=false;
+};
+
+struct TabHostShared {
+    // Section 1: written solely by HotkeyHost controlThread.
+    std::atomic<std::uint64_t> stateSeq;
+    std::atomic<std::uint32_t> flags;
+    std::atomic<std::uint32_t> reserved0;
+    std::atomic<std::uint64_t> activeRoot;
+    std::atomic<std::uint64_t> fallbackFocus;
+    std::atomic<std::uint64_t> updatedTickMs;
+    // Section 2: written solely by HotkeyHost hookThread before passing Layer Edit Tab.
+    std::atomic<std::uint64_t> delegationSeq;
+    std::atomic<std::uint64_t> delegationId;
+    std::atomic<std::uint64_t> delegationRoot;
+    std::atomic<std::uint64_t> delegationEdit;
+    std::atomic<std::uint64_t> delegationPanel;
+    std::atomic<std::uint64_t> delegationTickMs;
+    std::atomic<std::uint32_t> delegationMsgTime;
+    std::atomic<std::uint32_t> reserved1;
+};
+
+static constexpr std::uint32_t PsInputFocusPolicy      = 1u << 0;
+static constexpr std::uint32_t PsInputCanvasText       = 1u << 1;
+static constexpr std::uint32_t PsInputEntryPending     = 1u << 2;
+static constexpr std::uint32_t PsInputComposition      = 1u << 3;
+static constexpr std::uint32_t PsInputTypeToolKnown    = 1u << 4;
+static constexpr std::uint32_t PsInputTypeToolActive   = 1u << 5;
+static constexpr std::uint32_t PsInputProtectedSurface = 1u << 6;
+static constexpr std::uint32_t PsInputLayerList        = 1u << 7;
+
+struct PsInputSnapshot {
+    std::uint64_t updatedTickMs=0;
+    std::uint64_t rootHwnd=0;
+    std::uint64_t focusHwnd=0;
+    std::uint64_t inputEpoch=0;
+    std::uint32_t flags=0;
+    bool valid=false;
+};
+
+struct PsInputShared {
+    // Written solely by Photoshop main UI thread in InputContext.dll.
+    std::atomic<std::uint64_t> seq;
+    std::atomic<std::uint64_t> updatedTickMs;
+    std::atomic<std::uint64_t> rootHwnd;
+    std::atomic<std::uint64_t> focusHwnd;
+    std::atomic<std::uint64_t> inputEpoch;
+    std::atomic<std::uint32_t> flags;
+    std::atomic<std::uint32_t> reserved;
+};
+
+static inline void publishTabHostState(TabHostShared* shared, std::uint32_t flags,
+                                       std::uint64_t activeRoot, std::uint64_t fallbackFocus,
+                                       std::uint64_t tickMs) {
+    if (!shared) return;
+    const auto prev = shared->stateSeq.load(std::memory_order_relaxed);
+    shared->stateSeq.store(prev + 1, std::memory_order_release);
+    shared->flags.store(flags, std::memory_order_relaxed);
+    shared->activeRoot.store(activeRoot, std::memory_order_relaxed);
+    shared->fallbackFocus.store(fallbackFocus, std::memory_order_relaxed);
+    shared->updatedTickMs.store(tickMs, std::memory_order_relaxed);
+    shared->stateSeq.store(prev + 2, std::memory_order_release);
+}
+
+static inline TabHostState readTabHostState(const TabHostShared* shared) {
+    TabHostState out{};
+    if (!shared) return out;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const auto s1 = shared->stateSeq.load(std::memory_order_acquire);
+        if (s1 == 0 || (s1 & 1u) != 0) continue;
+        out.flags = shared->flags.load(std::memory_order_relaxed);
+        out.activeRoot = shared->activeRoot.load(std::memory_order_relaxed);
+        out.fallbackFocus = shared->fallbackFocus.load(std::memory_order_relaxed);
+        out.updatedTickMs = shared->updatedTickMs.load(std::memory_order_relaxed);
+        const auto s2 = shared->stateSeq.load(std::memory_order_acquire);
+        if (s1 == s2) { out.valid = true; return out; }
+    }
+    return {};
+}
+
+static inline void publishTabDelegation(TabHostShared* shared, std::uint64_t id,
+                                        std::uint64_t root, std::uint64_t edit,
+                                        std::uint64_t panel, std::uint64_t tickMs,
+                                        std::uint32_t msgTime) {
+    if (!shared) return;
+    const auto prev = shared->delegationSeq.load(std::memory_order_relaxed);
+    shared->delegationSeq.store(prev + 1, std::memory_order_release);
+    shared->delegationId.store(id, std::memory_order_relaxed);
+    shared->delegationRoot.store(root, std::memory_order_relaxed);
+    shared->delegationEdit.store(edit, std::memory_order_relaxed);
+    shared->delegationPanel.store(panel, std::memory_order_relaxed);
+    shared->delegationTickMs.store(tickMs, std::memory_order_relaxed);
+    shared->delegationMsgTime.store(msgTime, std::memory_order_relaxed);
+    shared->delegationSeq.store(prev + 2, std::memory_order_release);
+}
+
+static inline TabDelegation readTabDelegation(const TabHostShared* shared) {
+    TabDelegation out{};
+    if (!shared) return out;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const auto s1 = shared->delegationSeq.load(std::memory_order_acquire);
+        if (s1 == 0 || (s1 & 1u) != 0) continue;
+        out.id = shared->delegationId.load(std::memory_order_relaxed);
+        out.root = shared->delegationRoot.load(std::memory_order_relaxed);
+        out.edit = shared->delegationEdit.load(std::memory_order_relaxed);
+        out.panel = shared->delegationPanel.load(std::memory_order_relaxed);
+        out.tickMs = shared->delegationTickMs.load(std::memory_order_relaxed);
+        out.msgTime = shared->delegationMsgTime.load(std::memory_order_relaxed);
+        const auto s2 = shared->delegationSeq.load(std::memory_order_acquire);
+        if (s1 == s2) { out.valid = true; return out; }
+    }
+    return {};
+}
+
+static inline void publishPsInputState(PsInputShared* shared, std::uint64_t tickMs,
+                                       std::uint64_t rootHwnd, std::uint64_t focusHwnd,
+                                       std::uint64_t inputEpoch, std::uint32_t flags) {
+    if (!shared) return;
+    const auto prev = shared->seq.load(std::memory_order_relaxed);
+    shared->seq.store(prev + 1, std::memory_order_release);
+    shared->updatedTickMs.store(tickMs, std::memory_order_relaxed);
+    shared->rootHwnd.store(rootHwnd, std::memory_order_relaxed);
+    shared->focusHwnd.store(focusHwnd, std::memory_order_relaxed);
+    shared->inputEpoch.store(inputEpoch, std::memory_order_relaxed);
+    shared->flags.store(flags, std::memory_order_relaxed);
+    shared->seq.store(prev + 2, std::memory_order_release);
+}
+
+static inline PsInputSnapshot readPsInputState(const PsInputShared* shared) {
+    PsInputSnapshot out{};
+    if (!shared) return out;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const auto s1 = shared->seq.load(std::memory_order_acquire);
+        if (s1 == 0 || (s1 & 1u) != 0) continue;
+        out.updatedTickMs = shared->updatedTickMs.load(std::memory_order_relaxed);
+        out.rootHwnd = shared->rootHwnd.load(std::memory_order_relaxed);
+        out.focusHwnd = shared->focusHwnd.load(std::memory_order_relaxed);
+        out.inputEpoch = shared->inputEpoch.load(std::memory_order_relaxed);
+        out.flags = shared->flags.load(std::memory_order_relaxed);
+        const auto s2 = shared->seq.load(std::memory_order_acquire);
+        if (s1 == s2) { out.valid = true; return out; }
+    }
+    return {};
 }

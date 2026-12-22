@@ -476,7 +476,7 @@ struct ChordRelease {
     bool deferred=false;
     static bool stampNear(DWORD rawStamp,DWORD hookStamp){
         const auto delta=int32_t(rawStamp-hookStamp);
-        return delta>=0 && delta<=16;
+        return delta>=0 && delta<=80;
     }
     void press(DWORD stamp,uint64_t epoch){
         owned.store((epoch<<32)|stamp,std::memory_order_release);
@@ -535,8 +535,9 @@ static std::atomic<bool> lastRenewOk{true};
 static std::atomic<bool> lastRenewAttempted{false};
 static std::atomic<unsigned> renewalFailures{0};
 static int exitCodeOverride=0;
-static HANDLE capsClaimMapping=nullptr;
+static HANDLE capsClaimMapping=nullptr,tabHostMapping=nullptr;
 static CapsClaimShared* capsClaimShared=nullptr;
+static TabHostShared* tabHostShared=nullptr;
 static UINT capsMissedMessage=0,keyMissedMessage=0,tabFallbackMessage=0;
 
 static void disableProcessPowerThrottling() {
@@ -683,8 +684,62 @@ static bool injectRight(DWORD flags) {
 }
 static Config config;        // Owned by Hook Thread (or single thread in self-tests).
 static Config controlConfig; // Owned by Control Thread.
-static Config inputEvidence;
-static SRWLOCK inputEvidenceLock=SRWLOCK_INIT;
+static_assert(std::is_trivially_copyable_v<Config>, "Config must stay trivially copyable for lock-free snapshot");
+struct EvidenceBuffer {
+    std::atomic<uint64_t> seq{0};
+    Config slots[2]{};
+    void write(const Config& value) {
+        const auto next=seq.load(std::memory_order_relaxed)+1;
+        slots[next&1u]=value;
+        seq.store(next,std::memory_order_release);
+    }
+    bool read(Config& out) const {
+        for(int attempt=0;attempt<4;++attempt) {
+            const auto s1=seq.load(std::memory_order_acquire);
+            if(!s1)return false;
+            out=slots[s1&1u];
+            const auto s2=seq.load(std::memory_order_acquire);
+            if(s1==s2)return true;
+        }
+        return false;
+    }
+};
+static EvidenceBuffer evidenceBuffer;
+struct PsInputReader {
+    HWND cachedRoot=nullptr;
+    HANDLE mapping=nullptr;
+    const PsInputShared* view=nullptr;
+    ULONGLONG retryAt=0;
+    void close() {
+        if(view){UnmapViewOfFile(view);view=nullptr;}
+        if(mapping){CloseHandle(mapping);mapping=nullptr;}
+        cachedRoot=nullptr;retryAt=0;
+    }
+    PsInputSnapshot sample(HWND root,DWORD parent,ULONGLONG now) {
+        if(!root || !parent)return {};
+        if(root!=cachedRoot) {
+            close();
+            cachedRoot=root;
+        }
+        if(!view && now>=retryAt) {
+            wchar_t name[128]{};
+            std::swprintf(name,128,L"%ls%lu.%llx",psInputMapPrefix,static_cast<unsigned long>(parent),
+                          static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(root)));
+            HANDLE map=OpenFileMappingW(FILE_MAP_READ,FALSE,name);
+            if(map) {
+                const auto* mapped=static_cast<const PsInputShared*>(MapViewOfFile(map,FILE_MAP_READ,0,0,sizeof(PsInputShared)));
+                if(mapped){mapping=map;view=mapped;}
+                else CloseHandle(map);
+            }
+            if(!view)retryAt=now+1000;
+        }
+        if(!view)return {};
+        auto snap=readPsInputState(view);
+        if(!snap.valid || snap.rootHwnd!=reinterpret_cast<uint64_t>(root))return {};
+        return snap;
+    }
+};
+static PsInputReader psInputReader; // Owned exclusively by Hook Thread.
 static std::atomic<ULONGLONG> diagnosticUntil{0};
 static KeyMachine keys; // Owned exclusively by Hook Thread.
 // Diagnostics only. The control thread can see the toggle after key-up,
@@ -978,7 +1033,8 @@ static bool photoshop(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd) || IsIconic(hwnd) || !IsWindowVisible(hwnd)) return false;
     wchar_t name[64]{}; GetClassNameW(hwnd,name,64);
     bool main=wcscmp(name,L"Photoshop")==0;
-    if (!main && wcscmp(name,L"OWL.DocumentWindow")!=0 && wcscmp(name,L"OWL.Dock")!=0) return false;
+    if (!main && wcscmp(name,L"OWL.DocumentWindow")!=0 && wcscmp(name,L"OWL.Dock")!=0 &&
+        wcscmp(name,L"OWL.FrameDrawer")!=0) return false;
     HWND root=main?hwnd:GetAncestor(hwnd,GA_ROOTOWNER);
     wchar_t rootName[64]{};GetClassNameW(root,rootName,64);
     if (wcscmp(rootName,L"Photoshop")!=0 || IsIconic(root) || !IsWindowVisible(root) ||
@@ -1437,8 +1493,8 @@ static CapsTarget capsTarget() {
     HWND fg=GetForegroundWindow();
     if(!fg || fg!=controlConfig.searchRoot || !capsBound(controlConfig) ||
        !photoshopProcessWindow(fg) || IsWindowVisible(controlConfig.overlay))return {};
-    Config latest;
-    AcquireSRWLockShared(&inputEvidenceLock);latest=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
+    Config latest=controlConfig;
+    evidenceBuffer.read(latest);
     if(!capsBound(latest) || latest.searchRoot!=fg || latest.searchFocus!=controlConfig.searchFocus ||
        latest.searchEpoch!=controlConfig.searchEpoch || !searchInputAllowed(latest,fg))return {};
     for(int key:{VK_CONTROL,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN})
@@ -1522,6 +1578,8 @@ static void postFrameAction(std::unique_ptr<FrameAction> action) {
 // This token may stage a disabled surface. Only the PS thread can commit it.
 static constexpr UINT prepareLayerTabMessage=WM_APP+37;
 static std::atomic<ULONGLONG> layerPress{0};
+static std::atomic<uint64_t> nextDelegationId{0},activeDelegationId{0};
+static std::atomic<HWND> activeDelegationPanel{nullptr};
 static HWND layerPanel=nullptr; // control thread only
 static ULONGLONG layerStamp=0;
 static bool interactiveMenu(HWND hwnd) {
@@ -1544,15 +1602,27 @@ static void updateTabFocus(){
     HWND focus=nullptr;
     const bool prepared=mapped && layerPanel && layerStamp && layerStamp==layerPress.load() &&
         GetTickCount64()-layerStamp<=tabQueueDeadlineMs;
+    const bool allowRecover=tabFallbackBound(controlConfig) && !interactiveMenu(controlConfig.overlay) &&
+        !IsWindowVisible(controlConfig.gradient);
     if(prepared)focus=layerPanel;
-    else if(tabFallbackBound(controlConfig) && !interactiveMenu(controlConfig.overlay) &&
-            !IsWindowVisible(controlConfig.gradient))focus=controlConfig.searchFocus;
+    else if(allowRecover)focus=controlConfig.searchFocus;
     if(tabFallbackMessage && focus)SetPropW(frameEndpoint,tabFallbackFocusProp,focus);
     else RemovePropW(frameEndpoint,tabFallbackFocusProp);
     if(prepared)SetPropW(frameEndpoint,tabPreparedTickProp,reinterpret_cast<HANDLE>(layerStamp));
     else RemovePropW(frameEndpoint,tabPreparedTickProp);
+    std::uint32_t flags=0;
+    if(controlConfig.enabled)flags|=TabHostEnabled;
+    if(mapped)flags|=(TabHostMapped|TabHostLayerMapped|TabHostGuardActive);
+    if(allowRecover)flags|=TabHostAllowRecover;
+    publishTabHostState(tabHostShared,flags,reinterpret_cast<std::uint64_t>(controlConfig.searchRoot),
+                        reinterpret_cast<std::uint64_t>(focus),GetTickCount64());
 }
 static void interruptLayerTab(){
+    const auto activeId=activeDelegationId.exchange(0,std::memory_order_acq_rel);
+    if(activeId) {
+        activeDelegationPanel.store(nullptr,std::memory_order_release);
+        publishTabDelegation(tabHostShared,0,0,0,0,0,0);
+    }
     if(const auto press=layerPress.exchange(0)){
         HookEvent ev{};ev.action=LayerTab;ev.gapMs=press;ev.framePhase=0;pushEvent(ev);
         PostMessageW(frameEndpoint,prepareLayerTabMessage,0,0);
@@ -1658,30 +1728,43 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
         const auto stamp=prop(tabFallbackTickProp),press=prop(tabPressTimeProp);
         const auto x=prop(tabPressXProp),y=prop(tabPressYProp),epoch=prop(tabPressEpochProp);
         const bool layer=prop(tabLayerTickProp)==wParam;
+        const auto delegationId=static_cast<uint64_t>(prop(tabPressDelegationProp));
         const auto panel=static_cast<HWND>(GetPropW(ctrl,tabPressFocusProp));
-        const bool prepared=layer && sameLayerTab(GetTickCount64(),press,layerPress.load(),layerStamp,panel,layerPanel);
+        const auto nowTick=GetTickCount64();
+        const bool preparedByDelegation=layer && delegationId!=0 &&
+            delegationId==activeDelegationId.load(std::memory_order_acquire) &&
+            panel && panel==activeDelegationPanel.load(std::memory_order_acquire) &&
+            press && nowTick>=press && nowTick-press<=tabQueueDeadlineMs;
+        const bool prepared=preparedByDelegation ||
+            (layer && sameLayerTab(nowTick,press,layerPress.load(),layerStamp,panel,layerPanel));
         if(!x || !y || !epoch || epoch!=prop(frameCurrentProp) ||
-           !tabRequestCurrent(GetTickCount64(),press,stamp,tabInterruptedAt.load(),layer,prepared) ||
+           !tabRequestCurrent(nowTick,press,stamp,tabInterruptedAt.load(),layer,prepared) ||
            prop(tabPressIdProp)!=wParam)return 0;
-        if(!prepared && (fgRoot!=controlConfig.searchRoot || panel!=controlConfig.searchFocus))return 0;
         lastCtrl=ctrl;handled=wParam;
         if(hookThread && !layer)
             PostThreadMessageW(hookThread,renewHooksMessage,RenewMissedInPs,0);
-        Config latest;
-        AcquireSRWLockShared(&inputEvidenceLock);latest=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
+        Config latest=controlConfig;
+        evidenceBuffer.read(latest);
         if(prepared){
             // The DLL validated the actual list, composition and focus after
             // SetFocus. Recheck that exact edit transition, independently of
             // UIA/UXP's delayed general-purpose shortcut classification.
             GUITHREADINFO info{};info.cbSize=sizeof(info);
             const auto tid=GetWindowThreadProcessId(ctrl,nullptr);
-            auto expected=press;
+            auto expectedPress=press;
+            auto expectedDelegation=delegationId;
             if(layerMapping(controlConfig) && layerMapping(latest) && tid &&
                GetWindowThreadProcessId(fg,nullptr)==tid && GetWindowThreadProcessId(panel,nullptr)==tid &&
                GetAncestor(panel,GA_ROOTOWNER)==fgRoot && GetGUIThreadInfo(tid,&info) &&
                info.hwndFocus==panel && !info.hwndCaret && !info.hwndMenuOwner && !info.hwndCapture &&
                !info.hwndMoveSize && prop(tabPressIdProp)==wParam && epoch==prop(frameCurrentProp) &&
-               layerPress.compare_exchange_strong(expected,0)){
+               (preparedByDelegation
+                   ? activeDelegationId.compare_exchange_strong(expectedDelegation,0,std::memory_order_acq_rel)
+                   : layerPress.compare_exchange_strong(expectedPress,0))){
+                if(preparedByDelegation){
+                    activeDelegationPanel.store(nullptr,std::memory_order_release);
+                    layerPress.store(0);
+                }
                 HookEvent ev{};ev.action=LayerTab;ev.framePhase=2;ev.root=fgRoot;ev.hwnd=panel;
                 ev.inputEpoch=inputEpoch.load();ev.gapMs=press;ev.frameId=wParam;
                 ev.cursor={LONG(DWORD(x-1)),LONG(DWORD(y-1))};pushEvent(ev);
@@ -1689,7 +1772,9 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
             updateTabFocus();
             return 0;
         }
-        if(tabFallbackBound(controlConfig) && tabFallbackBound(latest) &&
+        if(layer)return 0;
+        if(fgRoot==controlConfig.searchRoot && panel==controlConfig.searchFocus &&
+           tabFallbackBound(controlConfig) && tabFallbackBound(latest) &&
            latest.searchRoot==fgRoot && latest.searchFocus==controlConfig.searchFocus &&
            latest.searchEpoch==controlConfig.searchEpoch && !IsWindowVisible(latest.overlay) &&
            !IsWindowVisible(latest.gradient) && searchInputAllowed(latest,fg)) {
@@ -1699,6 +1784,29 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
             ev.cursor={LONG(DWORD(x-1)),LONG(DWORD(y-1))};
             if(prop(tabPressIdProp)==wParam && epoch==prop(frameCurrentProp) &&
                tabInterruptedAt.load()<=press)pushEvent(ev);
+            return 0;
+        }
+        // True LL miss during a brief InputFocus refresh window: if PS thread
+        // confirmed non-input workspace focus and no input mode is active, still
+        // emit RecoverTab with the live focus/epoch rather than dropping it.
+        if(layerMapping(controlConfig) && layerMapping(latest) && !latest.focusInput &&
+           !latest.colorEditor && !IsWindowVisible(latest.overlay) && !IsWindowVisible(latest.gradient)) {
+            GUITHREADINFO info{};info.cbSize=sizeof(info);
+            const auto tid=GetWindowThreadProcessId(ctrl,nullptr);
+            wchar_t focusClass[32]{};
+            if(tid && GetWindowThreadProcessId(fg,nullptr)==tid && GetGUIThreadInfo(tid,&info) &&
+               info.hwndFocus==panel && panel && !info.hwndCaret && !info.hwndMenuOwner &&
+               !info.hwndCapture && !info.hwndMoveSize && GetClassNameW(panel,focusClass,32)>0 &&
+               wcscmp(focusClass,L"Edit")!=0 && wcscmp(focusClass,L"RichEdit20W")!=0 &&
+               wcscmp(focusClass,L"RichEdit50W")!=0 && wcscmp(focusClass,L"ComboBox")!=0 &&
+               prop(tabPressIdProp)==wParam && epoch==prop(frameCurrentProp) &&
+               tabInterruptedAt.load()<=press) {
+                HookEvent ev{};
+                ev.action=RecoverTab;ev.root=fgRoot;ev.hwnd=panel;
+                ev.inputEpoch=inputEpoch.load(std::memory_order_acquire);ev.gapMs=stamp;
+                ev.cursor={LONG(DWORD(x-1)),LONG(DWORD(y-1))};
+                pushEvent(ev);
+            }
         }
         return 0;
     }
@@ -1947,7 +2055,14 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             keys.framePhase=processScope && GetTickCount64()-keys.frameStart<250?1:2;emit(keys.framePhase==1?FrameCommit:FrameRestore);finishNativeFrame();
         }
         const bool repeated=std::exchange(keyPressed[key],down);
-        if(down && !repeated){tabInterruptedAt.store(rawEventTick(now,input.time));interruptLayerTab();}
+        if(down && !repeated){
+            if(logical!=VK_TAB){
+                tabInterruptedAt.store(rawEventTick(now,input.time));
+                interruptLayerTab();
+            } else if(activeDelegationId.load(std::memory_order_relaxed) || layerPress.load(std::memory_order_relaxed)) {
+                interruptLayerTab();
+            }
+        }
         if(down && !repeated)keyPressedAt[key]=now;
         static HWND compareEditor=nullptr,compareOwner=nullptr;
         if(gradientBlocked[key] && !down && logical==VK_OEM_5 && compareEditor){
@@ -2103,23 +2218,8 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         }
         const bool searchOwned=keys.searchConsumed;
         Config localConfig=config;
-        Config evidence;
-        if(primary){
-            bool locked=false;
-            for(int attempt=0;attempt<4 && !locked;++attempt){
-                locked=TryAcquireSRWLockShared(&inputEvidenceLock)!=FALSE;
-                if(!locked)YieldProcessor();
-            }
-            if(locked){
-                evidence=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
-            }else{
-                // The hook thread already owns a complete settings snapshot.
-                evidence=config;
-            }
-        }else{
-            AcquireSRWLockShared(&inputEvidenceLock);
-            evidence=inputEvidence;ReleaseSRWLockShared(&inputEvidenceLock);
-        }
+        Config evidence=config;
+        evidenceBuffer.read(evidence);
         localConfig.textInput=evidence.textInput;localConfig.editorInput=evidence.editorInput;
         localConfig.focusInput=evidence.focusInput;
         localConfig.transformTab=evidence.transformTab;
@@ -2180,10 +2280,38 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             const auto thread=GetWindowThreadProcessId(foreground,nullptr);
             hasLiveGui=thread && GetGUIThreadInfo(thread,&liveGui);
             if(hasLiveGui && (!checkShiftCaps || liveGui.hwndFocus)){
+                const HWND fgRoot=GetAncestor(foreground,GA_ROOTOWNER);
                 wchar_t name[32]{};
                 if(liveGui.hwndFocus)GetClassNameW(liveGui.hwndFocus,name,32);
-                primaryInput(localConfig,evidence,GetAncestor(foreground,GA_ROOTOWNER),liveGui,name,currentEpoch,
+                primaryInput(localConfig,evidence,fgRoot,liveGui,name,currentEpoch,
                              logical==VK_TAB && !keys.modified() && !keys.held[VK_CAPITAL]);
+                // Live lock-free state published by InputContext.dll on the PS UI thread:
+                // zero-latency protection for canvas text/IME, and avoids leaking bare Tab
+                // during the 50-200ms Python InputFocus refresh window on verified surfaces.
+                if(liveGui.hwndFocus && localConfig.imeHook && !menuWindow(foreground)) {
+                    const auto psSnap=psInputReader.sample(fgRoot,frameParent,now);
+                    if(psSnap.valid && (psSnap.flags&PsInputFocusPolicy) &&
+                       psSnap.focusHwnd==reinterpret_cast<uint64_t>(liveGui.hwndFocus) &&
+                       now>=psSnap.updatedTickMs && now-psSnap.updatedTickMs<=5000) {
+                        if(psSnap.flags&(PsInputCanvasText|PsInputEntryPending|PsInputComposition)) {
+                            localConfig.editorInput=true;
+                            localConfig.capsTextInput=true;
+                        } else if(logical==VK_TAB && !keys.modified() && !keys.held[VK_CAPITAL] &&
+                                  !localConfig.colorEditor && !localConfig.typesetOpen && !localConfig.menuTools &&
+                                  (psSnap.flags&PsInputProtectedSurface) &&
+                                  !liveGui.hwndCaret && !liveGui.hwndCapture && !liveGui.hwndMenuOwner &&
+                                  !liveGui.hwndMoveSize && wcscmp(name,L"Edit")!=0 &&
+                                  wcscmp(name,L"RichEdit20W")!=0 && wcscmp(name,L"RichEdit50W")!=0 &&
+                                  wcscmp(name,L"ComboBox")!=0) {
+                            const bool explicitCurrentModal=evidence.focusInput &&
+                                evidence.searchEpoch==currentEpoch && !evidence.transformTab;
+                            if(!explicitCurrentModal) {
+                                localConfig.editorInput=false;
+                                localConfig.capsTextInput=false;
+                            }
+                        }
+                    }
+                }
                 if(logical==VK_CAPITAL && down && liveGui.hwndFocus && !localConfig.editorInput &&
                    keys.nativeCapsRequested(localConfig))localConfig.textInput=false;
                 const auto prior=layerEnd;
@@ -2286,10 +2414,17 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         }
         if(delegatedPanel && !blocked){
             const auto press=rawEventTick(now,input.time);
+            const auto rootHwnd=GetAncestor(foreground,GA_ROOTOWNER);
+            const auto id=nextDelegationId.fetch_add(1,std::memory_order_relaxed)+1;
+            activeDelegationPanel.store(delegatedPanel,std::memory_order_release);
+            activeDelegationId.store(id,std::memory_order_release);
+            publishTabDelegation(tabHostShared,id,reinterpret_cast<uint64_t>(rootHwnd),
+                                 reinterpret_cast<uint64_t>(liveGui.hwndFocus),
+                                 reinterpret_cast<uint64_t>(delegatedPanel),press,input.time);
             layerPress.store(press);
             if(!PostMessageW(frameEndpoint,prepareLayerTabMessage,WPARAM(press),LPARAM(delegatedPanel)))layerPress.store(0);
             else if(press && stageNumeric){
-                HookEvent ev{};ev.action=LayerTab;ev.framePhase=1;ev.root=GetAncestor(foreground,GA_ROOTOWNER);
+                HookEvent ev{};ev.action=LayerTab;ev.framePhase=1;ev.root=rootHwnd;
                 ev.hwnd=delegatedPanel;ev.gapMs=press;ev.inputEpoch=inputEpoch.load();
                 ev.frameId=reinterpret_cast<ULONG_PTR>(liveGui.hwndFocus);
                 if(GetCursorPos(&ev.cursor))pushEvent(ev);
@@ -2824,7 +2959,7 @@ static void readSettings() {
         }
         try {
             auto next=std::make_unique<Config>(parse(line));
-            AcquireSRWLockExclusive(&inputEvidenceLock);inputEvidence=*next;ReleaseSRWLockExclusive(&inputEvidenceLock);
+            evidenceBuffer.write(*next);
             if (!PostThreadMessageW(controlThread,WM_APP,0,reinterpret_cast<LPARAM>(next.get()))) break;
             next.release();
         } catch (...) {
@@ -3873,6 +4008,27 @@ static int selfTest() {
         recordKeyClaim(&claimTest,VK_TAB,12345,5000,1);
         check(lookupKeyClaim(&claimTest,VK_TAB,12385,5040)==0);
         check(lookupKeyClaim(&claimTest,VK_TAB,12345,5040)==1);
+        check(lookupKeyClaim(&claimTest,VK_TAB,12360,5040)==1); // 15ms MSG.time forward skew
+        check(lookupKeyClaim(&claimTest,VK_TAB,12344,5040)==1); // -1ms jitter
+        check(lookupKeyClaim(&claimTest,VK_TAB,12305,5040)==0); // 40ms earlier press
+        TabHostShared tabHostTest{};
+        publishTabHostState(&tabHostTest,TabHostEnabled|TabHostMapped|TabHostGuardActive,0x100,0x200,7000);
+        const auto thState=readTabHostState(&tabHostTest);
+        check(thState.valid && (thState.flags&TabHostGuardActive) && thState.activeRoot==0x100 && thState.fallbackFocus==0x200);
+        publishTabDelegation(&tabHostTest,42,0x100,0x300,0x400,7010,12345);
+        const auto thDel=readTabDelegation(&tabHostTest);
+        check(thDel.valid && thDel.id==42 && thDel.root==0x100 && thDel.edit==0x300 && thDel.panel==0x400 && thDel.msgTime==12345);
+        PsInputShared psTest{};
+        publishPsInputState(&psTest,7020,0x100,0x500,9,PsInputFocusPolicy|PsInputProtectedSurface);
+        const auto psSnap=readPsInputState(&psTest);
+        check(psSnap.valid && psSnap.rootHwnd==0x100 && psSnap.focusHwnd==0x500 && psSnap.inputEpoch==9 &&
+              (psSnap.flags&PsInputProtectedSurface) && !(psSnap.flags&PsInputCanvasText));
+        EvidenceBuffer evBuf{};
+        Config evCfg{};evCfg.enabled=true;evCfg.sequence=77;
+        evBuf.write(evCfg);
+        Config evOut{};
+        check(evBuf.read(evOut) && evOut.enabled && evOut.sequence==77);
+        check(ChordRelease::stampNear(1000,1000) && ChordRelease::stampNear(1065,1000) && !ChordRelease::stampNear(999,1000));
         recordKeyClaim(&claimTest,VK_F2,12400,5020,1);
         recordKeyClaim(&claimTest,VK_ESCAPE,12450,5040,2);
         check(lookupKeyClaim(&claimTest,VK_TAB,12345,5050)==1);
@@ -4628,6 +4784,7 @@ static void hookThreadMain(HookThreadStart* start) {
             keyboardEpoch.fetch_add(1,std::memory_order_release);
             advanceInput();
             interruptLayerTab();
+            psInputReader.close();
             layerEnd={};opening.clear();pendingEditEnd=0;
             mouseConsumed.fill(false);sampleClicks={};thumbnailClicks={};remoteClick={};
             if(keys.frameId && keys.framePhase==0){
@@ -4712,6 +4869,7 @@ static void hookThreadMain(HookThreadStart* start) {
     }
     if(gapTimer) CloseHandle(gapTimer);
     if(hookGapTimer) KillTimer(nullptr,hookGapTimer);
+    psInputReader.close();
     UnhookWindowsHookEx(keyHook);
     UnhookWindowsHookEx(mouseHook);
 }
@@ -4720,26 +4878,55 @@ static void openCapsClaimMapping(DWORD ownerPid) {
     wchar_t name[96]{};
     std::swprintf(name,96,L"%ls%lu",capsClaimMapPrefix,static_cast<unsigned long>(ownerPid));
     HANDLE mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(CapsClaimShared),name);
-    if(!mapping)return;
-    auto* view=static_cast<CapsClaimShared*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(CapsClaimShared)));
-    if(!view){CloseHandle(mapping);return;}
-    view->claimTickMs.store(0,std::memory_order_relaxed);
-    view->claimSeq.store(0,std::memory_order_relaxed);
-    view->capsTimeMs.store(0,std::memory_order_relaxed);
-    view->reserved.store(0,std::memory_order_relaxed);
-    view->claimHead.store(0,std::memory_order_relaxed);
-    for(auto& slot:view->ring) {
-        slot.seq.store(0,std::memory_order_relaxed);
-        slot.tickMs.store(0,std::memory_order_relaxed);
-        slot.vk.store(0,std::memory_order_relaxed);
-        slot.messageTime.store(0,std::memory_order_relaxed);
-        slot.decision.store(0,std::memory_order_relaxed);
-        slot.reserved.store(0,std::memory_order_relaxed);
+    if(mapping) {
+        auto* view=static_cast<CapsClaimShared*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(CapsClaimShared)));
+        if(!view){CloseHandle(mapping);}
+        else {
+            view->claimTickMs.store(0,std::memory_order_relaxed);
+            view->claimSeq.store(0,std::memory_order_relaxed);
+            view->capsTimeMs.store(0,std::memory_order_relaxed);
+            view->reserved.store(0,std::memory_order_relaxed);
+            view->claimHead.store(0,std::memory_order_relaxed);
+            for(auto& slot:view->ring) {
+                slot.seq.store(0,std::memory_order_relaxed);
+                slot.tickMs.store(0,std::memory_order_relaxed);
+                slot.vk.store(0,std::memory_order_relaxed);
+                slot.messageTime.store(0,std::memory_order_relaxed);
+                slot.decision.store(0,std::memory_order_relaxed);
+                slot.reserved.store(0,std::memory_order_relaxed);
+            }
+            capsClaimMapping=mapping;
+            capsClaimShared=view;
+        }
     }
-    capsClaimMapping=mapping;
-    capsClaimShared=view;
+    std::swprintf(name,96,L"%ls%lu",tabHostMapPrefix,static_cast<unsigned long>(ownerPid));
+    HANDLE hostMap=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(TabHostShared),name);
+    if(hostMap) {
+        auto* hostView=static_cast<TabHostShared*>(MapViewOfFile(hostMap,FILE_MAP_ALL_ACCESS,0,0,sizeof(TabHostShared)));
+        if(!hostView){CloseHandle(hostMap);}
+        else {
+            hostView->stateSeq.store(0,std::memory_order_relaxed);
+            hostView->flags.store(0,std::memory_order_relaxed);
+            hostView->reserved0.store(0,std::memory_order_relaxed);
+            hostView->activeRoot.store(0,std::memory_order_relaxed);
+            hostView->fallbackFocus.store(0,std::memory_order_relaxed);
+            hostView->updatedTickMs.store(0,std::memory_order_relaxed);
+            hostView->delegationSeq.store(0,std::memory_order_relaxed);
+            hostView->delegationId.store(0,std::memory_order_relaxed);
+            hostView->delegationRoot.store(0,std::memory_order_relaxed);
+            hostView->delegationEdit.store(0,std::memory_order_relaxed);
+            hostView->delegationPanel.store(0,std::memory_order_relaxed);
+            hostView->delegationTickMs.store(0,std::memory_order_relaxed);
+            hostView->delegationMsgTime.store(0,std::memory_order_relaxed);
+            hostView->reserved1.store(0,std::memory_order_relaxed);
+            tabHostMapping=hostMap;
+            tabHostShared=hostView;
+        }
+    }
 }
 static void closeCapsClaimMapping() {
+    if(tabHostShared){UnmapViewOfFile(tabHostShared);tabHostShared=nullptr;}
+    if(tabHostMapping){CloseHandle(tabHostMapping);tabHostMapping=nullptr;}
     if(capsClaimShared){UnmapViewOfFile(capsClaimShared);capsClaimShared=nullptr;}
     if(capsClaimMapping){CloseHandle(capsClaimMapping);capsClaimMapping=nullptr;}
 }
