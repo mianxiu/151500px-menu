@@ -2814,7 +2814,12 @@ static void readSettings() {
         if(line.find("\"verify_reply\"")!=std::string::npos)continue;
         // H-8: Explicit hook renewal request from Python backend.
         if(line.find("\"renew_hooks\"")!=std::string::npos) {
-            if(controlThread) PostThreadMessageW(controlThread,explicitRenewMessage,0,0);
+            const auto command=nlohmann::json::parse(line,nullptr,false);
+            if(!command.is_object() || !command.contains("renew_hooks") || command["renew_hooks"]!=true)continue;
+            const auto id=command.find("request_id");
+            if(id!=command.end() && (!id->is_number_unsigned() || *id==0 || *id>0x7fffffff))continue;
+            if(controlThread) PostThreadMessageW(controlThread,explicitRenewMessage,
+                id==command.end()?0:id->get<unsigned>(),0);
             continue;
         }
         try {
@@ -2890,6 +2895,13 @@ static void writeActions() {
                     ",\"dropped_total\":"+std::to_string(event.dropped)+",\"source\":\"GetKeyState; hook message queue\"}\n";
                 DWORD written=0;
                 if (!WriteFile(output,line.data(),static_cast<DWORD>(line.size()),&written,nullptr) || written!=line.size()) {stop();return;}
+                continue;
+            }
+            if(action==HookHealth && event.menuRequest){
+                line="{\"type\":\"hook.renewed\",\"request_id\":"+std::to_string(event.menuRequest)+
+                    ",\"attempted\":"+(event.attempted?"true":"false")+",\"ok\":"+(event.blocked?"true":"false")+"}\n";
+                DWORD written=0;
+                if(!WriteFile(output,line.data(),static_cast<DWORD>(line.size()),&written,nullptr) || written!=line.size()){stop();return;}
                 continue;
             }
             if (action==HookHealth) {
@@ -4599,6 +4611,16 @@ static void hookThreadMain(HookThreadStart* start) {
             if(req && req->alsoRenewDeaf)renewForLoss();
         } else if(m.message==renewHooksMessage) {
             if(m.wParam==RenewDeaf || m.wParam==RenewMissedInPs)renewForLoss();
+            else if(m.wParam==RenewExplicit && m.lParam){
+                HookEvent reply{};reply.action=HookHealth;reply.menuRequest=m.lParam;
+                if(!anyHookInputHeld() && !layerPress.load() && keys.framePhase!=0 &&
+                   !retryRenewAt && !deferredRenewPending){
+                    doRenew();
+                    reply.attempted=true;
+                    reply.blocked=lastRenewOk.load(std::memory_order_acquire);
+                }
+                pushEvent(reply);
+            }
             else doRenew();
         } else if(m.message==resetAndRenewMessage) {
             const auto now=GetTickCount64();
@@ -4847,7 +4869,7 @@ static int runRuntimeEntry(DWORD parent) {
             if(hookThread) PostThreadMessageW(hookThread,resetAndRenewMessage,message.wParam,message.lParam);
             updateForegroundScope(GetForegroundWindow(),true);
         } else if (message.message==explicitRenewMessage) {
-            if(hookThread) PostThreadMessageW(hookThread,renewHooksMessage,RenewExplicit,0);
+            if(hookThread) PostThreadMessageW(hookThread,renewHooksMessage,RenewExplicit,message.wParam);
         } else if (message.message==shiftCapsMessage) {
             // Never call SendInput inside WH_KEYBOARD_LL. The marked pair
             // bypasses our prefix handling and the missed-key observer.

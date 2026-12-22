@@ -244,6 +244,11 @@ class Panel {
         ImGui::Spacing();
     }
     void submit(const char* action,const Json& args=Json::object()){
+        if((std::string_view(action)=="service.restart" || std::string_view(action)=="service.restart.desktop")
+            && !draft.empty()){
+            notice=t({"请先保存或取消设置改动。","Save or cancel your settings first."});
+            return;
+        }
         if(!pending.empty()){
             const std::string_view req(action);
             if((pending=="status" || pending==shortcutCheckAction) &&
@@ -316,6 +321,7 @@ class Panel {
             state["health_audit"]=data;
         }
         notice=text(valueAt(data,{"message"}));
+        if(isEnglish && !text(valueAt(data,{"message_en"})).empty())notice=text(valueAt(data,{"message_en"}));
         if(action=="photoshop.start"){
             const auto& startup=valueAt(data,{"photoshop_start"});
             if(startup.is_object())state["photoshop_start"]=startup;
@@ -764,6 +770,42 @@ class Panel {
             ImGui::Spacing();
         }
     }
+    void recoveryCard(){
+        const auto& recovery=value({"extension_recovery"});
+        if(!recovery.is_object())return;
+        const auto issue=s({"extension_recovery","advice"});
+        const auto mode=s({"extension_recovery","mode"});
+        const bool running=flag({"extension_recovery","active"}) || pending=="recovery.reconnect";
+        const bool ready=issue=="ready" || issue=="waiting";
+        const auto hint=text(valueAt(recovery,{isEnglish?"hint_en":"hint"}));
+        const auto status=t(running?Label{"重连中","Reconnecting"}:
+            ready?Label{"按需恢复","On demand"}:Label{"请查看提示","Check status"});
+        extensionCard("##card-recovery",{"故障恢复","Recovery"},status,!ready,{"",""},[&]{
+            line(hint,MenuTextRole::Secondary);
+            const bool available=!running && !flag({"menu","visible"});
+            const Label reconnect{"重连快捷键和输入法","Reconnect keys & IME"};
+            const Label restart{"重启后台","Restart backend"};
+            const Label audit{"查看诊断","Diagnostics"};
+            primaryAction(reconnect,"recovery.reconnect",available && idle() && issue!="pending" &&
+                          issue!="paused" && flag({"menu","native_hotkeys"}));
+            continueRow(t(restart));
+            action(restart,"service.restart",available && canQuit() && draft.empty());
+            continueRow(t(audit));
+            navigation(audit,4,1);
+            if(!draft.empty())line(t({"重启前请保存或取消设置改动。","Save or cancel edits before restarting."}),MenuTextRole::Secondary);
+            if(issue=="pending")action({"核对原任务","Check original task"},"tasks.reconcile");
+            const Label modes[]={{"仅手动","Manual"},{"自动重连","Auto reconnect"},{"仍异常时重启后台","Restart if needed"}};
+            const char* values[]={"manual","reconnect","restart"};
+            int selected=mode=="restart"?2:mode=="reconnect"?1:0;
+            ImGui::BeginDisabled(!canAct() || running);
+            if(tabs("##recovery-mode",modes,selected) && canAct() && !running)
+                submit("recovery.configure",{{"mode",values[selected]}});
+            ImGui::EndDisabled();
+            line(text(valueAt(recovery,{isEnglish?"description_en":"description"})),MenuTextRole::Secondary);
+            const auto last=text(valueAt(recovery,{isEnglish?"last_en":"last"}));
+            if(!last.empty())fieldLine({"最近恢复","Last recovery"},last,MenuTextRole::Secondary);
+        });
+    }
     void overview(){
         const bool active=flag({"photoshop","connected"});
         const bool uxpReady=flag({"photoshop","uxp_ready"});
@@ -814,11 +856,10 @@ class Panel {
                 ImGui::SameLine();
                 action({"刷新","Refresh"},"status",true,{{"refresh",true}});
                 ImGui::SameLine();
-                action({"重启后台","Restart"},"service.restart",idle());
-                ImGui::SameLine();
                 action({"退出后台","Quit"},"service.quit",canQuit());
             });
 
+        recoveryCard();
         // 1.5 系统健康体检摘要卡片
         healthAuditOverviewCard();
 
@@ -1178,6 +1219,7 @@ class Panel {
                         ImGui::EndTable();
                     }
                 });
+            recoveryCard();
             extensionCard("##card-advanced",{"显示与高级","Display & Advanced"},
                 t({"修改后点保存","Save after editing"}),!draft.empty(),{"",""},
                 [&]{

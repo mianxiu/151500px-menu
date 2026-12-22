@@ -73,7 +73,7 @@ function App() {
       if(result.photoshop_start)setState(previous=>({...previous,photoshop_start:result.photoshop_start}));
       if(!['application.update.check','application.update.download','status','logs.read','diagnostics.export','stability.export','version.health.export'].includes(action)){
         const duplicate=action==='photoshop.start' && result.message && result.message===result.photoshop_start?.message;
-        setNotice({ok:true,message:duplicate?'':result.message || t("操作完成")});
+        setNotice({ok:true,message:duplicate?'':(state().language==='en' && result.message_en) || result.message || t("操作完成")});
       }
       return result;
     }
@@ -230,10 +230,40 @@ function App() {
       <Show when={filter()?.phase==='error'}><p class="error">{t(filter().message)} {filter().detail}</p></Show>
     </section>;
   }
+  function RecoveryPanel(){
+    const recovery=()=>state().extension_recovery || {};
+    const localized=key=>recovery()[key+(state().language==='en'?'_en':'')] || '';
+    const unavailable=()=>disabled() || restartingPid() || recovery().active || state().menu?.visible;
+    const pending=()=>state().photoshop.uxp_recovery?.active;
+    return <Show when={state().extension_recovery}><section>
+      <h2>{t("故障恢复")}</h2>
+      <p role="status">{localized('hint')}</p>
+      <div class="buttons">
+        <button class="primary" disabled={unavailable() || pending() || state().photoshop.busy || !state().settings.enabled || !state().menu?.native_hotkeys} onClick={()=>perform('recovery.reconnect')}>{t("重连快捷键和输入法")}</button>
+        <button disabled={unavailable() || dirty() || (state().photoshop.busy && !pending())} onClick={restartService}>{t(restartingPid()?'后台正在重启':'重启后台')}</button>
+        <button onClick={()=>choose('maintenance','diagnostics')}>{t("查看诊断")}</button>
+        <Show when={pending()}><button disabled={disabled()} onClick={()=>perform('tasks.reconcile')}>{t("核对原任务")}</button></Show>
+      </div>
+      <Show when={dirty()}><p>{t("重启前请保存或取消设置改动。")}</p></Show>
+      <label class="option-row">{t("恢复方式")}
+        <select disabled={disabled() || recovery().active} value={recovery().mode} onChange={e=>{
+          const mode=e.currentTarget.value;
+          e.currentTarget.value=recovery().mode;
+          perform('recovery.configure',{mode});
+        }}>
+          <option value="manual">{t("仅手动")}</option>
+          <option value="reconnect">{t("自动重连")}</option>
+          <option value="restart">{t("仍异常时重启后台")}</option>
+        </select>
+      </label>
+      <p class="caption">{localized('description')}</p>
+      <Show when={localized('last')}><p>{t("最近恢复")} · {localized('last')}</p></Show>
+    </section></Show>;
+  }
   function Overview(){return <div class="panel-scroll">
     <section class="connection-card">
     <div class="section-heading"><div class="connection-title"><h2>{t("Photoshop 连接")}</h2><span classList={{'status-pill':true,good:state().photoshop.connected && state().photoshop.uxp_ready && !state().photoshop.busy,warn:state().photoshop.busy}}>{!state().photoshop.connected?t("未连接"):state().photoshop.busy?t("操作进行中"):state().photoshop.uxp_ready?t("已就绪"):t("等待插件加载")}</span></div>
-    <div class="buttons"><button class="primary" disabled={disabled() || photoshopButton().disabled} onClick={()=>perform('photoshop.start')}>{t(photoshopButton().label)}</button><button disabled={disabled()} onClick={()=>perform('status',{refresh:true})}>{t("刷新连接状态")}</button><button disabled={disabled() || dirty() || restartingPid()} onClick={restartService}>{t(restartingPid()?'后台正在重启':'重启后台')}</button></div></div>
+    <div class="buttons"><button class="primary" disabled={disabled() || photoshopButton().disabled} onClick={()=>perform('photoshop.start')}>{t(photoshopButton().label)}</button><button disabled={disabled()} onClick={()=>perform('status',{refresh:true})}>{t("刷新连接状态")}</button></div></div>
     <PhotoshopStartup/>
     <Show when={state().photoshop.uxp_recovery?.active && state().tasks?.items?.some(task=>task.id===state().photoshop.uxp_recovery.task_id && task.state==='result-unknown')}><p role="status">{t('正在等待 Photoshop 确认原任务。重启后会继续核对，期间暂停新的修改。')}</p></Show>
     <Show when={state().photoshop.connected} fallback={<p>{t(state().photoshop.message) || t("检查中…")}</p>}>
@@ -244,6 +274,7 @@ function App() {
     <Show when={!state().photoshop.status_fresh}><p class="error">{t("状态等待更新 · 显示缓存")}</p></Show>
     <details class="help"><summary>{t("连接详情")}</summary><dl class="info-list"><div><dt>{t("当前面板：")}</dt><dd>{t(state().menu?.panel_context?.label) || t("通用操作")}</dd></div><div><dt>{t("上次读取：")}</dt><dd>{state().photoshop.status_updated_at ? new Date(state().photoshop.status_updated_at).toLocaleTimeString(state().language || 'zh-CN') : '—'}</dd></div><div><dt>{t("程序：")}</dt><dd>{state().service?.executable || t("此服务未提供程序路径")}</dd></div></dl><p>{t(state().desktop)}</p><Show when={state().tray_error}><p class="error">{t("托盘：")}{state().tray_error}</p></Show><div class="buttons"><button class="danger" disabled={managedBusy()} onClick={()=>perform('service.quit')}>{t("退出后台服务")}</button></div></details>
     </section>
+    <RecoveryPanel/>
     <ComponentStatus/>
     <div class="quick-links"><a href={routeHref('settings','keys')}>{t("设置快捷键")}</a><a href={routeHref('plugins','installed')}>{t("切换 Photoshop 版本")}</a><a href={routeHref('maintenance','logs')}>{t("查看日志")}</a></div>
   </div>;}
@@ -364,7 +395,7 @@ function App() {
 <Show when={page()==='settings' && form() && currentTab()==='behavior'}><div class="panel-scroll panel-columns"><section><h2>{t("菜单行为")}</h2><div class="checks"><label><input type="checkbox" checked={form().enabled} onChange={e=>edit('enabled',e.target.checked)}/>{t("启用 Photoshop 操作菜单与快捷键")}</label><label><input type="checkbox" checked={form().right_click_hide} onChange={e=>edit('right_click_hide',e.target.checked)}/>{t("在菜单内右键收起")}</label><label><input type="checkbox" checked={form().open_control_on_start} onChange={e=>edit('open_control_on_start',e.target.checked)}/>{t("启动时打开后台管理窗口")}</label></div></section>
   <section class="gradient-settings"><h2>{t("渐变编辑模式")}</h2>
     <div class="option-row"><label class="option-row"><input type="checkbox" checked={!!form().gradient_layer_tint} onChange={e=>edit('gradient_layer_tint',e.target.checked?'#58c778':'')}/>{t("高亮正在编辑的图层行")}</label><input type="color" aria-label={t("图层高亮颜色")} value={form().gradient_layer_tint || '#58c778'} disabled={!form().gradient_layer_tint} onInput={e=>edit('gradient_layer_tint',e.target.value)}/></div>
-  </section></div></Show>
+  </section><RecoveryPanel/></div></Show>
 <Show when={page()==='settings' && form() && currentTab()==='advanced'}><div class="panel-scroll"><section><h2>{t("渲染与兼容")}</h2><div class="fields"><label>{t("菜单渲染")}<select value={form().render_mode || "cpu"} onChange={e=>edit("render_mode",e.target.value)}><option value="auto">{t("自动选择（推荐）")}</option><option value="gpu">{t("GPU（优先硬件）")}</option><option value="cpu">{t("CPU（软件兼容）")}</option></select></label></div><p>{t("默认和自动模式使用 CPU。选择 GPU 后优先使用硬件，菜单收起时切换。")}</p><p>{t("当前渲染：")}{state().menu?.graphics?.active?.toUpperCase() || "—"} {state().menu?.graphics?.adapter || ""}</p></section><section><details class="help"><summary>{t("兼容面板尺寸")}</summary><div class="fields"><label>{t("菜单宽度")}<input type="number" min="300" max="1200" value={form().menu_width} onInput={e=>edit('menu_width',Number(e.target.value))}/></label><label>{t("菜单高度")}<input type="number" min="240" max="1000" value={form().menu_height} onInput={e=>edit('menu_height',Number(e.target.value))}/></label></div><p>{t("仅用于兼容面板；Caps 环绕菜单根据控件自动布局，不受这里的宽高影响。")}</p></details></section><Show when={state().photoshop.execution_backend!=='uxp-local-files'}><section><label>{t("更新清单 HTTPS 地址")}<input type="url" placeholder="https://…/updates.json" value={form().update_url} onInput={e=>edit('update_url',e.target.value)}/></label></section></Show><section><h2>{t("输入保护")}</h2><p>{t("在 Photoshop 前台临时禁用输入法，避免单字母快捷键被输入法吞掉；进入文字输入时恢复。")}</p><details class="help"><summary>{t("诊断详情")}</summary><p>{t("当前通道：")}{state().input_service?.channel==='tsf'?t("系统 TSF 服务"):t("进程内注入")}</p><p class="caption">{t("本机不使用系统 TSF 服务：它只有被选为输入法时才会加载，而那会替换你的中文输入法。输入法保护使用进程内通道。")}</p><Show when={state().input_service?.registered}><p class="caption">{t("检测到已注册的 TSF 服务；它不会被自动加载，可以卸载。")}</p><div class="buttons"><button disabled={disabled()} onClick={()=>perform('input.service.remove')}>{t("卸载输入法服务（管理员）")}</button></div></Show></details></section></div></Show>
 <Show when={page()==='settings' && form() && currentTab()==='keys'}><KeySettings/></Show>
 <Show when={page()==='plugins' && state().photoshop.execution_backend==='uxp-local-files' && currentTab()==='installed'}><UxpInstalled/></Show>

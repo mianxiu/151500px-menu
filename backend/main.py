@@ -21,6 +21,7 @@ from .commands import PAINT_CLIPBOARD, command_contracts, validate_command
 from .desktop import Desktop, Tray
 from .control_window import ControlWindow
 from .manager_protocol import ManagerProtocol
+from .extension_recovery import ExtensionRecovery
 from .settings import Settings
 from .plugins import Plugins, MAX_PACKAGE
 from .paths import ROOT, runtime_dir
@@ -228,6 +229,7 @@ class Application(web.Application):
         self.diagnostics=Diagnostics(self.runtime,ROOT/"tools/inspect-panels.ps1",port)
         self.stability=StabilityTest(self)
         self.version_health=VersionHealth(self.runtime)
+        self.extension_recovery=ExtensionRecovery(self.runtime)
         self.health_audit_report=None
         self.updating = False
         self.closing = False
@@ -330,7 +332,7 @@ class Application(web.Application):
     async def restart_backend(self):
         # Do not queue multiple launches or race a new write while reading the
         # original receipt. The operation lock remains available to its owner.
-        if self.restart_preparing:
+        if self.restart_preparing or getattr(getattr(self,'extension_recovery',None),'active',False):
             raise RuntimeError('正在准备重启后台')
         self.restart_preparing = True
         try:
@@ -902,6 +904,12 @@ class Application(web.Application):
             return result
         if action=='diagnostics.status':return self.diagnostics.snapshot()
         if action=='diagnostics.export':return self.diagnostics.export()
+        if action=='recovery.configure':
+            result=self.extension_recovery.configure(args)
+            self.status_wake.set()
+            return result
+        if action=='recovery.reconnect':
+            return await self.extension_recovery.reconnect(self)
         if action=='health.audit':
             from .health_audit import run_health_audit
             report = await run_health_audit(self, run_selftest=True)
@@ -1079,6 +1087,7 @@ class Application(web.Application):
                 from .health_audit import evaluate_health_audit
                 value['health_audit'] = evaluate_health_audit(value, hotkey_selftest=None)
             if getattr(getattr(self,'stability',None),'active',False):value['photoshop']={**value['photoshop'],'busy':True}
+            value['extension_recovery']=self.extension_recovery.snapshot(value)
             return value
         if action == 'document.new':
             if args.get('params') not in (None, {}):raise ValueError('新建窗口入口不接受文档参数')
@@ -1615,6 +1624,8 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             try:
                 status=await app.dispatch("status", {})
                 await app.broadcast({"type": "status", "data": status})
+                try:await app.extension_recovery.observe(app,status)
+                except Exception:logging.exception('Extension recovery check failed')
             except Exception:
                 logging.exception('Status observation failed')
                 app.version_health.observe({'version':APP_VERSION, '_status_unavailable':True})
@@ -1627,7 +1638,8 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             idle=desktop and not desktop.photoshop_foreground and not desktop.visible and not app.clients and not manager_open and not (
                 app.bridge.busy or app.operation_lock.locked() or app.photoshop_launcher.active or app.stability.active)
             try:
-                await asyncio.wait_for(app.status_wake.wait(),15 if idle else 3)
+                checking = app.extension_recovery.incident and not app.extension_recovery.attempted
+                await asyncio.wait_for(app.status_wake.wait(),15 if idle and not checking else 3)
             except asyncio.TimeoutError:
                 pass
     status_task = filter_task = None

@@ -222,8 +222,8 @@ def evaluate_health_audit(status, *, hotkey_selftest=None, input_context_ok=True
     })
     sec_hook = _section('hook', '按键 Hook 与双通道', 'Hotkey Hook & Dual Channel', 20, hook_checks,
                         fix_action='service.restart.desktop' if not hook_running else '',
-                        fix_label='重启热键通道' if not hook_running else '',
-                        fix_label_en='Restart Hook' if not hook_running else '')
+                        fix_label='重启后台' if not hook_running else '',
+                        fix_label_en='Restart backend' if not hook_running else '')
 
     # 4. 菜单渲染与响应（15 分）
     menu_checks = []

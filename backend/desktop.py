@@ -263,6 +263,7 @@ class Desktop:
         self.message = "桌面功能未启动"
         self.native = None
         self.hook_health=None
+        self.hook_repair=None
         self.hook_health_logged_at=0.0
         self.hook_health_reported_drops=0
         self.hook_deaf_restarts=deque(maxlen=8)
@@ -646,6 +647,8 @@ class Desktop:
                     logging.info('CapsLock hook decision: %s', event)
                 elif event.get('type') == 'hook.health':
                     self._process_hook_health(event)
+                elif event.get('type') == 'hook.renewed':
+                    self._hook_receipt(event)
                 elif event.get('type') == 'hook.reconciled':
                     self.hook_last_reconciled = self.hook_event_log.append(
                         'hook.reconciled', key=event.get('key'), count=event.get('count'),
@@ -713,17 +716,41 @@ class Desktop:
         except Exception:
             logging.exception("Native hotkey event stream failed")
 
+    def _hook_receipt(self,event):
+        request=self.hook_repair
+        if (request and request['host'] is self.native and type(event.get('request_id')) is int
+                and request['id']==event['request_id'] and not request['done'].is_set()
+                and type(event.get('attempted')) is bool and type(event.get('ok')) is bool):
+            request['result']=('held' if not event['attempted'] else 'renewed' if event['ok'] else 'failed')
+            request['done'].set()
+
     def request_hook_renew(self):
-        with self.native_lock:
-            if not self.native or self.native.poll() is not None or not self.native.stdin:
-                return False
+        """Only a correlated reply from the current host confirms a renewal."""
+        if not self.native_lock.acquire(timeout=.2):return 'busy'
+        try:
+            host=self.native
+            if not host or host.poll() is not None or not host.stdin or not self.ready.is_set():
+                return 'offline'
+            previous=self.hook_repair
+            if previous and previous['host'] is host and not previous['done'].is_set():
+                return 'unknown'
+            request={'id':secrets.randbelow(0x7fffffff)+1,'host':host,'done':threading.Event()}
+            self.hook_repair=request
             try:
-                self.native.stdin.write('{"renew_hooks":true}\n')
-                self.native.stdin.flush()
-                return True
-            except OSError:
+                host.stdin.write(json.dumps({'renew_hooks':True,'request_id':request['id']})+'\n')
+                host.stdin.flush()
+            except (OSError,ValueError):
                 logging.warning("Explicit hook renewal request failed", exc_info=True)
-                return False
+                return 'unknown'
+        finally:
+            self.native_lock.release()
+        if not request['done'].wait(2):return 'unknown'
+        if host is not self.native or host.poll() is not None:return 'offline'
+        if request['result']=='renewed':
+            if self.input_focus:self.input_focus.refresh()
+            if self.input_language:self.input_language.wake.set()
+            self.window_wake.set()
+        return request['result']
 
     def _foreground_summary(self):
         info = {'pid': None, 'window_class': '', 'process': ''}
