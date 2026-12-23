@@ -82,6 +82,7 @@ struct ShapeColorEditor {
                 ImGui::ClearActiveID();
         }
         maskPreviewStarted=false;shapeDraftOnly=false;livePreview=false;batchMask=false;batchCount=0;maskValues=maskMixed=Json::object();
+        interactionError.clear();
         lastPreview=Json();maskInputIDs={};rgbInputIDs={};rgbBounds={};methodExplicit={};gradients={};
         available=false;dirty=false;gradientEditor=false;nativeModel.clear();bounds=maskBounds=copyBounds=gradientBounds=featherBounds=densityBounds=hexBounds={};gradientDragging=false;gradientDragOffset=0;channel=stop=0;modes={};hexInput[0]=0;hexKey.clear();copiedAt=0;copyFailed=false;
         if(!data.value("available",false))return;
@@ -534,10 +535,91 @@ static bool applyShapeSample(COLORREF pixel) {
     shapeEditor.setRgb(Json::array({GetRValue(pixel),GetGValue(pixel),GetBValue(pixel)}));
     return true;
 }
+static RECT settingsButtonBounds{};
+// True when `at` lies over any visible menu/panel control (or tight internal
+// corridor between adjacent controls) of our overlay window.
+static bool shapeMenuSurfaceHit(POINT at){
+    if(ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId))return true;
+    const LONG pad=LONG(std::ceil(6*scale));
+    auto rectHit=[&](const RECT& r,LONG margin=0){
+        if(IsRectEmpty(&r))return false;
+        const RECT box{r.left-margin,r.top-margin,r.right+margin,r.bottom+margin};
+        return PtInRect(&box,at)!=FALSE;
+    };
+    auto hBridge=[&](const RECT& a,const RECT& b,LONG maxGap){
+        if(IsRectEmpty(&a) || IsRectEmpty(&b))return false;
+        const LONG gapLeft=std::min(a.right,b.right),gapRight=std::max(a.left,b.left);
+        if(gapRight<=gapLeft || gapRight-gapLeft>maxGap)return false;
+        const RECT box{gapLeft-pad,std::min(a.top,b.top)-pad,gapRight+pad,std::max(a.bottom,b.bottom)+pad};
+        return PtInRect(&box,at)!=FALSE;
+    };
+    auto vBridge=[&](const RECT& a,const RECT& b,LONG maxGap){
+        if(IsRectEmpty(&a) || IsRectEmpty(&b))return false;
+        const LONG gapTop=std::min(a.bottom,b.bottom),gapBottom=std::max(a.top,b.top);
+        if(gapBottom<=gapTop || gapBottom-gapTop>maxGap)return false;
+        const RECT box{std::min(a.left,b.left)-pad,gapTop-pad,std::max(a.right,b.right)+pad,gapBottom+pad};
+        return PtInRect(&box,at)!=FALSE;
+    };
+    if(rectHit(shapeEditor.channelBounds,pad) || rectHit(shapeEditor.bounds,pad) ||
+       rectHit(shapeEditor.maskBounds,pad) || rectHit(shapeModeBounds,pad) ||
+       rectHit(gradientPasteBounds,pad) || rectHit(settingsButtonBounds,pad))return true;
+    if(rectHit(toolRow,pad) || rectHit(tableToolRow,pad) || rectHit(newTextToolRow,pad) ||
+       rectHit(gradientMapToolRow,pad) || rectHit(gradientStyleGroup,pad))return true;
+    for(const auto& r:holdRows)if(rectHit(r,pad))return true;
+    for(const auto& r:labelRows)if(rectHit(r,pad))return true;
+    for(const auto& r:quickRows)if(rectHit(r,pad))return true;
+    for(const auto& r:capsRows)if(rectHit(r,pad))return true;
+    for(const auto& r:shapeToolRows)if(rectHit(r,pad))return true;
+    const double dx=double(at.x)-pieCenter.x,dy=double(at.y)-pieCenter.y;
+    if(dx*dx+dy*dy<=double(44*scale)*double(44*scale))return true;
+    const RECT centreHeading{LONG(pieCenter.x-44*scale),LONG(pieCenter.y-46*scale),LONG(pieCenter.x+44*scale),LONG(pieCenter.y+24*scale)};
+    if(PtInRect(&centreHeading,at))return true;
+    // Preserve internal corridors between adjacent menu/editor panels so crossing
+    // from the pie/quick controls to the color panel, mask sliders, or Smart
+    // Object button never triggers canvas sampling.
+    const LONG hCorridor=LONG(std::ceil(96*scale));
+    const LONG vCorridor=LONG(std::ceil(32*scale));
+    if(hBridge(shapeModeBounds,shapeEditor.bounds,hCorridor) ||
+       hBridge(shapeEditor.channelBounds,shapeEditor.bounds,hCorridor))return true;
+    for(const auto& r:quickRows)if(hBridge(r,shapeEditor.bounds,hCorridor))return true;
+    if(vBridge(shapeEditor.bounds,shapeEditor.maskBounds,vCorridor) ||
+       vBridge(shapeEditor.bounds,capsRows[10],vCorridor) ||
+       hBridge(shapeEditor.maskBounds,capsRows[10],vCorridor))return true;
+    return false;
+}
+static HWND shapeDeepestChildAt(HWND root,POINT screenAt){
+    HWND current=root;
+    for(int depth=0;depth<32;++depth){
+        POINT pt=screenAt;
+        if(!ScreenToClient(current,&pt))break;
+        const HWND child=ChildWindowFromPointEx(current,pt,CWP_SKIPINVISIBLE|CWP_SKIPTRANSPARENT);
+        if(!child || child==current)break;
+        current=child;
+    }
+    return current;
+}
+static HWND shapeWindowUnderMenu(POINT at,HWND owner){
+    for(HWND top=GetWindow(window,GW_HWNDNEXT);top;top=GetWindow(top,GW_HWNDNEXT)){
+        if(!IsWindowVisible(top) || IsIconic(top))continue;
+        if(GetWindowLongPtrW(top,GWL_EXSTYLE)&WS_EX_TRANSPARENT)continue;
+        DWORD cloaked=0;
+        if(SUCCEEDED(DwmGetWindowAttribute(top,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked)continue;
+        RECT bounds{};
+        if(!GetWindowRect(top,&bounds) || !PtInRect(&bounds,at))continue;
+        // Stop at the first real visible window underneath our transparent menu.
+        if(top!=owner && GetAncestor(top,GA_ROOTOWNER)!=owner)return nullptr;
+        return shapeDeepestChildAt(top,at);
+    }
+    return nullptr;
+}
 // Automatic sampling belongs only to the Photoshop image under the pointer.
 static bool shapeCanvasPixel(POINT at){
-    const HWND hit=WindowFromPoint(at),owner=GetWindow(window,GW_OWNER);
-    if(!owner || GetAncestor(hit,GA_ROOTOWNER)!=owner)return false;
+    if(shapeMenuSurfaceHit(at))return false;
+    HWND hit=WindowFromPoint(at);
+    const HWND owner=GetWindow(window,GW_OWNER);
+    if(!owner)return false;
+    if(hit==window)hit=shapeWindowUnderMenu(at,owner);
+    if(!hit || GetAncestor(hit,GA_ROOTOWNER)!=owner)return false;
     const HWND canvas=GradientNavigation::windowClass(hit,L"PSViewC")?hit:GetParent(hit);
     if(!GradientNavigation::windowClass(canvas,L"PSViewC"))return false;
     RECT surface{},image{};
@@ -550,9 +632,12 @@ static bool shapeCanvasPixel(POINT at){
 static bool shapeCanvasRedrawing(POINT at){
     if(!shapeCanvasSample || !maskPreviewStarted || !shapeLastCanvas ||
        at.x!=shapeLastCanvasPoint.x || at.y!=shapeLastCanvasPoint.y ||
-       GetTickCount64()-shapeLastCanvasAt>750)return false;
-    const HWND hit=WindowFromPoint(at),owner=GetWindow(window,GW_OWNER);
-    return owner && GetForegroundWindow()==window && (hit==owner || hit==shapeLastCanvas);
+       GetTickCount64()-shapeLastCanvasAt>750 || shapeMenuSurfaceHit(at))return false;
+    HWND hit=WindowFromPoint(at);
+    const HWND owner=GetWindow(window,GW_OWNER);
+    if(!owner || GetForegroundWindow()!=window)return false;
+    if(hit==window)hit=shapeWindowUnderMenu(at,owner);
+    return hit==owner || hit==shapeLastCanvas;
 }
 static void pickShapeScreenPixel(POINT at){
     if(!applyShapeSample(readScreenSample(at)))notice="屏幕取色失败，请重试";
@@ -1098,7 +1183,7 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
     ImGui::SetWindowFontScale(1.f);
     if(selfTest && std::abs(ImGui::GetFontSize()-controlTextSize)>.01f)
         throw std::runtime_error("Shape controls must share the menu panel body font");
-    ImGui::BeginDisabled(pieAnimating || shapeEyedropActive || gradientLaunching);
+    ImGui::BeginDisabled(pieAnimating || (shapeEyedropActive && !shapeCanvasSample) || gradientLaunching);
     inner=ImGui::GetContentRegionAvail().x;
     if(!shapeEditor.vector)shapeEditor.channel=0;
     const auto toolsAt=ImGui::GetCursorScreenPos();
@@ -1221,7 +1306,7 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
         shapeEditor.maskBounds={LONG(maskAt.x),LONG(maskAt.y),LONG(maskAt.x+width),LONG(maskAt.y+maskHeight)};
         ImGui::SetCursorScreenPos(maskAt);
         ImGui::BeginChild("shape-mask",{width,maskHeight},ImGuiChildFlags_Borders,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
-        ImGui::BeginDisabled(pieAnimating || shapeEyedropActive || gradientLaunching);
+        ImGui::BeginDisabled(pieAnimating || (shapeEyedropActive && !shapeCanvasSample) || gradientLaunching);
         inner=ImGui::GetContentRegionAvail().x;
         const float labelSpace=maskLabel+panelGap;
         auto slider=[&](const char* label,const char* id,const char* key,float maximum,const char* format,ImGuiSliderFlags flags,RECT& bounds,const MenuControls::SliderScale* customScale){
@@ -1254,6 +1339,13 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
 }
 static void drawShapeEditor(const RECT& anchor) {
     shapeTipCandidate=-1;shapeTipRows={};gradientPasteBounds={};
+    // If canvas sampling was active and the pointer returned onto the previous
+    // frame's visible panel/menu controls, release capture before drawing so
+    // the color panel renders interactive on this frame without flicker.
+    if(shapeCanvasSample){
+        POINT cursor{};
+        if(GetCursorPos(&cursor) && shapeMenuSurfaceHit(cursor))stopShapeEyedrop();
+    }
     shapeEditor.bounds=shapeEditor.maskBounds=shapeEditor.copyBounds=shapeEditor.gradientBounds=shapeEditor.featherBounds=shapeEditor.densityBounds=shapeEditor.hexBounds={};shapeEditor.rgbBounds={};
     shapeEditor.channelBounds={};
     if(layerKind==6 && gradientInvitation=="style" && shapeDirectGradient && !pieAnimating && !holdFinished && !gradientLaunching &&
@@ -1269,7 +1361,7 @@ static void drawShapeEditor(const RECT& anchor) {
         const float left=shapePanelRight?shapeModeBounds.right-width:float(shapeModeBounds.left);
         const float top=std::round(shapeModeBounds.top-menuCompactGap*scale-height);
         ImGui::SetCursorScreenPos({left,top});
-        ImGui::BeginDisabled(pieAnimating || shapeEyedropActive || gradientLaunching);
+        ImGui::BeginDisabled(pieAnimating || (shapeEyedropActive && !shapeCanvasSample) || gradientLaunching);
         int action=shapeEditor.channel;
         const bool sample=shapeEditor.current().at("kind")!="pattern" && !shapeEditor.nativePaint() &&
             !shapeEditor.gradients[shapeEditor.channel].editingOpacity();
@@ -1293,9 +1385,6 @@ static void drawShapeEditor(const RECT& anchor) {
         shapeEditor.channelBounds={LONG(left),LONG(top),LONG(left+width),LONG(top+height)};
         ImGui::SetCursorScreenPos(saved);
     }
-    if(shapeEyedropActive && !shapeEyedropAllowed())stopShapeEyedrop();
-    updateShapeCanvasSample();
-    if(shapeEyedropActive)SetCursor(gradientCanvas.sampleCursor());
     const bool open=shapePanelVisible() && !shapeEditor.batchMask;
     const bool showMask=shapeDefaultMaskVisible();
     if(open || !showMask)drawShapeEditorPanel(anchor,open,false,gradientClipboardAvailable);
@@ -1305,4 +1394,13 @@ static void drawShapeEditor(const RECT& anchor) {
     if(shapeEditor.livePreview && !pieAnimating && !gradientLaunching && shapeEditor.valid() && (shapeEditor.dirty || maskPreviewStarted) &&
        shapeEditor.draft!=shapeEditor.lastPreview && (!maskPreviewStarted || !ImGui::IsMouseDown(0) ||
            GetTickCount64()-maskPreviewSentAt>=30))emitMaskPreview();
+}
+// Run AFTER all pie/quick/caps/footer widgets have written their current-frame
+// rects so hovering buttons like 「单层智能对象」 never triggers canvas sampling.
+static void syncShapeCanvasSample() {
+    const bool eyedropBefore=shapeEyedropActive;
+    if(shapeEyedropActive && !shapeEyedropAllowed())stopShapeEyedrop();
+    updateShapeCanvasSample();
+    if(shapeEyedropActive!=eyedropBefore)frameDirty=true;
+    if(shapeEyedropActive)SetCursor(gradientCanvas.sampleCursor());
 }

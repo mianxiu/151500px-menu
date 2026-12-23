@@ -308,7 +308,22 @@ static void accept(const Json& event) {
         if(shapeReturning && event.value("epoch",LPARAM(-1))==menuEpoch){shapeEditor.prepare(Json{{"available",false}});shapeReturning=false;hoverReturnConfirmed=true;}
         return;
     }
-    if(type=="mask.preview") {maskPreviewStarted=event.value("active",false);if(!maskPreviewStarted)previewProgress.clear();return;}
+    if(type=="mask.preview") {
+        maskPreviewStarted=event.value("active",false);
+        if(!maskPreviewStarted){
+            previewProgress.clear();
+            shapeEditor.lastPreview=Json();
+            if(event.value("failed",false)){
+                const auto msg=event.value("message",std::string());
+                if(!msg.empty()){interactionError=msg;requireText(interactionError);}
+                if(shapeEditor.available){
+                    shapeEditor.livePreview=false;
+                    shapeDraftOnly=true;
+                }
+            }
+        }
+        return;
+    }
     if (type=="diagnostic.progress") {DiagnosticHint::update(event);return;}
     if (type=="layer.move.state") {LayerMovePanel::update(event);return;}
     if (type=="isolation.tip") {IsolationHintPanel::update(event);return;}
@@ -382,7 +397,7 @@ static void accept(const Json& event) {
             if(action=="extendBelow")taskName="向下扩展图层多选";
             if(action=="convertSmartObject")taskName="转换为智能对象";
             if(action=="renameLayer")taskName="重命名图层";
-            notice.clear();taskError.clear();taskRecovery.clear();taskFailed=false;taskHasResult=false;completionStarted=0;
+            notice.clear();interactionError.clear();taskError.clear();taskRecovery.clear();taskFailed=false;taskHasResult=false;completionStarted=0;
         }
         updateBusy(event.value("busy",false),event.value("queue_ready",false),event.value("queue_count",0));
     }
@@ -390,9 +405,12 @@ static void accept(const Json& event) {
         notice=event.value("message","");
         if (event.value("scope","")=="operation") {
             previewProgress.clear();
+            interactionError.clear();
             taskFailed=!event.value("ok",true);taskHasResult=true;
             taskError=taskFailed?notice:"";
             completionStarted=taskFailed?0:GetTickCount64();
+        } else if (event.value("scope","")=="interaction" && !event.value("ok",true) && !notice.empty()) {
+            interactionError=notice;requireText(interactionError);
         }
     }
     else if (type=="popup.prepare") { previewProgress.clear();contextMode=event.value("mode","quick")=="context";resetMenu(); }

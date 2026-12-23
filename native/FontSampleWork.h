@@ -38,14 +38,14 @@ private:
     std::set<std::pair<uint64_t,std::string>> running;
     uint64_t scope=0;
     HWND owner=nullptr,notifyWindow=nullptr,warmupOwner=nullptr;
-    uint64_t warmupGen=0;
+    uint64_t warmupGen=0,trimGen=0;
     bool notifyPosted=false;
     int frame=0;
     bool stop=false;
     std::vector<std::thread> workers;
-    static constexpr size_t workerCount=3;
+    static constexpr size_t workerCount=2;
     static constexpr size_t maxPending=96;
-    static constexpr size_t maxReady=192;
+    static constexpr size_t maxReady=128;
     static constexpr UINT notifyMessage=WM_APP+42;
 
     void pruneStaleLocked(){
@@ -60,11 +60,17 @@ private:
         {
             FontSampleRaster raster;
             HWND previousOwner=nullptr;
-            uint64_t seenWarmup=0;
+            uint64_t seenWarmup=0,seenTrim=0;
             for(;;){
                 std::unique_lock guard(lock);
-                changed.wait(guard,[&]{return stop || !queued.empty() || seenWarmup!=warmupGen;});
+                changed.wait(guard,[&]{return stop || !queued.empty() || seenWarmup!=warmupGen || seenTrim!=trimGen;});
                 if(stop)break;
+                if(queued.empty() && seenTrim!=trimGen){
+                    seenTrim=trimGen;
+                    guard.unlock();
+                    raster.trimIdle();
+                    continue;
+                }
                 if(queued.empty() && seenWarmup!=warmupGen){
                     seenWarmup=warmupGen;
                     HWND warmTarget=warmupOwner;
@@ -127,6 +133,12 @@ public:
         std::lock_guard guard(lock);
         warmupOwner=workspace;
         ++warmupGen;
+        changed.notify_all();
+    }
+    void trimIdle(){
+        std::lock_guard guard(lock);
+        queued.clear();ready.clear();notifyPosted=false;
+        ++trimGen;
         changed.notify_all();
     }
     uint64_t begin(HWND workspace,HWND notify=nullptr){

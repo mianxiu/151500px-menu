@@ -34,11 +34,12 @@ from .version import APP_VERSION
 
 REPO = 'mianxiu/151500px-menu'
 API = 'https://api.github.com/repos/' + REPO + '/releases/latest'
+API_TAG = 'https://api.github.com/repos/' + REPO + '/releases/tags/'
 RELEASES = 'https://github.com/' + REPO + '/releases'
 MANIFEST = RELEASES+'/latest/download/151500px-menu-update.json'
 MIRRORS = (
-    'https://gh-proxy.com/',
     'https://gh-proxy.org/',
+    'https://gh-proxy.com/',
 )
 TRUSTED_GITHUB_HOSTS = ('github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')
 OFFICIAL_HEAD_START = 1.0
@@ -121,10 +122,17 @@ class ReleaseRedirects(HTTPRedirectHandler):
     def __init__(self, extra_hosts=()):
         super().__init__()
         self.allowed_hosts = set(TRUSTED_GITHUB_HOSTS) | {h.lower() for h in extra_hosts if h}
+        self.mirror_domains = tuple(h.lower() for h in extra_hosts if h)
+
+    def _host_allowed(self, host):
+        if host in self.allowed_hosts:
+            return True
+        return any(host.endswith('.' + domain) for domain in self.mirror_domains)
 
     def redirect_request(self, request, fp, code, msg, headers, newurl):
         parsed = urlsplit(newurl)
-        if (parsed.scheme != 'https' or (parsed.hostname or '').lower() not in self.allowed_hosts or
+        host = (parsed.hostname or '').lower()
+        if (parsed.scheme != 'https' or not self._host_allowed(host) or
             parsed.username or parsed.password or parsed.port not in (None,443)):
             raise ValueError('更新下载重定向地址不受信任')
         return super().redirect_request(request, fp, code, msg, headers, newurl)
@@ -266,6 +274,12 @@ def local_https_proxy():
     except ValueError:
         return False
     return host in ('127.0.0.1', 'localhost', '::1')
+
+
+def has_configured_proxy(target_url=API):
+    if getproxies():
+        return True
+    return bool(_resolve_windows_pac_proxy(target_url))
 
 
 def close_unused_response(future):
@@ -535,26 +549,49 @@ class ApplicationUpdates:
 
     def _fetch_manifest_release(self):
         headers={'User-Agent':'PhotoshopMenu/'+self.current,'Accept':'application/json'}
-        candidates=[(MANIFEST, ())] + [(mirror_url(m, MANIFEST), (mirror_host(m),)) for m in MIRRORS]
+        candidates=[(MANIFEST, (), False)]
+        if local_https_proxy():
+            candidates.append((MANIFEST, (), True))
+        candidates += [(mirror_url(m, MANIFEST), (mirror_host(m),), False) for m in MIRRORS]
         last_error=None
-        for idx, (url, hosts) in enumerate(candidates):
+        for url, hosts, direct in candidates:
             try:
-                with self._open_url(Request(url,headers=headers), timeout=12 if idx==0 else 10, extra_hosts=hosts) as response:
+                with self._open_url(Request(url,headers=headers), timeout=12 if not hosts else 10,
+                                    extra_hosts=hosts, direct=direct) as response:
                     body=_release_body(response,65536,'更新清单过大')
                     release=select_release(json.loads(body),self.current)
                     release['official_metadata']=not hosts
                     return release
             except (URLError, HTTPError, TimeoutError, OSError, IncompleteRead) as error:
+                if isinstance(error, HTTPError):
+                    error.close()
                 last_error=error
                 continue
             except Exception:
                 # Reject tampered/invalid manifest from official source immediately;
                 # only continue if an untrusted mirror returned bad JSON.
-                if idx==0:
+                if not hosts:
                     raise
                 last_error=ValueError('镜像更新清单校验失败')
                 continue
         raise last_error or RuntimeError('无法读取更新清单')
+
+    def _fetch_official_api_release(self, url, headers):
+        routes = (False, True) if local_https_proxy() else (False,)
+        last_error = None
+        for direct in routes:
+            try:
+                with self._open_url(Request(url, headers=headers), timeout=10 if direct else 12,
+                                    extra_hosts=(), direct=direct) as response:
+                    body = _release_body(response, 1024 * 1024, '发行记录过大')
+                    release = select_release(json.loads(body), self.current)
+                    release['official_metadata'] = True
+                    return release, response.headers.get('ETag', '')
+            except HTTPError:
+                raise
+            except (URLError, TimeoutError, OSError, IncompleteRead) as error:
+                last_error = error
+        raise last_error
 
     def check(self, *, refresh=False):
         self.change(last_attempt=time.time())
@@ -563,11 +600,7 @@ class ApplicationUpdates:
         if refresh:headers['Cache-Control']='no-cache'
         elif self.data.get('etag') and self.data.get('release'):headers['If-None-Match']=self.data['etag']
         try:
-            with self._open_url(Request(API,headers=headers),timeout=12) as response:
-                body=_release_body(response,1024*1024,'发行记录过大')
-                release=select_release(json.loads(body),self.current)
-                release['official_metadata']=True
-                etag=response.headers.get('ETag','')
+            release, etag = self._fetch_official_api_release(API, headers)
         except HTTPError as error:
             if error.code==304 and not refresh and self.data.get('release'):
                 release=select_release(self._release_document(self.data['release']),self.current);etag=self.data.get('etag','')
@@ -698,10 +731,11 @@ class ApplicationUpdates:
                     digest.update(block)
             samples=deque([(started,total)])
             read=getattr(response,'read1',response.read)
+            max_elapsed=600 if allow_stall_switch else 1800
             while chunk:
                 if self.closing.is_set():raise RuntimeError('后台正在退出，下载已停止；当前应用未更改')
                 now=time.monotonic()
-                if now-started>600:raise TimeoutError('下载超时，可重新下载；当前应用未更改')
+                if now-started>max_elapsed:raise TimeoutError('下载超时，可重新下载；当前应用未更改')
                 total+=len(chunk)
                 if total>size:raise ValueError('下载内容超过发行附件大小')
                 digest.update(chunk)
@@ -742,20 +776,38 @@ class ApplicationUpdates:
         try:
             with output as file:
                 retry=True
+                slow_mirror=None
+                slow_mirror_bps=-1
+                slow_mirror_retry=True
                 while candidates:
                     label,url,hosts=candidates.pop(0)
                     offset=file.tell() if file else 0
                     try:
-                        return self._transfer(url,item,file,hosts,label,bool(candidates))
+                        allow_switch = bool(candidates) or (
+                            mirror_first and not hosts and slow_mirror is not None and slow_mirror_retry
+                        )
+                        return self._transfer(url,item,file,hosts,label,allow_switch)
                     except (URLError, OSError, IncompleteRead) as error:
                         if isinstance(error,HTTPError):error.close()
                         if not hosts and isinstance(error,HTTPError) and error.code in (404,410):
                             raise RetiredAsset('指定版本的官方附件已下架') from error
+                        if (hosts and file and item.get('digest') and
+                                offset < file.tell() < item['size'] and
+                                not isinstance(error, HTTPError)):
+                            bps = self.speed_bps if isinstance(error, TimeoutError) else 0
+                            if slow_mirror is None or bps > slow_mirror_bps:
+                                slow_mirror = (label, url, hosts)
+                                slow_mirror_bps = bps
                         if (not candidates and mirror_first and not hosts and retry and file and
                                 item.get('digest') and offset<file.tell()<item['size'] and
                                 isinstance(error,(IncompleteRead,ConnectionError,TimeoutError)) and not self.closing.is_set()):
                             candidates.append((label,url,hosts))
                             retry=False
+                            continue
+                        if (not candidates and mirror_first and not hosts and slow_mirror is not None and
+                                slow_mirror_retry and file and item.get('digest') and not self.closing.is_set()):
+                            candidates.append(slow_mirror)
+                            slow_mirror_retry=False
                             continue
                         if not candidates and isinstance(error,IncompleteRead):
                             raise ValueError('下载不完整') from error
@@ -800,6 +852,19 @@ class ApplicationUpdates:
             self.change(phase='downloading',message='已获取新的正式版本，正在重新下载并校验')
             return self._download_release()
 
+    def _verify_release_via_api(self, release):
+        headers = {'User-Agent': 'PhotoshopMenu/' + self.current,
+                   'Accept': 'application/vnd.github+json',
+                   'X-GitHub-Api-Version': '2022-11-28'}
+        verified, _ = self._fetch_official_api_release(API_TAG + release['tag'], headers)
+        if (verified['tag'] != release['tag'] or
+                verified['asset']['name'] != release['asset']['name'] or
+                verified['asset']['size'] != release['asset']['size'] or
+                verified['checksum']['name'] != release['checksum']['name'] or
+                verified['checksum']['size'] != release['checksum']['size']):
+            raise ValueError('官方 API 发行记录与镜像清单不一致')
+        return verified
+
     def _download_release(self):
         cached=copy.deepcopy(self.data.get('release'))
         if not cached:raise ValueError('请先检查应用更新')
@@ -809,11 +874,28 @@ class ApplicationUpdates:
         # Older persisted release records have no provenance either.
         checksum,asset=release['checksum'],release['asset']
         official=cached.get('official_metadata') is True
+        mirror_first=not has_configured_proxy(asset['url'])
+
         def verified_checksum():
+            nonlocal official, checksum, asset
             if official and (asset['digest'] or checksum['digest']):
-                body=self.fetch(checksum,mirror_first=True)
+                body=self.fetch(checksum,mirror_first=mirror_first)
             else:
-                body=self._fetch_once(checksum['url'],checksum,None,(),'GitHub',False)
+                try:
+                    body=self._fetch_once(checksum['url'],checksum,None,(),'GitHub',False)
+                except (URLError, OSError, IncompleteRead) as primary_error:
+                    if isinstance(primary_error, HTTPError):
+                        raise
+                    try:
+                        confirmed = self._verify_release_via_api(release)
+                    except Exception:
+                        raise primary_error from None
+                    if not (confirmed['asset']['digest'] or confirmed['checksum']['digest']):
+                        raise primary_error from None
+                    official = True
+                    checksum = confirmed['checksum']
+                    asset = confirmed['asset']
+                    body = self.fetch(checksum, mirror_first=mirror_first)
             expected=parse_checksum(body,asset['name'])
             if asset['digest'] and asset['digest']!='sha256:'+expected:
                 raise ValueError('发行摘要与 SHA256 文件不一致')
@@ -827,11 +909,11 @@ class ApplicationUpdates:
                 # checks must still finish successfully before any extraction.
                 with ThreadPoolExecutor(max_workers=1,thread_name_prefix='update-checksum') as pool:
                     check=pool.submit(verified_checksum)
-                    actual=self.fetch(asset,package,mirror_first=True)
+                    actual=self.fetch(asset,package,mirror_first=mirror_first)
                     expected=check.result()
             else:
                 expected=verified_checksum()
-                actual=self.fetch({**asset,'digest':'sha256:'+expected},package,mirror_first=True)
+                actual=self.fetch({**asset,'digest':'sha256:'+expected},package,mirror_first=mirror_first)
             if actual!=expected:raise ValueError('统一安装包 SHA256 不匹配')
             if self.closing.is_set():raise RuntimeError('后台正在退出，下载已停止；当前应用未更改')
             self.progress=100

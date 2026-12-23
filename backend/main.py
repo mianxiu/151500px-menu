@@ -196,8 +196,6 @@ class Application(web.Application):
         self.port = port
         self.runtime = Path(runtime) if runtime else runtime_dir()
         self.bridge = bridge or UxpBridge(task_history=self.runtime / 'task-history.json')
-        if bridge is None:
-            self.bridge.prewarm_com = True
         self.tasks = getattr(self.bridge, 'tasks', None) or TaskStore()
         self.tasks.on_change = self.task_changed
         self.preferences = Settings(self.runtime / "settings.json")
@@ -332,7 +330,7 @@ class Application(web.Application):
             raise RuntimeError('请先等待应用更新检查或下载完成')
         self.require_update_idle('重启后台', resume_recovery=recovering)
 
-    async def restart_backend(self):
+    async def restart_backend(self, *, clean=False):
         # Do not queue multiple launches or race a new write while reading the
         # original receipt. The operation lock remains available to its owner.
         if self.restart_preparing or getattr(getattr(self,'extension_recovery',None),'active',False):
@@ -342,6 +340,17 @@ class Application(web.Application):
             bridge = self.bridge
             uxp = isinstance(bridge, UxpBridge)
             pending = bridge.transport.pending if uxp else None
+            if clean and self.desktop and self.desktop.visible and not getattr(self, '_mask_preview', None):
+                if not (self.operation_lock.locked() or (uxp and bridge.has_active_operation())):
+                    await asyncio.to_thread(self.desktop.hide, restore=False)
+            if clean and uxp and pending and (pending.value or pending.error) and not bridge.has_active_operation():
+                if pending.value and pending.matches_disk():
+                    result = await bridge.reconcile_result()
+                    if result.get('active') and (result.get('state') == 'invalid' or not result.get('session_current')):
+                        await bridge.dismiss_pending()
+                elif pending.error:
+                    await bridge.dismiss_pending()
+                await bridge.tasks.flush()
             self.check_restart(recovering=bool(pending and pending.value))
             if uxp and bridge.has_active_operation():
                 raise RuntimeError('Photoshop 调用仍在执行，已保留当前任务，请等待退出后重启')
@@ -360,8 +369,11 @@ class Application(web.Application):
             if self.closing or uxp and bridge.has_active_operation():
                 raise RuntimeError('后台正在退出或 Photoshop 调用仍在执行')
             self.restart_via_desktop = True
+            self.restart_clean = True
             self.restart_requested = self.closing = True
             asyncio.get_running_loop().call_later(.2, self.stop_event.set)
+            if clean:
+                return {'message': '正在彻底清理并重启后台，原任务将继续核对' if resume else '正在彻底清理并重启后台'}
             return {'message': '后台正在重启，原任务将继续核对' if resume else '正在通过桌面重新启动后台'}
         finally:
             self.restart_preparing = False
@@ -1575,8 +1587,8 @@ class Application(web.Application):
                 self.bridge.replace_scripts(scripts)
             await self.broadcast({"type": "status", "data": await self.dispatch("status", {})})
             return {"message": "脚本包已切换并生效", "plugin": result}
-        if action in ("service.restart", "service.restart.desktop"):
-            return await self.restart_backend()
+        if action in ("service.restart", "service.restart.desktop", "service.restart.clean"):
+            return await self.restart_backend(clean=action == "service.restart.clean")
         if action == "service.quit":
             if self.filter_installing:raise RuntimeError('请先完成或取消滤镜安装，再退出后台')
             if self.canvas_installing:raise RuntimeError('请先完成或取消画布组件安装，再退出后台')
@@ -1647,15 +1659,6 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
         await reuse(port, headless)
         return
     loop = asyncio.get_running_loop()
-    def warm_gradient(desktop, owner=None):
-        editor = getattr(app, 'gradient_editor', None)
-        if (not desktop or app.closing or app.updating or app.bridge.busy or app.operation_lock.locked()
-                or app.stability.active or not (editor or desktop.settings.get('gradient_direct_overlay'))):
-            return
-        if not editor:
-            from .gradient_editor import GradientEditor
-            app.gradient_editor = editor = GradientEditor(app)
-        editor.prewarm(desktop, owner)
 
     async def notification(action):
         try:
@@ -1753,9 +1756,6 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             await app.dispatch(mapping.get(action, "action.execute"), event_args if action in mapping else {**event_args,"name": action})
             if action=='menu.settings.save':
                 app.desktop._send_menu_event({'type':'menu.settings.result','epoch':event_args['menu_epoch'],'ok':True})
-            if action=='hold_begin' and app.desktop and app.desktop.hold_active and app.desktop.visible:
-                try:warm_gradient(app.desktop, app.desktop.target)
-                except Exception:logging.exception('Gradient standby initialization failed')
         except Exception as exc:
             logging.exception("Desktop action failed")
             if action=='menu.settings.save' and app.desktop:
@@ -1763,9 +1763,9 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             if action in ('gradient.offer','gradient.offer.fallback','gradient.open','gradient.effect.open','gradient.map.open') and app.desktop:
                 app.desktop._send_menu_event({'type':'gradient.open.failed','epoch':event_args.get('menu_epoch'),'message':str(exc)})
             if action in ('mask.preview.update','mask.preview.commit') and not getattr(app,'_mask_preview',None) and app.desktop:
-                app.desktop.event({'type':'mask.preview','active':False})
-            if action in ('quit','service.quit','service.restart') and os.name == 'nt' and app.tray:
-                title = '无法重启后台' if action == 'service.restart' else '无法退出后台'
+                app.desktop.event({'type':'mask.preview','active':False,'failed':True,'message':str(exc)})
+            if action in ('quit','service.quit','service.restart','service.restart.clean') and os.name == 'nt' and app.tray:
+                title = '无法重启后台' if action in ('service.restart', 'service.restart.clean') else '无法退出后台'
                 def _notify_quit_error(message=str(exc)):
                     try:
                         import ctypes
@@ -1787,8 +1787,22 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             try:await asyncio.wait_for(app.stop_event.wait(),10)
             except asyncio.TimeoutError:pass
     async def poll_status():
+        import ctypes as _ctypes
+        import gc as _gc
         import time as _time
+        from .com_worker import retire_stale_idle
+        def _trim_process_memory():
+            _gc.collect()
+            if os.name == "nt":
+                try:
+                    _ctypes.windll.kernel32.SetProcessWorkingSetSize(
+                        _ctypes.windll.kernel32.GetCurrentProcess(),
+                        _ctypes.c_size_t(-1), _ctypes.c_size_t(-1))
+                except Exception:
+                    pass
         started_at = _time.monotonic()
+        startup_trimmed = False
+        was_idle = False
         while not app.stop_event.is_set():
             app.status_wake.clear()
             if app.preferences.data.get("enabled", True):
@@ -1806,12 +1820,19 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
                 app.version_health.observe({'version':APP_VERSION, '_status_unavailable':True})
                 await app.broadcast({'type':'version-health','data':app.version_health.snapshot()})
             desktop=app.desktop
-            if _time.monotonic() - started_at >= 3.0:
-                try:warm_gradient(desktop)
-                except Exception:logging.exception('Gradient standby initialization failed')
+            editor = getattr(app, 'gradient_editor', None)
+            if editor is not None and not (desktop and desktop.visible):
+                try:editor.retire_idle_standby(45.0)
+                except Exception:logging.exception('Gradient standby idle cleanup failed')
+            try:await asyncio.to_thread(retire_stale_idle, 60.0)
+            except Exception:logging.exception('COM worker idle cleanup failed')
             manager_open = bool(app.control.process and app.control.process.poll() is None)
             idle=desktop and not desktop.photoshop_foreground and not desktop.visible and not app.clients and not manager_open and not (
                 app.bridge.busy or app.operation_lock.locked() or app.photoshop_launcher.active or app.stability.active)
+            if (idle and not was_idle) or (not startup_trimmed and _time.monotonic() - started_at >= 8.0 and not (desktop and desktop.visible)):
+                _trim_process_memory()
+                startup_trimmed = True
+            was_idle = bool(idle)
             try:
                 checking = app.extension_recovery.incident and not app.extension_recovery.attempted
                 await asyncio.wait_for(app.status_wake.wait(),15 if idle and not checking else 3)
@@ -1899,8 +1920,28 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             await asyncio.to_thread(close_glyph_worker)
         except Exception:
             logging.exception('Glyph worker cleanup failed')
+        try:
+            from .com_worker import close_idle
+            await asyncio.to_thread(close_idle)
+        except Exception:
+            logging.exception('COM worker cleanup failed')
         await app.photoshop_launcher.close()
         await app.bridge.close()
+        if app.restart_requested:
+            try:
+                from .clean_restart import cleanup_transient_state, terminate_lingering_app_helpers
+                pending = getattr(getattr(app.bridge, 'transport', None), 'pending', None)
+                has_pending = bool(pending and (pending.value or pending.error))
+                uxp_storage = getattr(getattr(app.bridge, 'transport', None), 'storage', None)
+                summary = await asyncio.to_thread(
+                    cleanup_transient_state, app.runtime, uxp_storage, has_pending_write=has_pending
+                )
+                killed = []
+                if os.name == 'nt' and getattr(sys, 'frozen', False):
+                    killed = await asyncio.to_thread(terminate_lingering_app_helpers, Path(sys.executable).parent)
+                logging.info('Clean restart teardown complete: %s lingering_helpers=%s', summary, killed)
+            except Exception:
+                logging.exception('Clean restart teardown failed')
     if app.restart_requested:
         return {'open_control': reopen_control, 'via_desktop': bool(getattr(app, 'restart_via_desktop', False))}
 
@@ -1924,9 +1965,13 @@ def cli():
     parser.add_argument("--open-control", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-desktop", action="store_true", help="禁用窗口、快捷键和托盘")
     parser.add_argument("--data-dir", type=Path, help="自定义设置、插件和日志存储目录")
+    parser.add_argument("--wait-pid", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("端口必须为 1–65535")
+    if args.wait_pid > 0 and args.wait_pid != os.getpid():
+        from .clean_restart import wait_for_pid_exit
+        wait_for_pid_exit(args.wait_pid, timeout=6.0)
     runtime = args.data_dir.resolve() if args.data_dir else runtime_dir()
     runtime.mkdir(parents=True, exist_ok=True)
     handler = logging.handlers.RotatingFileHandler(runtime / "service.log", maxBytes=1024*1024, backupCount=3, encoding="utf-8")
@@ -1937,10 +1982,11 @@ def cli():
             command = [sys.executable]
             if not getattr(sys, 'frozen', False):
                 command.append(str(ROOT / 'main.py'))
-            command.extend(['--port', str(args.port), '--data-dir', str(runtime)])
+            command.extend(['--port', str(args.port), '--data-dir', str(runtime), '--wait-pid', str(os.getpid())])
             if args.headless:command.append('--headless')
             if args.no_desktop:command.append('--no-desktop')
             if restart['open_control']:command.append('--open-control')
+            logging.shutdown()
             launched = False
             if restart.get('via_desktop') and os.name == 'nt':
                 from .process_integrity import launch_via_desktop_explorer

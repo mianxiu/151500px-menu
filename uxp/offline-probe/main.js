@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.266';
+const probeVersion = '0.3.268';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';

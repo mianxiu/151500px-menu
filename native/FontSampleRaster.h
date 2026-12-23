@@ -136,7 +136,7 @@ class FontSampleRaster {
         }
         const bool alias=indexed==exact.end() && index!=UINT32_MAX;
         const auto key=std::make_pair(name,alias);
-        if(draftFaces.size()>=2048 && !draftFaces.count(key))draftFaces.clear();
+        if(draftFaces.size()>=256 && !draftFaces.count(key))draftFaces.clear();
         auto [at,inserted]=draftFaces.try_emplace(key);
         auto& face=at->second;
         if(!inserted || name.empty())return face;
@@ -233,6 +233,17 @@ public:
     void warmup(HWND owner){
         if(owner)setPhotoshopOwner(owner);
         initialize();
+    }
+    void trimIdle(){
+        draftFaces.clear();
+        draftFormats.clear();
+        draftBrushes.clear();
+        inkTarget.Reset();
+        sampleInk.Reset();
+        sampleTarget.Reset();
+        sampleBitmap.Reset();
+        sampleWidth=0;
+        sampleHeight=0;
     }
     void setPhotoshopOwner(HWND owner){
         DWORD pid=0;

@@ -4,6 +4,15 @@ const {nativeSelectionProperty}=require('./layer-context.js');
 function createShapePaint(ps,session,capture,selectionContext,legacyPreview=false) {
   const batchMasks=createBatchMasks(ps,session,capture,selectionContext,legacyPreview);
   let cache=null,serial=0,catalog=[],catalogAt=0,catalogInfo={};
+  const revisionByKey=new Map();
+  function revisionFor(key,signature) {
+    const existing=revisionByKey.get(key);
+    if(existing && existing.signature===signature)return existing.revision;
+    const next=session+':'+(++serial);
+    if(revisionByKey.size>=64)revisionByKey.delete(revisionByKey.keys().next().value);
+    revisionByKey.set(key,{signature,revision:next});
+    return next;
+  }
   const clone=value=>JSON.parse(JSON.stringify(value));
   // Native menu serialization sorts keys. Preserve exact protected values
   // and array order while ignoring object insertion order across IPC.
@@ -126,7 +135,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     const selected=doc.activeLayers;
     if(ps.app.activeDocument.id!==doc.id || selected.length!==1 || selected[0].id!==id)
       return {available:false};
-    const signature=JSON.stringify({raw,color:documentColor(doc)}),revision=cache?.key===key && cache.signature===signature?cache.data.revision:session+':'+(++serial);
+    const signature=JSON.stringify({raw,color:documentColor(doc)}),revision=revisionFor(key,signature);
     const {fill,stroke}=decodePaint(doc,raw);
     // A live transaction needs only the frozen editor catalog. Refreshing
     // application-wide presets mid-drag adds unrelated host work, and cannot
@@ -1460,8 +1469,9 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     await stage('enter-modal');
     // Photoshop may recreate thrown errors across the native modal boundary,
     // dropping custom fields. Keep uncertainty outside that boundary.
-    let uncertain=false;
+    let uncertain=false,modalEntered=false;
     try {return await ps.core.executeAsModal(async context=>{
+      modalEntered=true;
       await stage('capture-target');
       if(context.isCancelled || Date.now()>request.expires_at_ms)throw Error('Cancelled or expired');
       const actual=await capture(),expected=request.target;
@@ -1648,6 +1658,9 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         await stage('commit-history');
         historyOpen=false;uncertain=true;
         await context.hostControl.resumeHistory(history,true);committed=true;uncertain=false;
+        if(!syncView && typeof ps.core.redrawDocument==='function') {
+          try { await ps.core.redrawDocument({documentID:doc.id}); } catch(_) {}
+        }
         return {count:1,verified:true,placement_moves:0,fill_kind:after.fill.kind,stroke_kind:after.stroke.kind,
           ...(after.mask?{mask:after.mask}:{}),...(previewStats?{preview:previewStats}:{}),selection_context:selectionContext()};
       } catch(error) {
@@ -1657,6 +1670,9 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           try {
             historyOpen=false;
             await context.hostControl.resumeHistory(history,false);cache=null;
+            if(!syncView && paintTouched && typeof ps.core.redrawDocument==='function') {
+              try { await ps.core.redrawDocument({documentID:doc.id}); } catch(_) {}
+            }
             await stage('verify-error-rollback');
             if(!await verifyRollback())uncertain=true;
           } catch(_) {uncertain=true;}
@@ -1667,6 +1683,12 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     } catch(error) {
       if(uncertain) {
         const result=Error(String(error));result.resultUnknown=true;throw result;
+      }
+      if(!modalEntered) {
+        const text=String(error);
+        const result=/modal/i.test(text)?Error('Photoshop 当前处于原生编辑或弹窗状态，请先按 Esc/Enter 退出后再调色'):error;
+        try { result.notExecuted=true; } catch(_) {}
+        throw result;
       }
       throw error;
     }
@@ -1833,8 +1855,9 @@ function createBatchMasks(ps,session,capture,selectionContext,legacyPreview) {
     validate(request.paint);const preview=request.command==='shape.preview';
     if(preview && (typeof ps.core.redrawDocument!=='function' || !io))throw Error('Batch live preview unavailable');
     let progressFrame=0;const progress=async(stage,done=0,total=0)=>{if(io?.progress)await io.progress(stage,done,total,progressFrame);};
-    let uncertain=false;
+    let uncertain=false,modalEntered=false;
     try {return await ps.core.executeAsModal(async context=>{
+      modalEntered=true;
       await progress('read');const prepared=await prepare(request),baseline={identity:prepared.identity,members:prepared.members};
       let applied=baseline.members.map(v=>clone(v.mask)),params=request.paint,seq=0,updates=0,changed=false,cancelled=false;
       let historyOpen=false,committed=false,history;const touched=new Set();

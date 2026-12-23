@@ -18,7 +18,7 @@ static Json graphicsInfo(){return Json{{"requested",renderMode},{"active",active
 static float pieFrameOpacity=0;
 static bool running=true,opened=false,contextMode=false,focusSearch=false;
 static bool allowed=false,capable=false,rightHide=false;
-static std::string document="连接中…",notice;
+static std::string document="连接中…",notice,interactionError;
 static int renderedHit=-1,pendingHit=-1;
 static bool stabilityInspection=false,stabilityObserveBusy=false;
 static int lastVisibleVertices=0;

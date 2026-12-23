@@ -816,7 +816,7 @@ class Panel {
         const bool paused=!flag({"settings","enabled"});
         const bool extInstalling=flag({"extension_install","active"}) || pending=="extensions.install_all";
         const auto recIssue=s({"extension_recovery","advice"});
-        const bool recRunning=flag({"extension_recovery","active"}) || pending=="recovery.reconnect" || pending=="recovery.force";
+        const bool recRunning=flag({"extension_recovery","active"}) || pending=="recovery.reconnect" || pending=="recovery.force" || pending=="service.restart.clean";
         const bool recHealthy=recIssue.empty() || recIssue=="ready" || recIssue=="waiting";
         if(!psRunning)confirmClosePsForInstall=false;
         std::string connection=t(paused?Label{"扩展已暂停","Extension paused"}:
@@ -869,17 +869,20 @@ class Panel {
                 }
                 ImGui::Spacing();
                 const bool canForceRecover=!recRunning && !extInstalling && !flag({"menu","visible"}) && !paused;
+                const bool canCleanRestart=!recRunning && !extInstalling && !flag({"menu","visible"}) && canQuit() && draft.empty();
                 primaryAction(active?Label{"打开 Photoshop","Open Photoshop"}:starting?Label{"正在启动…","Starting…"}:
                     Label{"启动 Photoshop","Start Photoshop"},"photoshop.start",canOpenOrStartPhotoshop() && !extInstalling);
-                ImGui::SameLine();
+                continueRow(t({"一键强制恢复","Force Recover"}));
                 if(!recHealthy && !paused)
                     primaryAction({"一键强制恢复","Force Recover"},"recovery.force",canForceRecover);
                 else
                     action({"一键强制恢复","Force Recover"},"recovery.force",canForceRecover);
-                ImGui::SameLine();
+                continueRow(t({"彻底重启后台","Clean Restart"}));
+                action({"彻底重启后台","Clean Restart"},"service.restart.clean",canCleanRestart);
+                continueRow(t(paused?Label{"恢复扩展","Resume"}:Label{"暂停扩展","Pause"}));
                 if(paused)primaryAction({"恢复扩展","Resume"},"settings.patch",draft.empty(),{{"settings",{{"enabled",true}}}});
                 else action({"暂停扩展","Pause"},"settings.patch",draft.empty(),{{"settings",{{"enabled",false}}}});
-                ImGui::SameLine();
+                continueRow(t({"退出后台","Quit"}));
                 action({"退出后台","Quit"},"service.quit",canQuit() && !extInstalling);
             });
 

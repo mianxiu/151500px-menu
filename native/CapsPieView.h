@@ -477,12 +477,14 @@ static void drawFooter(const std::vector<std::string>& messages,float y,bool avo
         auto extent=measure(text);width=std::max(width,extent.x);
         height+=extent.y+(lines.empty()?0:gap);lines.push_back(text);
     }
+    settingsButtonBounds={};
     if(settings){
         const float iconX=lines.empty()
             ?std::clamp(pieCenter.x-side*.5f,pos.x+8*scale,std::max(pos.x+8*scale,pos.x+size.x-side-8*scale))
             :std::min(std::max(pos.x+8*scale,pieCenter.x-(width+2*padding)*.5f)+width+2*padding,right)+padding;
         const float iconY=std::min(y,pos.y+size.y-std::max(lines.empty()?side:height+2*padding,side)-8*scale);
         ImGui::SetCursorScreenPos({roundf(iconX),roundf(iconY)});
+        settingsButtonBounds={LONG(roundf(iconX)),LONG(roundf(iconY)),LONG(roundf(iconX+side)),LONG(roundf(iconY+side))};
         globalSettings.draw(scale);
     }
     if(lines.empty()){footerBounds={};return;}
@@ -894,6 +896,7 @@ static void drawPie() {
     if(shapeEditor.ready() && shapeEditor.copyFailed)messages.push_back("剪贴板暂时不可用，未复制颜色");
     if(!taskRecovery.empty())messages.push_back(taskRecovery);
     else if(taskHasResult && taskFailed)messages.push_back(taskStatus()+(!taskError.empty()?"\n"+taskError:""));
+    else if(!interactionError.empty())messages.push_back(interactionError);
     float clearFooter=pieCenter.y+116.f*scale;
     if(!editing){
         for(const RECT* group:{&holdRows[1],&capsRows[0],&capsRows[9],&capsRows[10]}){
@@ -907,6 +910,7 @@ static void drawPie() {
     const bool showTip=!pieAnimating && !holdFinished && !inputFocused && !ImGui::IsAnyItemActive() && (ownEditorTip || canExecute());
     const int displayed=!preview.empty()?(showTip?tipAction:-1):hoverTip.update(tipAction,tipFamily(tipAction),GetTickCount64(),tipGapAt(hoverTip.shown,cursor),showTip);
     if(displayed>=0)drawActionTip(displayed);else tipVisual.reset();
+    syncShapeCanvasSample();
 }
 static void drawBusyFeedback() {
     hoverTip.reset();tipVisual.reset();

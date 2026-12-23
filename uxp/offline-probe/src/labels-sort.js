@@ -659,8 +659,16 @@ function createCapsActions(ps,session,capture,selectionContext,readNativeTree,ca
       if(selected.length!==actual.layer_ids.length)throw Error('Smart object target missing');
       const parent=selected[0].parent;
       if(selected.some(l=>l.parent!==parent))throw Error('请在同一父组内选择要转换的图层');
-      if(selected.length===1 && selected[0].layer.kind===k.SMARTOBJECT)
-        return {verified:true,unchanged:true,count:1,command:'convertSmartObject',selection_context:readFeedback()};
+      let hadMaskOnSmart=false;
+      if(selected.length===1 && selected[0].layer.kind===k.SMARTOBJECT){
+        const info=await ps.action.batchPlay([
+          {_obj:'get',_target:[{_ref:'property',_property:'hasUserMask'},{_ref:'layer',_id:selected[0].id},{_ref:'document',_id:doc.id}],_options:{dialogOptions:'silent'}},
+          {_obj:'get',_target:[{_ref:'property',_property:'hasVectorMask'},{_ref:'layer',_id:selected[0].id},{_ref:'document',_id:doc.id}],_options:{dialogOptions:'silent'}},
+        ],{});
+        hadMaskOnSmart=info[0]?.hasUserMask===true || info[1]?.hasVectorMask===true;
+        if(!hadMaskOnSmart)
+          return {verified:true,unchanged:true,count:1,command:'convertSmartObject',selection_context:readFeedback()};
+      }
       const removed=new Set();
       function packed(l){removed.add(l.id);if(l.kind===k.GROUP)for(const child of l.layers)packed(child);}
       for(const item of selected)packed(item.layer);
@@ -672,6 +680,7 @@ function createCapsActions(ps,session,capture,selectionContext,readNativeTree,ca
         if(results.some(v=>v._obj==='error'))throw Error('Photoshop 拒绝转换智能对象');
         const after=await capture(),now=tree(doc.layers),made=now.find(l=>l.id===after.active_layer_id);
         if(after.document_id!==actual.document_id || after.layer_ids.length!==1 || !made || made.layer.kind!==k.SMARTOBJECT || made.parent!==parent ||
+           (hadMaskOnSmart && made.id===selected[0].id) ||
            JSON.stringify(now.filter(l=>l.id!==made.id).map(l=>[l.id,l.parent]))!==JSON.stringify(unchanged))
           throw Error('智能对象类型／选择／原图层顺序读回不符，已回滚');
         const selection=readFeedback();

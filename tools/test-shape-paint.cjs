@@ -167,6 +167,24 @@ async function main(){
  const priorRollbacks=rollbacks;await assert.rejects(api.setLabel(r),/回滚/);assert.equal(rollbacks,priorRollbacks+1);assert.equal(fill._obj,'patternLayer');
  mismatch=false;data=await inspect();r=request(data);r.paint.fill={kind:'solid',enabled:true,rgb:[20,40,60]};mismatch='armed';rollbackFailure=true;
  await assert.rejects(api.setLabel(r),e=>e.resultUnknown===true);assert.equal(rollbacks,priorRollbacks+2);
+ // Stable per-layer revision across cache=null / rollback when layer state is unchanged,
+ // plus post-commit redrawDocument and modal-state notExecuted reporting.
+ mismatch=false;rollbackFailure=false;
+ let redraws=0;ps.core.redrawDocument=async()=>{redraws++;};
+ fill={_obj:'solidColorLayer',color:{_obj:'RGBColor',red:15,grain:25,blue:35}};
+ data=await inspect();const stableRev=data.revision;
+ r=request(data);r.paint.mask={feather:12,density:50};maskSetFailure=true;
+ await assert.rejects(api.setLabel(r),/mask setter refused/);maskSetFailure=false;
+ r=request(data);r.paint.fill={kind:'solid',enabled:true,rgb:[45,55,65]};
+ const beforeRedraws=redraws;
+ assert.equal((await api.setLabel(r)).verified,true);
+ assert.equal(redraws,beforeRedraws+1);
+ assert.equal(stableRev,data.revision);
+ const origModal=ps.core.executeAsModal;
+ ps.core.executeAsModal=async()=>{throw Error('Photoshop is currently in a modal state');};
+ data=await inspect();r=request(data);r.paint.fill.rgb=[99,88,77];
+ await assert.rejects(api.setLabel(r),e=>e.notExecuted===true && /原生编辑|弹窗/.test(e.message));
+ ps.core.executeAsModal=origModal;
  console.log('PASS shape: cached targeted gets; vector/RGB/lock/multi/revision identity; one history; solid/gradient/pattern; preserved stroke/alpha; rollback and unknown never replay');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

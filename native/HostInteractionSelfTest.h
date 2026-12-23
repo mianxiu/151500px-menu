@@ -3349,6 +3349,27 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     if(screenSampleCaptured(window,window))throw std::runtime_error("Ordinary editor capture accepted as screen sample");
     ReleaseCapture();
     if(!beginShapeEyedrop())throw std::runtime_error("Eyedropper did not arm");
+    // Transparent space inside the menu window must NOT count as a menu surface,
+    // so auto canvas sampling works right up to the visible color panel edge.
+    const POINT panelInside{(shapeEditor.bounds.left+shapeEditor.bounds.right)/2,(shapeEditor.bounds.top+shapeEditor.bounds.bottom)/2};
+    const POINT pieInside{LONG(pieCenter.x),LONG(pieCenter.y)};
+    RECT menuWinRect{};GetWindowRect(window,&menuWinRect);
+    const POINT glassCorner{menuWinRect.left+4,menuWinRect.bottom-4};
+    if(!shapeMenuSurfaceHit(panelInside) || !shapeMenuSurfaceHit(pieInside) || shapeMenuSurfaceHit(glassCorner))
+        throw std::runtime_error("shapeMenuSurfaceHit misclassified visible controls vs transparent backdrop");
+    {
+        // Failed mask.preview must clear lastPreview, degrade livePreview to draft-only,
+        // and surface interactionError without corrupting taskFailed/taskHasResult.
+        const bool savedLive=shapeEditor.livePreview,savedDraft=shapeDraftOnly,savedPreview=maskPreviewStarted;
+        const auto savedLast=shapeEditor.lastPreview;const auto savedErr=interactionError;
+        maskPreviewStarted=true;shapeEditor.lastPreview=shapeEditor.draft;
+        accept({{"type","mask.preview"},{"active",false},{"failed",true},{"message","实时预览暂不可用"}});
+        if(maskPreviewStarted || !shapeEditor.lastPreview.is_null() || shapeEditor.livePreview || !shapeDraftOnly ||
+           interactionError!="实时预览暂不可用" || taskFailed || taskHasResult)
+            throw std::runtime_error("Failed mask.preview did not degrade cleanly or corrupted task state");
+        shapeEditor.livePreview=savedLive;shapeDraftOnly=savedDraft;maskPreviewStarted=savedPreview;
+        shapeEditor.lastPreview=savedLast;interactionError=savedErr;
+    }
     pointer(pieCenter.x,pieCenter.y);if(!shapePanelOpen)throw std::runtime_error("Sampling collapsed editor");
     // A memory DC is not used: read an actual visible pixel, then compare the consumed click.
     POINT pixelPoint{10,10};ClientToScreen(window,&pixelPoint);

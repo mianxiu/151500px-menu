@@ -554,7 +554,8 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if(menuToolsVisible() && (msg==WM_LBUTTONUP || msg==WM_CAPTURECHANGED))menuTools.finishTableColumnDrag();
     const bool inspection=msg==WM_APP+11 || msg==WM_APP+18 || msg==WM_APP+19 || msg==WM_APP+24 ||
         msg==WM_APP+27 || msg==WM_APP+28 || msg==WM_APP+29 || msg==WM_APP+36;
-    if((msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST) || (msg>=WM_KEYFIRST && msg<=WM_KEYLAST) ||
+    if((msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST) || msg==WM_MOUSELEAVE ||
+       (msg>=WM_KEYFIRST && msg<=WM_KEYLAST) ||
        (msg>=WM_IME_STARTCOMPOSITION && msg<=WM_IME_COMPOSITION)){
         frameDirty=true;
         inputAnimationUntil=GetTickCount64()+120;

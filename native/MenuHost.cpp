@@ -198,6 +198,7 @@ static void resetMenu() {
         RemovePropW(window,shapeExitMax);
     }
     hoverTip.reset();tipVisual.reset();
+    interactionError.clear();
     busyFeedback=taskBusy;
     retainTypesetOnCompletion=false;
     feedbackStarted=0;

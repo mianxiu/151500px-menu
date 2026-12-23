@@ -291,6 +291,7 @@ class GradientEditor:
         self.app = app
         self.process = None
         self.standby = None
+        self.standby_at = 0.0
         self.hwnd = None
         self.reader = None
         self.window = None
@@ -582,6 +583,7 @@ class GradientEditor:
         if self.standby:
             key, pending = self.standby
             self.standby = None
+            self.standby_at = 0.0
             if key == self.window_key(desktop, owner) and self.usable_window(pending):
                 warmup = pending
             else:
@@ -625,6 +627,7 @@ class GradientEditor:
             if self.standby:
                 self.standby[1].add_done_callback(self.discard_window)
                 self.standby = None
+                self.standby_at = 0.0
             return
         if not legacy and self.shared_offer_enabled(desktop):
             return
@@ -638,14 +641,28 @@ class GradientEditor:
             if self.standby and not desktop.gui.IsWindow(self.standby[0][0]):
                 self.standby[1].add_done_callback(self.discard_window)
                 self.standby = None
+                self.standby_at = 0.0
             return
         key = self.window_key(desktop, owner)
         if self.standby:
             previous, pending = self.standby
             if previous == key and self.usable_window(pending):
+                self.standby_at = time.monotonic()
                 return
             pending.add_done_callback(self.discard_window)
         self.standby = key, asyncio.create_task(self.prepare_window(desktop, owner))
+        self.standby_at = time.monotonic()
+
+    def retire_idle_standby(self, max_idle=45.0):
+        if not self.standby or self.lock.locked() or (self.process and self.process.returncode is None):
+            return False
+        if time.monotonic() - self.standby_at < max_idle:
+            return False
+        _, pending = self.standby
+        self.standby = None
+        self.standby_at = 0.0
+        pending.add_done_callback(self.discard_window)
+        return True
 
     def _offer_event(self, desktop, epoch, channel):
         status = self.app.bridge._status_snapshot()
@@ -678,6 +695,7 @@ class GradientEditor:
                 if self.standby:
                     self.standby[1].add_done_callback(self.discard_window)
                     self.standby = None
+                    self.standby_at = 0.0
                 return
             if not current():
                 return
@@ -1949,6 +1967,7 @@ class GradientEditor:
         if self.standby:
             _, warmup = self.standby
             self.standby = None
+            self.standby_at = 0.0
             await asyncio.gather(warmup, return_exceptions=True)
             self.discard_window(warmup)
         if self.preview:

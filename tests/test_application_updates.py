@@ -70,7 +70,9 @@ class UpdateValidationTests(unittest.TestCase):
                     raise HTTPError(url,404,'gone',{},None)
                 file.write(b'zip')
                 return digest
-            with patch.object(updater,'_open_url',return_value=stream) as read, \
+            with patch('backend.application_updates.has_configured_proxy',return_value=False), \
+                 patch('backend.application_updates.local_https_proxy',return_value=False), \
+                 patch.object(updater,'_open_url',return_value=stream) as read, \
                  patch.object(updater,'_transfer',side_effect=transfer), \
                  patch.object(updates,'unpack_package',return_value={'version':'0.4.121'}) as unpack:
                 updater.download()
@@ -157,6 +159,7 @@ class UpdateValidationTests(unittest.TestCase):
                     self.assertEqual(path.read_bytes(),body)
 
     def test_dual_route_does_not_trust_a_mirror_checksum(self):
+        from backend.application_updates import API_TAG
         with tempfile.TemporaryDirectory() as directory:
             updater=ApplicationUpdates(directory,'0.4.119')
             cached=select_release(release(),updater.current)
@@ -164,8 +167,9 @@ class UpdateValidationTests(unittest.TestCase):
             with patch('backend.application_updates.local_https_proxy',return_value=True), \
                  patch.object(updater,'_open_url',side_effect=TimeoutError) as calls:
                 with self.assertRaises(TimeoutError):updater.download()
-            self.assertEqual([(c.args[0].full_url,c.kwargs['direct']) for c in calls.call_args_list],
-                [(cached['checksum']['url'],False),(cached['checksum']['url'],True)])
+            self.assertEqual([(c.args[0].full_url,c.kwargs['extra_hosts'],c.kwargs['direct']) for c in calls.call_args_list],
+                [(cached['checksum']['url'],(),False),(cached['checksum']['url'],(),True),
+                 (API_TAG+cached['tag'],(),False),(API_TAG+cached['tag'],(),True)])
             self.assertNotIn('staged',updater.data)
 
     def test_resume_requires_exact_range_and_digest_or_restarts_full(self):
@@ -305,7 +309,8 @@ class UpdateValidationTests(unittest.TestCase):
                 destination.write_bytes(b'test')
                 received.set()
                 return 'b'*64
-            with patch.object(updater,'fetch',side_effect=fetch), \
+            with patch('backend.application_updates.has_configured_proxy',return_value=False), \
+                 patch.object(updater,'fetch',side_effect=fetch), \
                  patch('backend.application_updates.unpack_package') as unpack:
                 with self.assertRaisesRegex(ValueError,'摘要与 SHA256'):updater.download()
                 unpack.assert_not_called()
@@ -313,6 +318,7 @@ class UpdateValidationTests(unittest.TestCase):
             self.assertNotIn('staged',updater.data)
 
     def test_mirror_or_old_metadata_cannot_authorize_its_own_checksum(self):
+        from backend.application_updates import API_TAG
         with tempfile.TemporaryDirectory() as directory:
             updater=ApplicationUpdates(directory,'0.4.119')
             cached=select_release(release(),updater.current)
@@ -321,9 +327,8 @@ class UpdateValidationTests(unittest.TestCase):
             with patch('backend.application_updates.local_https_proxy',return_value=False), \
                  patch.object(updater,'_open_url',side_effect=TimeoutError) as opening,patch.object(updater,'fetch') as fetch:
                 with self.assertRaises(TimeoutError):updater.download()
-                opening.assert_called_once()
-                self.assertEqual(opening.call_args.args[0].full_url,cached['checksum']['url'])
-                self.assertEqual(opening.call_args.kwargs['extra_hosts'],())
+                self.assertEqual([(c.args[0].full_url,c.kwargs['extra_hosts']) for c in opening.call_args_list],
+                    [(cached['checksum']['url'],()),(API_TAG+cached['tag'],())])
                 fetch.assert_not_called()
             self.assertNotIn('staged',updater.data)
 
@@ -396,7 +401,8 @@ class UpdateValidationTests(unittest.TestCase):
             partial=[io.BytesIO(b'{"id":') for _ in range(2)]
             for response in partial:response.headers={'Content-Length':'500'}
             mirror=io.BytesIO(json.dumps(release()).encode())
-            with patch.object(updater,'_open_url',side_effect=[*partial,mirror]) as fetch:
+            with patch('backend.application_updates.local_https_proxy',return_value=False), \
+                 patch.object(updater,'_open_url',side_effect=[*partial,mirror]) as fetch:
                 updater.check()
             self.assertEqual(fetch.call_count,3)
             self.assertEqual(updater.snapshot()['phase'],'available')
@@ -743,7 +749,8 @@ class UpdateAsyncTests(unittest.IsolatedAsyncioTestCase):
                     raise URLError('blocked direct')
                 return good_manifest
 
-            with patch('backend.application_updates.opener', return_value=SimpleNamespace(open=fake_open)):
+            with patch('backend.application_updates.local_https_proxy',return_value=False), \
+                 patch('backend.application_updates.opener', return_value=SimpleNamespace(open=fake_open)):
                 updater.check()
             self.assertEqual(updater.snapshot()['phase'], 'available')
             self.assertTrue(called_urls[-1].startswith(MIRRORS[0]))
@@ -789,4 +796,129 @@ class UpdateAsyncTests(unittest.IsolatedAsyncioTestCase):
         # Live WinHTTP call must not crash or fail with ctypes pointer truncation on x64 Windows.
         res = _resolve_windows_pac_proxy(API)
         self.assertTrue(res is None or isinstance(res, dict))
+
+    def test_configured_proxy_prefers_official_and_direct_prefers_mirrors(self):
+        import backend.application_updates as updates
+        for proxied in (True, False):
+            with self.subTest(proxied=proxied), tempfile.TemporaryDirectory() as directory:
+                updater = ApplicationUpdates(directory, '0.4.119')
+                verified = select_release(release(), updater.current)
+                verified.update(official_metadata=True)
+                digest = hashlib.sha256(b'zip').hexdigest()
+                verified['asset']['digest'] = 'sha256:' + digest
+                updater.change(release=verified)
+                seen_mirror_first = []
+                def fake_fetch(item, destination=None, *, mirror_first=False):
+                    seen_mirror_first.append(mirror_first)
+                    if destination is None:
+                        return (digest + '  ' + verified['asset']['name'] + '\n').encode()
+                    destination.write_bytes(b'zip')
+                    return digest
+                with patch('backend.application_updates.has_configured_proxy', return_value=proxied), \
+                     patch.object(updater, 'fetch', side_effect=fake_fetch), \
+                     patch.object(updates, 'unpack_package', return_value={'version': '0.4.120', 'sha256': digest, 'folder': directory}):
+                    updater.download()
+                self.assertEqual(seen_mirror_first, [not proxied, not proxied])
+
+    def test_slow_mirrors_fallback_to_fastest_mirror_when_direct_official_fails(self):
+        import backend.application_updates as updates
+        body = b'0123456789' * 4
+        digest = hashlib.sha256(body).hexdigest()
+        url = release_url('v0.4.120', 'pkg.zip')
+        item = {'url': url, 'size': len(body), 'digest': 'sha256:' + digest}
+        with tempfile.TemporaryDirectory() as directory:
+            updater = ApplicationUpdates(directory)
+            path = Path(directory) / 'pkg.zip'
+            calls = []
+            def fake_transfer(req_url, req_item, file, hosts, label, allow_stall_switch):
+                calls.append((req_url, allow_stall_switch, file.tell()))
+                if len(calls) == 1:
+                    file.write(body[:10])
+                    updater.speed_bps = 120 * 1024
+                    raise TimeoutError('slow mirror 1')
+                if len(calls) == 2:
+                    file.write(body[10:15])
+                    updater.speed_bps = 60 * 1024
+                    raise TimeoutError('slow mirror 2')
+                if len(calls) == 3:
+                    raise TimeoutError('official direct timed out')
+                self.assertFalse(allow_stall_switch)
+                file.write(body[file.tell():])
+                return digest
+            with patch.object(updater, '_transfer', side_effect=fake_transfer):
+                self.assertEqual(updater.fetch(item, path, mirror_first=True), digest)
+            self.assertEqual(path.read_bytes(), body)
+            self.assertEqual(len(calls), 4)
+            # Final fallback resumes on the faster mirror (MIRRORS[0]) without stall switch.
+            self.assertTrue(calls[-1][0].startswith(updates.MIRRORS[0]))
+            self.assertFalse(calls[-1][1])
+            self.assertEqual(calls[-1][2], 15)
+
+    def test_mirror_subdomain_redirect_allowed_and_foreign_rejected(self):
+        handler = ReleaseRedirects(extra_hosts=('gh-proxy.org',))
+        req = Request(API)
+        self.assertEqual(
+            handler.redirect_request(req, None, 302, '', {}, 'https://edge.gh-proxy.org/pkg.zip').full_url,
+            'https://edge.gh-proxy.org/pkg.zip',
+        )
+        for bad in ('https://evil-gh-proxy.org/pkg.zip', 'https://evil.example/pkg.zip', 'http://edge.gh-proxy.org/pkg.zip'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                handler.redirect_request(req, None, 302, '', {}, bad)
+
+    def test_check_retries_api_direct_when_local_proxy_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            updater = ApplicationUpdates(directory, '0.4.119')
+            stream = io.BytesIO(json.dumps(release()).encode())
+            stream.headers = {'ETag': '"v1"'}
+            calls = []
+            def fake_open(req, *, timeout, extra_hosts=(), direct=False):
+                calls.append((req.full_url, extra_hosts, direct))
+                if not direct:
+                    raise TimeoutError('local proxy stalled')
+                return stream
+            with patch('backend.application_updates.local_https_proxy', return_value=True), \
+                 patch.object(updater, '_open_url', side_effect=fake_open):
+                updater.check()
+            self.assertEqual(calls, [(API, (), False), (API, (), True)])
+            self.assertTrue(updater.data['release']['official_metadata'])
+
+    def test_mirror_manifest_verified_via_official_api_tag_when_github_com_blocked(self):
+        import backend.application_updates as updates
+        payload = b'official-release-zip'
+        pkg_sha = hashlib.sha256(payload).hexdigest()
+        sha_body = (pkg_sha + '  151500px-menu-Backend-0.4.120.zip\n').encode()
+        sha_digest = 'sha256:' + hashlib.sha256(sha_body).hexdigest()
+        official_doc = release('0.4.120')
+        official_doc['assets'][0]['size'] = len(payload)
+        official_doc['assets'][0]['digest'] = 'sha256:' + pkg_sha
+        official_doc['assets'][1]['size'] = len(sha_body)
+        official_doc['assets'][1]['digest'] = sha_digest
+        mirror_cached = select_release(official_doc, '0.4.119')
+        mirror_cached['official_metadata'] = False
+        mirror_cached['asset']['digest'] = None
+        mirror_cached['checksum']['digest'] = None
+        with tempfile.TemporaryDirectory() as directory:
+            updater = ApplicationUpdates(directory, '0.4.119')
+            updater.change(release=mirror_cached)
+            opened = []
+            def fake_open(req, *, timeout, extra_hosts=(), direct=False):
+                opened.append((req.full_url, extra_hosts))
+                if req.full_url == mirror_cached['checksum']['url']:
+                    raise TimeoutError('github.com direct blocked')
+                if req.full_url == updates.API_TAG + 'v0.4.120':
+                    s = io.BytesIO(json.dumps(official_doc).encode()); s.headers = {}
+                    return s
+                if req.full_url.startswith(updates.MIRRORS[0]) and req.full_url.endswith('.sha256'):
+                    return io.BytesIO(sha_body)
+                if req.full_url.startswith(updates.MIRRORS[0]) and req.full_url.endswith('.zip'):
+                    return io.BytesIO(payload)
+                raise TimeoutError('unexpected url ' + req.full_url)
+            with patch('backend.application_updates.has_configured_proxy', return_value=False), \
+                 patch('backend.application_updates.local_https_proxy', return_value=False), \
+                 patch.object(updater, '_open_url', side_effect=fake_open), \
+                 patch.object(updates, 'unpack_package', side_effect=lambda pkg, folder, ver, sha: {'version': ver, 'sha256': sha, 'folder': str(folder)}):
+                updater.download()
+            self.assertEqual(updater.snapshot()['phase'], 'ready')
+            self.assertIn((updates.API_TAG + 'v0.4.120', ()), opened)
+
 

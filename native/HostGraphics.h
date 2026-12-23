@@ -46,6 +46,29 @@ static bool createDevice(HWND hwnd) {
     if(!menuShadow::create(device))std::cerr<<"Shadow atlas unavailable; drawing menu without shadows\n";
     return true;
 }
+static void trimIdleMemory() {
+    if(!device || !window || IsWindowVisible(window))return;
+    canvasGlyphTarget.reset();
+    menuTools.trimIdle();
+    if(!gradientWindow && !managerAppearance){
+        RECT rect{};
+        if(GetClientRect(window,&rect)){
+            const LONG maxW=std::max<LONG>(1,LONG(720.f*scale));
+            const LONG maxH=std::max<LONG>(1,LONG(560.f*scale));
+            if(rect.right>maxW || rect.bottom>maxH){
+                const int compactW=std::max<int>(1,int(std::lround(360.f*scale)));
+                const int compactH=std::max<int>(1,int(std::lround(300.f*scale)));
+                SetWindowPos(window,nullptr,0,0,compactW,compactH,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+                resizeTargets(UINT(compactW),UINT(compactH));
+            }
+        }
+    }
+    IDXGIDevice3* dxgi3=nullptr;
+    if(SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi3)))){
+        dxgi3->Trim();
+        dxgi3->Release();
+    }
+}
 static void releaseDevice() {
     menuShadow::release();
     canvasGlyphTarget.reset();

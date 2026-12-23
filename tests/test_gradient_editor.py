@@ -2132,6 +2132,23 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         replacement.stdin.close.assert_called_once_with()
 
+    async def test_retire_idle_standby_closes_only_after_idle_timeout(self):
+        editor = GradientEditor(None)
+        pending = SimpleNamespace(stdin=Mock(), returncode=None)
+        desktop = SimpleNamespace(settings={'gradient_direct_overlay':True}, hwnd=3, visible=False,
+                                  gui=SimpleNamespace(GetForegroundWindow=lambda:11), _workspace_root=lambda hwnd:hwnd)
+        editor.window_key = lambda desktop, owner:(owner, desktop.hwnd)
+        editor.prepare_window = AsyncMock(return_value=(pending, 21))
+        editor.prewarm(desktop, 11)
+        await editor.standby[1]
+        self.assertFalse(editor.retire_idle_standby(60.0))
+        self.assertIsNotNone(editor.standby)
+        pending.stdin.close.assert_not_called()
+        self.assertTrue(editor.retire_idle_standby(0.0))
+        self.assertIsNone(editor.standby)
+        await asyncio.sleep(0)
+        pending.stdin.close.assert_called_once_with()
+
     async def test_focus_loss_keeps_window_after_verified_rollback(self):
         editor=GradientEditor(None)
         editor.hwnd=1

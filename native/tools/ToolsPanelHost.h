@@ -57,7 +57,7 @@ struct MenuToolsPanel {
         int lastDrawFrame=-1;
     };
     FontSampleRaster fontRaster;
-    static constexpr size_t fontSampleLimit=1024;
+    static constexpr size_t fontSampleLimit=160;
     struct FontCatalogCache {
         std::string session;
         std::vector<FontFace> fonts;
@@ -706,6 +706,12 @@ struct MenuToolsPanel {
     void toggleMaximized();
 
     void clearDeviceCache(){closeFontSamples();fontSamples.clear();fontSampleUseSerial=0;fontSampleDevice=nullptr;}
+    void trimIdle(){
+        if(active || opening)return;
+        clearDeviceCache();
+        fontRaster.trimIdle();
+        fontSampleWork().trimIdle();
+    }
     void reset(){
         editorColors.discard();closeFontSamples();clearPreview();clearProof();
         auto keepRaster=std::move(fontRaster);

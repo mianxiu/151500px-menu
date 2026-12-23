@@ -11,6 +11,7 @@ import time
 
 _MAX = 32 * 1024 * 1024
 _idle = {}
+_idle_at = {}
 _lock = threading.Lock()
 
 
@@ -192,8 +193,22 @@ def close_idle():
     with _lock:
         children = list(_idle.values())
         _idle.clear()
+        _idle_at.clear()
     for child in children:
         _retire(child)
+
+
+def retire_stale_idle(max_idle=60.0):
+    now = time.monotonic()
+    stale = []
+    with _lock:
+        for channel in list(_idle):
+            if now - _idle_at.get(channel, 0.0) >= max_idle:
+                stale.append(_idle.pop(channel))
+                _idle_at.pop(channel, None)
+    for child in stale:
+        _retire(child)
+    return len(stale)
 
 
 def prewarm():
@@ -202,6 +217,7 @@ def prewarm():
         if 'native' not in _idle:
             try:
                 _idle['native'] = _launch()
+                _idle_at['native'] = time.monotonic()
             except OSError:
                 logging.warning('Photoshop COM worker prewarm unavailable')
 
@@ -237,6 +253,7 @@ class IsolatedApplication:
             raise RuntimeError('无法核对 Photoshop 进程')
         with _lock:
             child = _idle.pop(self.channel, None)
+            _idle_at.pop(self.channel, None)
         if child and child.poll() is not None:
             _retire(child)
             child = None
@@ -306,5 +323,6 @@ class IsolatedApplication:
                 with _lock:
                     if self.channel not in _idle:
                         _idle[self.channel] = self.child
+                        _idle_at[self.channel] = time.monotonic()
                         return
         _retire(self.child)

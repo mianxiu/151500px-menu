@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from backend.com_call import ComCall
 from backend.com_worker import (IsolatedApplication, NativeDiagnostics, _receive,
-                                _send, _serve, close_idle)
+                                _send, _serve, close_idle, retire_stale_idle)
 from backend.legacy_preview import UnconfirmedNativeReturn
 from backend.uxp_bridge import menu_gradient_view
 
@@ -135,6 +135,16 @@ class WorkerTests(unittest.TestCase):
         diag.phase='disk'
         diag.failed(PermissionError())
         self.assertEqual(diag.phase,'disk')
+
+    def test_retire_stale_idle_reaps_only_expired_workers(self):
+        call=ComCall.isolated('native',17)
+        child=call.worker.child
+        self.assertEqual(call.submit(lambda host:host.DoJavaScript('ok')).result(3),str(child.pid)+'ok')
+        self.assertEqual(retire_stale_idle(60.0),0)
+        self.assertIsNone(child.poll())
+        self.assertEqual(retire_stale_idle(0.0),1)
+        child.wait(3)
+        self.assertIsNotNone(child.poll())
 
 
 class MenuRouteTests(unittest.TestCase):

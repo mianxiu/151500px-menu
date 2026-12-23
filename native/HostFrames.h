@@ -35,6 +35,8 @@ static void stopSharedMapPipe();
 static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) {
     int frames=0;
     LPARAM presentedEpoch=0;
+    ULONGLONG hiddenSince=0;
+    bool idleTrimmed=false;
     std::string scannedDocument,scannedNotice,scannedTask,scannedSearch,scannedGradientMessage;
     decltype(shortcuts) scannedShortcuts{};
     const auto requireChangedText=[](std::string& previous,const std::string& current){
@@ -109,8 +111,30 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
             // Preserve an acquired slot if a hide arrived during the wait.
             // Dropping it without Present can strand the next reopen.
             if ((!IsWindowVisible(window) || gradientWindow && IsIconic(window)) && !selfTest) {
-                frameDirty=true;WaitMessage();continue;
+                frameDirty=true;
+                if(!idleTrimmed && !gradientWindow && !menuToolsVisible()){
+                    if(!hiddenSince)hiddenSince=GetTickCount64();
+                    const ULONGLONG elapsed=GetTickCount64()-hiddenSince;
+                    if(elapsed>=20000){
+                        trimIdleMemory();
+                        // If dynamic text/typeset sessions expanded the RGBA32 font atlas
+                        // beyond 1024x1024, compact it back to the lightweight baseline.
+                        if(io.Fonts->TexData && (int64_t(io.Fonts->TexData->Width)*io.Fonts->TexData->Height)>=2048LL*1024LL){
+                            ImGui_ImplDX11_InvalidateDeviceObjects();
+                            fontAtlas.load();
+                            prepareRendererResources();
+                        }
+                        idleTrimmed=true;
+                        WaitMessage();
+                    }else{
+                        MsgWaitForMultipleObjectsEx(0,nullptr,DWORD(20000-elapsed),QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+                    }
+                    continue;
+                }
+                WaitMessage();continue;
             }
+            hiddenSince=0;
+            idleTrimmed=false;
             if(!selfTest && !frameDirty && !activeAnimation()){
                 // Debounced controls and the caret can advance without more input.
                 const bool shapeHoverWaiting=shapeDirectHoverSince && !gradientOffered && !gradientOfferFailed &&

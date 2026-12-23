@@ -1874,6 +1874,7 @@ class Desktop:
     def _monitor(self):
         next_icon_refresh = 0
         next_host_check = 0
+        was_photoshop_foreground = False
         delay=.1
         while not self.stop.is_set():
             self.window_wake.wait(delay)
@@ -1895,7 +1896,13 @@ class Desktop:
                         else:self.edit_activation=None
                     if scoped:
                         self._refresh_document_name()
-                    if not self.visible and self.panel_context and self._is_photoshop(self.gui.GetForegroundWindow()):
+                    ps_foreground = self._is_photoshop(self.gui.GetForegroundWindow())
+                    if ps_foreground and not was_photoshop_foreground:
+                        # Wake the layer-context monitor immediately when returning
+                        # from another app instead of waiting up to 2 seconds.
+                        self.layer_wake.set()
+                    was_photoshop_foreground = ps_foreground
+                    if not self.visible and self.panel_context and ps_foreground:
                         panel_target=self.target
                     if self.hwnd and not self.gui.IsWindow(self.hwnd):
                         self.hwnd, self.visible = None, False
@@ -2737,6 +2744,10 @@ class Desktop:
         self.restore_pending = bool(owned_foreground and self.target)
         self.visible = False
         self.hold_active = False
+        self.menu_context_pending = None
+        if not (preview and preview.phase == 'commit'):
+            self.color_editor_active = False
+        self.layer_wake.set()
         self.menu_tools_active = False
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
