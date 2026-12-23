@@ -3612,12 +3612,27 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
        !IsRectEmpty(&shapeEditor.bounds) ||
        featherRect.top<shapeEditor.maskBounds.top || shapeEditor.maskBounds.bottom>shapeWindow.bottom)
         throw std::runtime_error("Vector mask sliders are clipped or have no hit bounds");
+    for(const auto& knot:shapeFeatherKnots){
+        if(std::abs(shapeFeatherScale.ratioFromValue(knot.value)-knot.ratio)>1e-5f ||
+           std::abs(shapeFeatherScale.valueFromRatio(knot.ratio)-knot.value)>.05f)
+            throw std::runtime_error("Feather slider knot round-trip mismatch");
+    }
+    if(std::abs(shapeFeatherScale.valueFromRatio(.25f)-4.6f)>.05f ||
+       std::abs(shapeFeatherScale.valueFromRatio(.50f)-36.7f)>.05f ||
+       std::abs(shapeFeatherScale.valueFromRatio(.75f)-161.1f)>.05f ||
+       std::abs(shapeFeatherScale.ratioFromValue(50.f)-.55f)>1e-5f ||
+       std::abs(shapeFeatherScale.ratioFromValue(200.f)-.82f)>1e-5f)
+        throw std::runtime_error("Feather slider scale diverged from Photoshop native proportions");
     auto maskMouse=[&](const RECT& r,float portion,bool down){io.AddMouseViewportEvent(ImGui::GetMainViewport()->ID);
         io.AddMousePosEvent(r.left+(r.right-r.left)*portion,(r.top+r.bottom)*.5f);
         io.AddMouseButtonEvent(ImGuiMouseButton_Left,down);numberFrame(ImGuiKey_None,false);};
+    maskMouse(featherRect,.5f,false);maskMouse(featherRect,.5f,true);maskMouse(featherRect,.5f,false);
+    const float midFeather=shapeEditor.draft["mask"]["feather"].get<float>();
+    if(std::abs(midFeather-36.7f)>1.5f)
+        throw std::runtime_error("Feather slider midpoint did not match Photoshop native proportion (~36.7 px), got "+std::to_string(midFeather));
     maskMouse(featherRect,.6f,false);maskMouse(featherRect,.6f,true);maskMouse(featherRect,.7f,true);maskMouse(featherRect,.7f,false);
     maskMouse(densityRect,.35f,false);maskMouse(densityRect,.35f,true);maskMouse(densityRect,.4f,true);maskMouse(densityRect,.4f,false);
-    if(!shapeEditor.dirty || shapeEditor.draft["mask"]["feather"].get<float>()<=0 ||
+    if(!shapeEditor.dirty || shapeEditor.draft["mask"]["feather"].get<float>()<=80.f ||
         shapeEditor.draft["mask"]["density"].get<float>()>=100 || testedActions.size()!=shapeCount)
         throw std::runtime_error("Mask sliders must change the local draft without submitting");
     if(!maskPreviewStarted || !shapeEditor.ready() || canExecute() || capsEnabled(0))
@@ -3632,6 +3647,11 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     numberFrame(ImGuiKey_Enter,true);numberFrame(ImGuiKey_Enter,false);
     maskMouse(featherRect,.65f,false);
     if(std::abs(shapeEditor.draft["mask"]["feather"].get<float>()-17.25f)>.01f)throw std::runtime_error("Numeric feather input did not update preview");
+    io.AddKeyEvent(ImGuiMod_Ctrl,true);maskMouse(featherRect,.65f,true);maskMouse(featherRect,.65f,false);io.AddKeyEvent(ImGuiMod_Ctrl,false);
+    if(!ImGui::TempInputIsActive(shapeEditor.maskInputIDs[0]))throw std::runtime_error("Feather Ctrl+click must open numeric input");
+    numberFrame(ImGuiKey_Escape,true);numberFrame(ImGuiKey_Escape,false);
+    if(ImGui::TempInputIsActive(shapeEditor.maskInputIDs[0]) || std::abs(shapeEditor.draft["mask"]["feather"].get<float>()-17.25f)>.01f)
+        throw std::runtime_error("Feather numeric cancel must preserve exact pixel value");
     POINT maskPoint={(densityRect.left+densityRect.right)/2,(densityRect.top+densityRect.bottom)/2};
     const auto maskDraft=shapeEditor.draft;const auto maskGrants=testedShapeGrants;renderedHit=100;finishHold(maskPoint,true,&maskPoint);const auto maskSubmitted=testedActions.size();finishHold(maskPoint);
     if(testedShapeGrants!=maskGrants+1)throw std::runtime_error("Preview confirmation must grant its backend focus exactly once");

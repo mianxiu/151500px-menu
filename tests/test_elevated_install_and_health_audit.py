@@ -322,5 +322,62 @@ class HealthAuditTests(unittest.TestCase):
         self.assertEqual(by_id['menu']['status'], 'yellow')
 
 
+class ForceInstallAllTests(unittest.IsolatedAsyncioTestCase):
+    async def test_force_install_closes_ps_installs_and_relaunches(self):
+        import asyncio
+        from types import SimpleNamespace as NS
+        from backend.main import Application
+        from backend.uxp_bridge import UxpBridge
+
+        app = Application.__new__(Application)
+        app.bridge = UxpBridge.__new__(UxpBridge)
+        app.bridge.busy = False
+        app.extension_install_state = {'active': False, 'phase': 'idle', 'message': ''}
+        app.stability = NS(report={})
+        app.require_update_idle = mock.Mock()
+        app.operation_lock = asyncio.Lock()
+        app.filter_lock = asyncio.Lock()
+        app.canvas_lock = asyncio.Lock()
+        app.filter_installing = False
+        app.canvas_installing = False
+        app.health_audit_report = {'stale': True}
+        app.broadcast = mock.AsyncMock()
+        app.dispatch = mock.AsyncMock(return_value={'ok': True})
+
+        ps_running_calls = [True, True, False, False, False, False]
+        def fake_running():
+            return ps_running_calls.pop(0) if ps_running_calls else False
+
+        app.uxp = NS(
+            status=mock.Mock(return_value={'installed': True, 'matches_builtin': True, 'enabled': True, 'error': ''}),
+            running=fake_running,
+            install=mock.Mock(),
+            repair_registration=mock.Mock(),
+            set_enabled=mock.Mock(),
+        )
+        app.filter_install = NS(
+            inspection={'installation': 'unsupported'},
+            check=mock.Mock(),
+            next_check=0,
+        )
+        app.canvas_install = NS(
+            inspection={'installation': 'unsupported'},
+            check=mock.Mock(),
+            next_check=0,
+        )
+        app.photoshop_launcher = NS(active=False, start=mock.AsyncMock(return_value={'message': 'started'}))
+
+        with mock.patch('backend.photoshop_launch.request_close_photoshop', return_value=True) as close_ps:
+            res = await app.install_all_extensions(force=True, close_photoshop=True, relaunch=True)
+
+        close_ps.assert_called_once()
+        app.uxp.install.assert_called_once_with(None, None)
+        app.uxp.set_enabled.assert_called_once_with(True)
+        app.photoshop_launcher.start.assert_awaited_once_with(True, focus_existing=True)
+        self.assertTrue(res['changed'])
+        self.assertTrue(res['relaunched'])
+        self.assertFalse(app.extension_install_state['active'])
+
+
 if __name__ == '__main__':
     unittest.main()

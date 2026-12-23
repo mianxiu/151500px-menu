@@ -41,6 +41,7 @@ static int runManagerWindow(DWORD parent,const std::function<void()>& loadFont){
     applyManagerTitleBarTheme(window);
     ShowWindow(window,SW_SHOW);
     setOpacity(1.f);
+    int settleFrames=0;
     while(WaitForSingleObject(managerParent,0)==WAIT_TIMEOUT){
         MSG message;
         while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){
@@ -49,7 +50,9 @@ static int runManagerWindow(DWORD parent,const std::function<void()>& loadFont){
         }
         if(!IsWindow(window))return 0;
         const bool visible=!IsIconic(window) && IsWindowVisible(window);
-        frameDirty=panel.tick(visible) || frameDirty;
+        if(panel.tick(visible))frameDirty=true;
+        if(frameDirty)settleFrames=1;
+        else if(settleFrames>0){--settleFrames;frameDirty=true;}
         if(visible && frameDirty){
             const auto nextTheme=panel.currentTheme(),nextFont=panel.fontSize();
             const float dpi=ImGui_ImplWin32_GetDpiScaleForHwnd(window);
@@ -89,7 +92,7 @@ static int runManagerWindow(DWORD parent,const std::function<void()>& loadFont){
             // A real input may request glyphs or advance a visible caret.
             frameDirty=frameDirty || fontDirty || ImGui::IsAnyItemActive();
         }
-        const DWORD delay=visible?(frameDirty?16:30):250;
+        const DWORD delay=visible?(frameDirty || settleFrames>0?16:30):250;
         const DWORD wake=MsgWaitForMultipleObjectsEx(1,&managerParent,delay,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
         if(wake==WAIT_FAILED)return 1;
     }

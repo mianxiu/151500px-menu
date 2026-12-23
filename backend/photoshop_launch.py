@@ -107,6 +107,47 @@ def focus_running_photoshop():
         process.Close()
 
 
+def request_close_photoshop():
+    """Send a normal WM_CLOSE to the verified Photoshop main window so PS prompts for unsaved docs."""
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+
+    processes = set(photoshop_process_ids())
+    if not processes:
+        return False
+    roots = []
+
+    def discover(hwnd, _context):
+        if (win32gui.IsWindowVisible(hwnd) and win32gui.GetClassName(hwnd) == 'Photoshop'
+                and not win32gui.GetWindow(hwnd, win32con.GW_OWNER)):
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            if pid in processes:
+                roots.append((hwnd, pid))
+        return True
+
+    win32gui.EnumWindows(discover, None)
+    if not roots:
+        raise RuntimeError('检测到 Photoshop 进程，但未找到主窗口，请手动关闭 Photoshop 后重试')
+    for hwnd, pid in roots:
+        process = win32api.OpenProcess(0x1000, False, pid)
+        try:
+            image = Path(win32process.GetModuleFileNameEx(process, 0))
+            if image.name.lower() != 'photoshop.exe':
+                continue
+        finally:
+            process.Close()
+        try:
+            if win32gui.IsIconic(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+    return True
+
+
 def worker_command(request):
     if getattr(sys, 'frozen', False):
         return [str(Path(sys.executable).resolve()), '--ps-launch-worker', str(request)]

@@ -230,6 +230,9 @@ class Application(web.Application):
         self.stability=StabilityTest(self)
         self.version_health=VersionHealth(self.runtime)
         self.extension_recovery=ExtensionRecovery(self.runtime)
+        self.extension_install_state={'active': False, 'phase': 'idle', 'message': ''}
+        self._auto_com_checked_pid=None
+        self._auto_maintain_at=0.0
         self.health_audit_report=None
         self.updating = False
         self.closing = False
@@ -443,16 +446,137 @@ class Application(web.Application):
                     self.canvas_installing = False
             manager.next_check = time.monotonic() + (10 if manager.state['phase'] == 'waiting' else 120)
 
-    async def install_all_extensions(self, photoshop_exe=None):
+    def _sync_running_photoshop_com(self, *, force=False):
+        """Align Windows user default Photoshop.Application COM to the unique verified running PS."""
+        if os.name != 'nt':
+            return None
+        import win32api
+        import win32process
+        from .uxp_management import photoshop_process_ids
+        pids = photoshop_process_ids()
+        if len(pids) != 1:
+            return None
+        pid = pids[0]
+        if not force and getattr(self, '_auto_com_checked_pid', None) == pid:
+            return None
+        self._auto_com_checked_pid = pid
+        handle = win32api.OpenProcess(0x410, False, pid)
+        try:
+            running_path = Path(win32process.GetModuleFileNameEx(handle, 0)).resolve(strict=True)
+        finally:
+            handle.Close()
+        st = self.photoshop_com.status()
+        current = st.get('default') or {}
+        if current.get('path') and Path(current['path']).resolve() == running_path:
+            return None
+        saved = self.photoshop_com.saved()
+        if saved and saved.get('pending'):
+            return None
+        match = next(
+            (item for item in st.get('versions', [])
+             if item.get('id') and item.get('path') and Path(item['path']).resolve() == running_path),
+            None,
+        )
+        if not match:
+            return None
+        self.photoshop_com.switch(match['id'])
+        logging.info('Auto-aligned Photoshop default COM to %s (%s)', match['id'], running_path)
+        return match['name']
+
+    async def auto_maintain(self, status):
+        """Background self-healing: unlock orphaned UXP/COM locks and align running PS COM."""
+        import time
+        now = time.monotonic()
+        if now - getattr(self, '_auto_maintain_at', 0.0) < 12.0:
+            return
+        self._auto_maintain_at = now
+        if self.closing or self.updating or self.restart_preparing or self.extension_install_state.get('active'):
+            return
+        if not self.preferences.data.get('enabled', True):
+            return
+        # 1. Auto-reconcile & unlock orphaned/unverifiable UXP pending locks (never replay, always archive).
+        if isinstance(self.bridge, UxpBridge):
+            rec = status.get('photoshop', {}).get('uxp_recovery') or {}
+            if rec.get('active') and not self.bridge.has_active_operation():
+                try:
+                    result = await self.bridge.reconcile_result()
+                    if result.get('active') and (result.get('state') == 'invalid' or not result.get('session_current')):
+                        await self.bridge.dismiss_pending()
+                        logging.info('Auto-archived orphaned UXP pending lock')
+                    self.status_wake.set()
+                except Exception:
+                    logging.debug('Auto UXP pending check skipped', exc_info=True)
+        # 2. Auto-align Windows user COM default to the unique verified running Photoshop.
+        if (not self.operation_lock.locked() and not self.bridge.busy and not self.photoshop_launcher.active
+                and not (getattr(self, 'gradient_editor', None) and self.gradient_editor.phase != 'closed')):
+            try:
+                await asyncio.to_thread(self._sync_running_photoshop_com)
+            except Exception:
+                logging.debug('Auto COM alignment skipped', exc_info=True)
+
+    async def force_recover(self):
+        """One-click forced recovery: unlock orphaned UXP/COM state, align COM, reconnect hooks/IME, or restart backend."""
+        steps = []
+        # Step 1: Reconcile and unlock orphaned UXP pending state (archives evidence, never replays).
+        if isinstance(self.bridge, UxpBridge):
+            pending = getattr(getattr(self.bridge, 'transport', None), 'pending', None)
+            if pending and (pending.value or pending.error):
+                if self.bridge.has_active_operation():
+                    raise RuntimeError('Photoshop 仍在执行原操作，请等待结束或手动取消后再恢复')
+                result = await self.bridge.reconcile_result()
+                if result.get('active') and (result.get('state') == 'invalid' or not result.get('session_current')):
+                    await self.bridge.dismiss_pending()
+                    steps.append('已归档并解锁旧任务锁定')
+                elif not result.get('active'):
+                    steps.append('已核对并释放原任务状态')
+        # Step 2: Align default COM to running Photoshop if mismatched.
+        if not self.operation_lock.locked() and not self.bridge.busy:
+            try:
+                aligned = await asyncio.to_thread(self._sync_running_photoshop_com, force=True)
+                if aligned:
+                    steps.append(f'已对齐 COM 默认版本（{aligned}）')
+            except Exception:
+                logging.debug('Force recovery COM sync skipped', exc_info=True)
+        # Step 3: Reconnect shortcuts, IME & wake menu host; escalate to desktop restart if broken.
+        need_restart = False
+        desktop = self.desktop
+        if desktop:
+            diag = input_report(desktop)
+            if (diag.get('integrity') or {}).get('mismatch') or not desktop.hwnd:
+                need_restart = True
+            else:
+                try:
+                    await self.extension_recovery.reconnect(self)
+                    steps.append('已重连快捷键与输入法')
+                except RuntimeError as err:
+                    if self.extension_recovery.result in ('offline', 'failed', 'unknown'):
+                        need_restart = True
+                    else:
+                        if steps:
+                            await self.broadcast({'type': 'status', 'data': await self.dispatch('status', {})})
+                            return {'message': '；'.join(steps) + f'（快捷键提示：{err}）'}
+                        raise
+        if need_restart:
+            res = await self.restart_backend()
+            steps.append(res.get('message', '正在重启后台'))
+            return {'message': '；'.join(steps), 'restarting': True}
+        self.health_audit_report = None
+        await self.broadcast({'type': 'status', 'data': await self.dispatch('status', {})})
+        return {'message': '；'.join(steps) if steps else '已完成强制恢复，状态正常'}
+
+    async def install_all_extensions(self, photoshop_exe=None, *, force=False, close_photoshop=False, relaunch=True):
         """Install/repair UXP, Diagnostic Filter, and Canvas Generator in one flow with at most one UAC prompt."""
         import time
         from . import canvas_install as canvas_mod, filter_install as filter_mod
         from .elevated_install import authorize_batched_install, can_self_elevate
+        from .photoshop_launch import request_close_photoshop
         from .photoshop_version import installed_paths
         from .settings import atomic_json
 
         if not isinstance(self.bridge, UxpBridge):
             raise RuntimeError('当前未启用 UXP 执行端')
+        if self.extension_install_state.get('active'):
+            raise RuntimeError('扩展组件正在安装中，请稍候')
         if self.stability.report.get('original_restore_pending') or self.stability.report.get('normal_quit', {}).get('phase') in ('submitted', 'unknown'):
             raise RuntimeError('原稿恢复或正常退出仍待核对，未修改扩展组件')
         self.require_update_idle('一键安装或修复扩展组件')
@@ -461,135 +585,176 @@ class Application(web.Application):
         await asyncio.to_thread(self.filter_install.check, inspect_only=True)
         await asyncio.to_thread(self.canvas_install.check, inspect_only=True)
 
-        need_uxp_install = (not uxp_st.get('installed') or not uxp_st.get('matches_builtin') or bool(uxp_st.get('error')))
+        need_uxp_install = force or (not uxp_st.get('installed') or not uxp_st.get('matches_builtin') or bool(uxp_st.get('error')))
         need_uxp_reg = (not need_uxp_install and bool((uxp_st.get('registration') or {}).get('needs_repair')))
-        need_uxp_enable = not uxp_st.get('enabled')
-        need_filter = self.filter_install.inspection.get('installation') not in ('installed', 'unsupported')
-        need_canvas = self.canvas_install.inspection.get('installation') not in ('installed', 'unsupported')
+        need_uxp_enable = force or not uxp_st.get('enabled')
+        need_filter = (self.filter_install.inspection.get('installation') != 'unsupported') and (
+            force or self.filter_install.inspection.get('installation') != 'installed'
+        )
+        need_canvas = (self.canvas_install.inspection.get('installation') != 'unsupported') and (
+            force or self.canvas_install.inspection.get('installation') != 'installed'
+        )
 
         if not any((need_uxp_install, need_uxp_reg, need_uxp_enable, need_filter, need_canvas)):
             self.health_audit_report = None
             await self.broadcast({'type': 'status', 'data': await self.dispatch('status', {})})
             return {'message': '全部扩展组件均已安装并核验一致', 'changed': False}
 
-        if await asyncio.to_thread(self.uxp.running):
-            raise RuntimeError('请先保存并正常关闭 Photoshop，再一键安装或修复全部扩展')
+        was_running = await asyncio.to_thread(self.uxp.running)
+        self.extension_install_state = {'active': True, 'phase': 'preparing', 'message': '正在准备安装全部插件…'}
+        try:
+            if was_running:
+                if not close_photoshop:
+                    raise RuntimeError('请先保存并正常关闭 Photoshop，再安装或修复全部插件')
+                self.extension_install_state = {
+                    'active': True,
+                    'phase': 'closing-ps',
+                    'message': '已请求关闭 Photoshop（如有未保存文档请在 PS 中保存或取消）…',
+                }
+                await self.broadcast({'type': 'status', 'data': await self.dispatch('status', {})})
+                await asyncio.to_thread(request_close_photoshop)
+                deadline = time.monotonic() + 45.0
+                while time.monotonic() < deadline:
+                    if not await asyncio.to_thread(self.uxp.running):
+                        break
+                    await asyncio.sleep(0.3)
+                if await asyncio.to_thread(self.uxp.running):
+                    raise RuntimeError('Photoshop 仍在运行（可能正在等待保存或已取消关闭），已取消本次安装')
 
-        # Step A: UXP (user-profile write; short operation_lock, never held during UAC)
-        if need_uxp_install or need_uxp_reg or need_uxp_enable:
-            if self.filter_installing or self.canvas_installing or self.photoshop_launcher.active or self.operation_lock.locked() or self.bridge.busy:
-                raise RuntimeError('请等待当前操作结束后再安装扩展组件')
-            async with self.operation_lock:
-                if need_uxp_install:
-                    await asyncio.to_thread(self.uxp.install, None, photoshop_exe or None)
-                elif need_uxp_reg:
-                    await asyncio.to_thread(self.uxp.repair_registration)
-                if need_uxp_enable:
-                    await asyncio.to_thread(self.uxp.set_enabled, True)
+            self.extension_install_state = {'active': True, 'phase': 'installing', 'message': '正在安装并核验全部插件组件…'}
+            await self.broadcast({'type': 'status', 'data': await self.dispatch('status', {})})
 
-        # Step B: Filter + Canvas under dedicated locks only (never acquire operation_lock during UAC)
-        if need_filter or need_canvas:
-            async with self.filter_lock:
-                async with self.canvas_lock:
-                    if need_filter:
-                        self.filter_installing = True
-                    if need_canvas:
-                        self.canvas_installing = True
-                    try:
-                        def _run_batched():
-                            running = self.uxp.running
-                            if running():
-                                raise RuntimeError('请先保存并正常关闭 Photoshop，再安装扩展组件')
-                            paths = installed_paths()
-                            elevated_batches = []
-                            filter_ctx = None
-                            canvas_ctx = None
+            # Step A: UXP (user-profile write; short operation_lock, never held during UAC)
+            if need_uxp_install or need_uxp_reg or need_uxp_enable:
+                if self.filter_installing or self.canvas_installing or self.photoshop_launcher.active or self.operation_lock.locked() or self.bridge.busy:
+                    raise RuntimeError('请等待当前操作结束后再安装扩展组件')
+                async with self.operation_lock:
+                    if need_uxp_install:
+                        await asyncio.to_thread(self.uxp.install, None, photoshop_exe or None)
+                    elif need_uxp_reg:
+                        await asyncio.to_thread(self.uxp.repair_registration)
+                    if need_uxp_enable:
+                        await asyncio.to_thread(self.uxp.set_enabled, True)
 
-                            if need_filter:
-                                f_folders = filter_mod.supported_folders(paths)
-                                if f_folders:
-                                    f_mgr = self.filter_install
-                                    if f_mgr.receiver.is_dir() and any(p.name not in filter_mod.RECEIVER for p in f_mgr.receiver.iterdir()):
-                                        raise ValueError(f'滤镜接收端目录含有其他文件，已保留：{f_mgr.receiver}')
-                                    f_native = filter_mod.native_plan(f_folders)
-                                    f_receiver = filter_mod.changes(f_mgr.receiver, filter_mod.RECEIVER, filter_mod.BUNDLE / 'uxp')
-                                    f_manifest = json.loads((filter_mod.BUNDLE / 'uxp/manifest.json').read_bytes())
-                                    f_index = f_mgr.registration.status(f_manifest)
-                                    if f_index['state'] in ('invalid', 'disabled'):
-                                        raise ValueError(f_index['error'] or '滤镜接收端在 Photoshop 中已禁用')
-                                    f_reg = f_mgr.registration.prepare(f_manifest)
-                                    if f_native or f_receiver or f_reg[1] is not None:
-                                        try:
-                                            filter_mod.install(f_native + f_receiver, running, lambda: f_mgr.registration.commit(f_reg))
-                                            f_mgr.consent_pending.unlink(missing_ok=True)
-                                        except filter_mod.FilterWriteDenied as err:
-                                            if Path(err.filename) not in {p for p, _, _ in f_native} or running():
-                                                raise
-                                            elevated_batches.append(('filter', filter_mod.native_plan(f_folders)))
-                                            filter_ctx = (f_folders, f_reg)
+            # Step B: Filter + Canvas under dedicated locks only (never acquire operation_lock during UAC)
+            if need_filter or need_canvas:
+                async with self.filter_lock:
+                    async with self.canvas_lock:
+                        if need_filter:
+                            self.filter_installing = True
+                        if need_canvas:
+                            self.canvas_installing = True
+                        try:
+                            def _run_batched():
+                                running = self.uxp.running
+                                if running():
+                                    raise RuntimeError('请先保存并正常关闭 Photoshop，再安装扩展组件')
+                                paths = installed_paths()
+                                elevated_batches = []
+                                filter_ctx = None
+                                canvas_ctx = None
 
-                            if need_canvas:
-                                c_folders = canvas_mod.supported_folders(paths)
-                                if c_folders:
-                                    c_mgr = self.canvas_install
-                                    c_plan = [item for folder in c_folders for item in canvas_mod.changes(folder, c_mgr.runtime, c_mgr.source)]
-                                    if c_plan:
-                                        try:
-                                            canvas_mod.install(c_plan, running)
-                                            c_mgr.consent_pending.unlink(missing_ok=True)
-                                        except canvas_mod.CanvasWriteDenied:
-                                            if running():
-                                                raise
-                                            elevated_batches.append(('canvas', c_plan))
-                                            canvas_ctx = c_folders
+                                if need_filter:
+                                    f_folders = filter_mod.supported_folders(paths)
+                                    if f_folders:
+                                        f_mgr = self.filter_install
+                                        if f_mgr.receiver.is_dir() and any(p.name not in filter_mod.RECEIVER for p in f_mgr.receiver.iterdir()):
+                                            raise ValueError(f'滤镜接收端目录含有其他文件，已保留：{f_mgr.receiver}')
+                                        f_native = filter_mod.native_plan(f_folders, force=force)
+                                        f_receiver = filter_mod.changes(f_mgr.receiver, filter_mod.RECEIVER, filter_mod.BUNDLE / 'uxp', force=force)
+                                        f_manifest = json.loads((filter_mod.BUNDLE / 'uxp/manifest.json').read_bytes())
+                                        f_index = f_mgr.registration.status(f_manifest)
+                                        if f_index['state'] in ('invalid', 'disabled'):
+                                            raise ValueError(f_index['error'] or '滤镜接收端在 Photoshop 中已禁用')
+                                        f_reg = f_mgr.registration.prepare(f_manifest)
+                                        if f_native or f_receiver or f_reg[1] is not None:
+                                            try:
+                                                filter_mod.install(f_native + f_receiver, running, lambda: f_mgr.registration.commit(f_reg))
+                                                f_mgr.consent_pending.unlink(missing_ok=True)
+                                            except filter_mod.FilterWriteDenied as err:
+                                                if Path(err.filename) not in {p for p, _, _ in f_native} or running():
+                                                    raise
+                                                elevated_batches.append(('filter', filter_mod.native_plan(f_folders, force=force)))
+                                                filter_ctx = (f_folders, f_reg)
 
-                            if elevated_batches:
-                                kinds = {k for k, _ in elevated_batches}
-                                if 'filter' in kinds:
-                                    atomic_json(self.filter_install.consent_pending, {'pending': True})
-                                    self.filter_install.state = {'phase': 'authorizing', 'message': '请在 Windows 授权窗口（151500px-menu）确认安装'}
-                                if 'canvas' in kinds:
-                                    atomic_json(self.canvas_install.consent_pending, {'pending': True})
-                                    self.canvas_install.state = {'phase': 'authorizing', 'message': '请在 Windows 授权窗口（151500px-menu）确认安装'}
-                                try:
-                                    if can_self_elevate():
-                                        authorize_batched_install(elevated_batches, running, runtime=self.runtime)
-                                    else:
-                                        for kind, batch_plan in elevated_batches:
-                                            if kind == 'filter':
-                                                filter_mod.authorize_machine_install(batch_plan, running)
-                                            else:
-                                                canvas_mod.authorize_machine_install(batch_plan, running)
-                                except Exception as cause:
+                                if need_canvas:
+                                    c_folders = canvas_mod.supported_folders(paths)
+                                    if c_folders:
+                                        c_mgr = self.canvas_install
+                                        c_plan = [item for folder in c_folders for item in canvas_mod.changes(folder, c_mgr.runtime, c_mgr.source, force=force)]
+                                        if c_plan:
+                                            try:
+                                                canvas_mod.install(c_plan, running)
+                                                c_mgr.consent_pending.unlink(missing_ok=True)
+                                            except canvas_mod.CanvasWriteDenied:
+                                                if running():
+                                                    raise
+                                                elevated_batches.append(('canvas', c_plan))
+                                                canvas_ctx = c_folders
+
+                                if elevated_batches:
+                                    kinds = {k for k, _ in elevated_batches}
                                     if 'filter' in kinds:
-                                        self.filter_install.state = {'phase': 'permission', 'message': '未完成管理员授权，可重新点击「一键安装 / 修复全部」', 'detail': str(cause)}
+                                        atomic_json(self.filter_install.consent_pending, {'pending': True})
+                                        self.filter_install.state = {'phase': 'authorizing', 'message': '请在 Windows 授权窗口（151500px-menu）确认安装'}
                                     if 'canvas' in kinds:
-                                        self.canvas_install.state = {'phase': 'permission', 'message': '未完成管理员授权，可重新点击「一键安装 / 修复全部」', 'detail': str(cause)}
-                                    raise RuntimeError(f'未完成管理员授权：{cause}') from cause
+                                        atomic_json(self.canvas_install.consent_pending, {'pending': True})
+                                        self.canvas_install.state = {'phase': 'authorizing', 'message': '请在 Windows 授权窗口（151500px-menu）确认安装'}
+                                    try:
+                                        if can_self_elevate():
+                                            authorize_batched_install(elevated_batches, running, runtime=self.runtime)
+                                        else:
+                                            for kind, batch_plan in elevated_batches:
+                                                if kind == 'filter':
+                                                    filter_mod.authorize_machine_install(batch_plan, running)
+                                                else:
+                                                    canvas_mod.authorize_machine_install(batch_plan, running)
+                                    except Exception as cause:
+                                        if 'filter' in kinds:
+                                            self.filter_install.state = {'phase': 'permission', 'message': '未完成管理员授权，可重新点击「强制安装 / 修复全部插件」', 'detail': str(cause)}
+                                        if 'canvas' in kinds:
+                                            self.canvas_install.state = {'phase': 'permission', 'message': '未完成管理员授权，可重新点击「强制安装 / 修复全部插件」', 'detail': str(cause)}
+                                        raise RuntimeError(f'未完成管理员授权：{cause}') from cause
 
-                                if filter_ctx is not None:
-                                    f_folders, f_reg = filter_ctx
-                                    if filter_mod.native_plan(f_folders):
-                                        raise RuntimeError('授权后滤镜文件校验未通过')
-                                    f_receiver = filter_mod.changes(self.filter_install.receiver, filter_mod.RECEIVER, filter_mod.BUNDLE / 'uxp')
-                                    filter_mod.install(f_receiver, running, lambda: self.filter_install.registration.commit(f_reg))
-                                    self.filter_install.consent_pending.unlink(missing_ok=True)
-                                if canvas_ctx is not None:
-                                    self.canvas_install.consent_pending.unlink(missing_ok=True)
+                                    if filter_ctx is not None:
+                                        f_folders, f_reg = filter_ctx
+                                        if filter_mod.native_plan(f_folders):
+                                            raise RuntimeError('授权后滤镜文件校验未通过')
+                                        f_receiver = filter_mod.changes(self.filter_install.receiver, filter_mod.RECEIVER, filter_mod.BUNDLE / 'uxp', force=force)
+                                        filter_mod.install(f_receiver, running, lambda: self.filter_install.registration.commit(f_reg))
+                                        self.filter_install.consent_pending.unlink(missing_ok=True)
+                                    if canvas_ctx is not None:
+                                        self.canvas_install.consent_pending.unlink(missing_ok=True)
 
-                            self.filter_install.check(inspect_only=True)
-                            self.canvas_install.check(inspect_only=True)
-                            self.filter_install.next_check = time.monotonic() + 120
-                            self.canvas_install.next_check = time.monotonic() + 120
+                                self.filter_install.check(inspect_only=True)
+                                self.canvas_install.check(inspect_only=True)
+                                self.filter_install.next_check = time.monotonic() + 120
+                                self.canvas_install.next_check = time.monotonic() + 120
 
-                        await asyncio.to_thread(_run_batched)
-                    finally:
-                        self.filter_installing = False
-                        self.canvas_installing = False
+                            await asyncio.to_thread(_run_batched)
+                        finally:
+                            self.filter_installing = False
+                            self.canvas_installing = False
 
-        self.health_audit_report = None
-        await self.broadcast({'type': 'status', 'data': await self.dispatch('status', {})})
-        return {'message': '全部扩展组件已安装并核验一致', 'changed': True}
+            relaunched = False
+            if was_running and close_photoshop and relaunch:
+                self.extension_install_state = {'active': True, 'phase': 'relaunching-ps', 'message': '全部插件已安装完成，正在重新启动 Photoshop…'}
+                await self.broadcast({'type': 'status', 'data': await self.dispatch('status', {})})
+                try:
+                    async with self.operation_lock:
+                        uxp_now = await asyncio.to_thread(self.uxp.status)
+                        await self.photoshop_launcher.start(
+                            uxp_now['installed'] and uxp_now['enabled'] and not uxp_now['error'], focus_existing=True)
+                    relaunched = True
+                except Exception as err:
+                    logging.warning('Auto-relaunch Photoshop after extension install failed: %s', err)
+
+            self.health_audit_report = None
+            msg = '全部插件已安装并核验一致，正在重新启动 Photoshop' if relaunched else '全部插件已安装并核验一致'
+            return {'message': msg, 'changed': True, 'relaunched': relaunched}
+        finally:
+            self.extension_install_state = {'active': False, 'phase': 'idle', 'message': ''}
+            await self.broadcast({'type': 'status', 'data': await self.dispatch('status', {})})
 
     async def sync_uxp_auto(self, force=False):
         import time
@@ -910,6 +1075,8 @@ class Application(web.Application):
             return result
         if action=='recovery.reconnect':
             return await self.extension_recovery.reconnect(self)
+        if action=='recovery.force':
+            return await self.force_recover()
         if action=='health.audit':
             from .health_audit import run_health_audit
             report = await run_health_audit(self, run_selftest=True)
@@ -922,7 +1089,12 @@ class Application(web.Application):
             self.health_audit_report = report
             return report
         if action=='extensions.install_all':
-            return await self.install_all_extensions(args.get('photoshop_exe'))
+            return await self.install_all_extensions(
+                args.get('photoshop_exe'),
+                force=bool(args.get('force', False)),
+                close_photoshop=bool(args.get('close_photoshop', False)),
+                relaunch=bool(args.get('relaunch', True)),
+            )
         if action in ('filter.auto', 'filter.authorize'):
             if action == 'filter.auto' and type(args.get('enabled')) is not bool:
                 raise ValueError('滤镜自动安装选项无效')
@@ -1062,6 +1234,7 @@ class Application(web.Application):
                     "uxp_auto_update": self.uxp_auto.snapshot(), "diagnostics": self.diagnostics.snapshot(),
                     "filter_install": {**self.filter_install.state, **self.filter_install.inspection, "enabled": self.filter_install.enabled()},
                     "canvas_install": {**self.canvas_install.state, **self.canvas_install.inspection, "enabled": self.canvas_install.enabled()},
+                    "extension_install": {**self.extension_install_state, "photoshop_running": bool(await asyncio.to_thread(self.uxp.running))},
                     "menu": {"ready": bool(self.desktop and self.desktop.hwnd),
                              "waiting_for_photoshop": bool(self.desktop and self.desktop.photoshop_absent is True),
                              "hwnd": self.desktop.hwnd if self.desktop else None,
@@ -1624,6 +1797,8 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             try:
                 status=await app.dispatch("status", {})
                 await app.broadcast({"type": "status", "data": status})
+                try:await app.auto_maintain(status)
+                except Exception:logging.exception('Auto maintenance check failed')
                 try:await app.extension_recovery.observe(app,status)
                 except Exception:logging.exception('Extension recovery check failed')
             except Exception:

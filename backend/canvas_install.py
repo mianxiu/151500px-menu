@@ -89,7 +89,7 @@ def expected_payloads(runtime, source=BUNDLE):
     return payloads
 
 
-def changes(generator_folder, runtime, source=BUNDLE):
+def changes(generator_folder, runtime, source=BUNDLE, *, force=False):
     target = Path(generator_folder) / PLUGIN_FOLDER
     plain_path(target)
     payloads = expected_payloads(runtime, source)
@@ -114,7 +114,7 @@ def changes(generator_folder, runtime, source=BUNDLE):
             before = path.read_bytes()
         except FileNotFoundError:
             before = None
-        if before == payload:
+        if before == payload and not force:
             continue
         plan.append((path, before, payload))
     return plan

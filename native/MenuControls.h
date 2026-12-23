@@ -33,20 +33,65 @@ inline void panelFrame(ImDrawList* draw,ImVec2 a,ImVec2 b,float scale) {
     const float inset=menuControlBorder*scale*.5f;
     outline(draw,{a.x+inset,a.y+inset},{b.x-inset,b.y-inset},scale);
 }
+struct SliderKnot { float ratio, value; };
+struct SliderScale {
+    const SliderKnot* knots=nullptr;
+    int count=0;
+    float step=0.f;
+    bool valid() const {return knots && count>=2;}
+    float ratioFromValue(float value) const {
+        if(!valid())return 0.f;
+        if(value<=knots[0].value)return knots[0].ratio;
+        for(int i=1;i<count;++i){
+            if(value<=knots[i].value){
+                const float span=knots[i].value-knots[i-1].value;
+                const float part=span>0.f?(value-knots[i-1].value)/span:0.f;
+                return knots[i-1].ratio+(knots[i].ratio-knots[i-1].ratio)*part;
+            }
+        }
+        return knots[count-1].ratio;
+    }
+    float valueFromRatio(float ratio) const {
+        if(!valid())return 0.f;
+        if(ratio<=knots[0].ratio)return knots[0].value;
+        for(int i=1;i<count;++i){
+            if(ratio<=knots[i].ratio){
+                const float span=knots[i].ratio-knots[i-1].ratio;
+                const float part=span>0.f?(ratio-knots[i-1].ratio)/span:0.f;
+                const float mapped=knots[i-1].value+(knots[i].value-knots[i-1].value)*part;
+                return step>0.f?std::round(mapped/step)*step:mapped;
+            }
+        }
+        return knots[count-1].value;
+    }
+};
 inline bool labeledSliderRail(const char* label,const char* id,float& value,float maximum,const char* format,
-                              ImGuiSliderFlags flags,float railHeight,float labelSpace,ImRect& rail,float minimum=0.f) {
+                              ImGuiSliderFlags flags,float railHeight,float labelSpace,ImRect& rail,float minimum=0.f,
+                              const SliderScale* customScale=nullptr) {
     const auto origin=ImGui::GetCursorScreenPos();
     const auto width=ImGui::CalcItemWidth(),height=ImGui::GetFrameHeight();
     const auto field=ImGui::GetID(id);
+    const bool ctrlClick=ImGui::GetIO().KeyCtrl && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        ImGui::IsMouseHoveringRect({origin.x+labelSpace,origin.y},{origin.x+width,origin.y+height});
     const bool editing=ImGui::TempInputIsActive(field) ||
-        (GImGui->NavActivateId==field && (GImGui->NavActivateFlags&ImGuiActivateFlags_PreferInput));
+        (GImGui->NavActivateId==field && (GImGui->NavActivateFlags&ImGuiActivateFlags_PreferInput)) || ctrlClick;
     auto* draw=ImGui::GetWindowDrawList();
     ImGui::BeginGroup();
     ImGui::SetCursorScreenPos({origin.x+labelSpace,origin.y});
     ImGui::SetNextItemWidth(width-labelSpace);
     const int first=draw->VtxBuffer.Size;
     if(!editing)ImGui::PushStyleColor(ImGuiCol_Text,ImU32(0));
-    const bool changed=ImGui::SliderFloat(id,&value,minimum,maximum,format,flags);
+    bool changed=false;
+    if(!editing && customScale && customScale->valid()){
+        float ratio=customScale->ratioFromValue(value);
+        const ImGuiSliderFlags railFlags=(flags & ~ImGuiSliderFlags_Logarithmic)|ImGuiSliderFlags_NoRoundToFormat|ImGuiSliderFlags_AlwaysClamp;
+        if(ImGui::SliderFloat(id,&ratio,0.f,1.f,"%.4f",railFlags)){
+            const float mapped=std::clamp(customScale->valueFromRatio(ratio),minimum,maximum);
+            if(mapped!=value){value=mapped;changed=true;}
+        }
+    } else {
+        changed=ImGui::SliderFloat(id,&value,minimum,maximum,format,flags);
+    }
     if(!editing)ImGui::PopStyleColor();
     rail={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
     if(!editing){

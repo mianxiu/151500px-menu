@@ -67,7 +67,7 @@ def plain_path(path):
             raise ValueError(f'插件路径包含链接，已保留：{item}')
 
 
-def changes(folder, names, source):
+def changes(folder, names, source, *, force=False):
     plan = []
     for name in names:
         payload = (source / name).read_bytes()
@@ -81,7 +81,7 @@ def changes(folder, names, source):
             before = None
         if before is not None:
             existing = digest(name, before)
-            if existing == REVISIONS[name][-1]:
+            if existing == REVISIONS[name][-1] and not force:
                 continue
             if existing not in REVISIONS[name]:
                 raise ValueError(f'同名文件已被修改，已保留：{path}')
@@ -140,8 +140,8 @@ def install(plan, running, register=lambda: None):
         raise
 
 
-def native_plan(folders):
-    return [change for folder in folders for change in changes(folder, NATIVE, BUNDLE / 'bin')]
+def native_plan(folders, *, force=False):
+    return [change for folder in folders for change in changes(folder, NATIVE, BUNDLE / 'bin', force=force)]
 
 
 def authorize_machine_install(plan, running):

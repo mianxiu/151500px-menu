@@ -102,7 +102,7 @@ def advice(status):
 class ExtensionRecovery:
     def __init__(self, runtime):
         self.path = runtime / 'extension-recovery.json'
-        self.mode = 'reconnect'
+        self.mode = 'restart'
         self.last_restart = 0
         self.active = False
         self.result = ''

@@ -634,6 +634,13 @@ static float shapeMaskLabelWidth(ImFont* font) {
     const auto width=[&](const char* text){return font->CalcTextSizeA(font->LegacySize,FLT_MAX,0,text).x;};
     return std::ceil(std::max(width("羽化"),width("密度")));
 }
+// Photoshop Properties panel vector mask Feather slider scale (measured on PS 24.0.1).
+static constexpr std::array<MenuControls::SliderKnot,6> shapeFeatherKnots{{
+    {0.00f,0.f},{0.27f,5.f},{0.40f,10.f},{0.55f,50.f},{0.82f,200.f},{1.00f,1000.f}
+}};
+static constexpr MenuControls::SliderScale shapeFeatherScale{
+    shapeFeatherKnots.data(),int(shapeFeatherKnots.size()),0.1f
+};
 static float shapeMaskControlHeight(float textSize) {
     return std::max(menuMaskSliderHeight*scale,textSize+menuCompactGap*scale);
 }
@@ -1217,7 +1224,7 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
         ImGui::BeginDisabled(pieAnimating || shapeEyedropActive || gradientLaunching);
         inner=ImGui::GetContentRegionAvail().x;
         const float labelSpace=maskLabel+panelGap;
-        auto slider=[&](const char* label,const char* id,const char* key,float maximum,const char* format,ImGuiSliderFlags flags,RECT& bounds){
+        auto slider=[&](const char* label,const char* id,const char* key,float maximum,const char* format,ImGuiSliderFlags flags,RECT& bounds,const MenuControls::SliderScale* customScale){
             float value=shapeEditor.draft["mask"].contains(key)?shapeEditor.draft["mask"][key].get<float>():shapeEditor.maskValues[key].get<float>();
             const auto fieldAt=ImGui::GetCursorScreenPos();const auto fieldId=ImGui::GetID(id);
             const int index=std::string_view(key)=="feather"?0:1;
@@ -1230,7 +1237,7 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
             ImRect rail;
             ImGui::SetNextItemWidth(inner);
             if(MenuControls::labeledSliderRail(label,id,value,maximum,format,flags|ImGuiSliderFlags_AlwaysClamp,
-                menuMaskRailHeight*scale,labelSpace,rail)){
+                menuMaskRailHeight*scale,labelSpace,rail,0.f,customScale)){
                 shapeEditor.draft["mask"][key]=value;shapeEditor.changed();}
             if(ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::TempInputIsActive(fieldId)){
                 char labelValue[64];std::snprintf(labelValue,sizeof(labelValue),index?"密度 %.1f%%":"羽化 %.2f px",double(value));
@@ -1238,8 +1245,8 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
             }else shapeItemTip(13+index);
             bounds={LONG(rail.Min.x),LONG(rail.Min.y),LONG(rail.Max.x),LONG(rail.Max.y)};
         };
-        slider("羽化","##mask-feather","feather",1000.f,"%.2f px",ImGuiSliderFlags_Logarithmic,shapeEditor.featherBounds);
-        slider("密度","##mask-density","density",100.f,"%.1f%%",ImGuiSliderFlags_None,shapeEditor.densityBounds);
+        slider("羽化","##mask-feather","feather",1000.f,"%.2f px",ImGuiSliderFlags_None,shapeEditor.featherBounds,&shapeFeatherScale);
+        slider("密度","##mask-density","density",100.f,"%.1f%%",ImGuiSliderFlags_None,shapeEditor.densityBounds,nullptr);
         ImGui::EndDisabled();ImGui::EndChild();
     }
     shapeHoverBounds=open || attached?shapeEditor.bounds:shapeEditor.maskBounds;

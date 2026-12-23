@@ -95,7 +95,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_preferences_persist_and_fail_closed(self):
         r = self.recovery
-        self.assertEqual(r.mode, 'reconnect')
+        self.assertEqual(r.mode, 'restart')
         for args in [{}, {'mode': 'quit'}, {'mode': 'manual', 'last_restart': 0}]:
             with self.assertRaises(ValueError):
                 r.configure(args)
@@ -108,7 +108,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ExtensionRecovery(self.path).mode, 'manual')
         self.assertEqual(r.path.read_text('utf8'), 'broken')
 
-    async def test_transient_and_default_reconnect_only(self):
+    async def test_transient_and_reconnect_only_mode(self):
+        self.recovery.configure({'mode': 'reconnect'})
         await self.observe(0, 7)
         self.status['input_diagnostics']['state'] = 'reporting'
         await self.observe(9)
@@ -198,6 +199,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.app.restart_backend.assert_not_called()
 
     async def test_menu_failure_keeps_input_intact(self):
+        self.recovery.configure({'mode': 'reconnect'})
         self.status['input_diagnostics']['state'] = 'reporting'
         self.status['menu']['ready'] = False
         self.d.hwnd = None
@@ -255,3 +257,81 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(input_fault(self.status))
         self.status['input_language']['frame_binding'] = 'pending'
         self.assertEqual(advice(self.status), 'unconfirmed')
+
+    async def test_force_recover_unlocks_orphaned_pending_and_escalates_on_offline(self):
+        from backend.main import Application
+        from backend.manager_protocol import ManagerProtocol
+        from backend.uxp_bridge import UxpBridge
+
+        app = Application.__new__(Application)
+        app.extension_recovery = self.recovery
+        app.desktop = self.d
+        app.desktop.hwnd = 1
+        app.desktop.visible = False
+        app.preferences = NS(data={'enabled': True})
+        app.operation_lock = asyncio.Lock()
+        app.closing = app.updating = app.restart_preparing = False
+        app.health_audit_report = {'dummy': True}
+        app.broadcast = AsyncMock()
+        app.dispatch = AsyncMock(return_value={'ok': True})
+        app.check_restart = Mock()
+        app.status_wake = asyncio.Event()
+        app.restart_backend = AsyncMock(return_value={'message': '正在通过桌面重新启动后台'})
+        app._sync_running_photoshop_com = Mock(return_value='Adobe Photoshop 2023')
+
+        bridge = UxpBridge.__new__(UxpBridge)
+        bridge.busy = False
+        bridge.transport = NS(pending=NS(value={'task_id': 't1'}, error=''))
+        bridge.has_active_operation = Mock(return_value=False)
+        bridge.reconcile_result = AsyncMock(return_value={'active': True, 'session_current': False, 'state': 'unknown'})
+        bridge.dismiss_pending = AsyncMock(return_value={'active': False})
+        app.bridge = bridge
+
+        with patch('backend.main.input_report', return_value={'integrity': {'mismatch': False}}):
+            res = await app.force_recover()
+        bridge.dismiss_pending.assert_awaited_once()
+        app._sync_running_photoshop_com.assert_called_once_with(force=True)
+        self.d.request_hook_renew.assert_called_once()
+        self.assertIn('已归档并解锁旧任务锁定', res['message'])
+        self.assertIn('已对齐 COM 默认版本', res['message'])
+        self.assertIn('已重连快捷键与输入法', res['message'])
+        app.restart_backend.assert_not_awaited()
+
+        # When hook host is offline, force_recover escalates to backend restart.
+        bridge.transport.pending = NS(value=None, error='')
+        self.d.request_hook_renew.return_value = 'offline'
+        with patch('backend.main.input_report', return_value={'integrity': {'mismatch': False}}):
+            res2 = await app.force_recover()
+        self.assertTrue(res2.get('restarting'))
+        app.restart_backend.assert_awaited_once()
+
+        # Verify ManagerProtocol accepts recovery.force
+        mgr = ManagerProtocol(app)
+        app.dispatch = AsyncMock(return_value={'message': 'ok'})
+        self.assertEqual(await mgr.request('recovery.force', {}), {'message': 'ok'})
+
+    async def test_auto_maintain_unlocks_orphaned_pending_and_aligns_com(self):
+        from backend.main import Application
+        from backend.uxp_bridge import UxpBridge
+
+        app = Application.__new__(Application)
+        app.closing = app.updating = app.restart_preparing = False
+        app.extension_install_state = {'active': False}
+        app.preferences = NS(data={'enabled': True})
+        app.operation_lock = asyncio.Lock()
+        app.photoshop_launcher = NS(active=False)
+        app.status_wake = asyncio.Event()
+        app._auto_maintain_at = 0.0
+        app._sync_running_photoshop_com = Mock(return_value='Adobe Photoshop 2023')
+
+        bridge = UxpBridge.__new__(UxpBridge)
+        bridge.busy = False
+        bridge.has_active_operation = Mock(return_value=False)
+        bridge.reconcile_result = AsyncMock(return_value={'active': True, 'session_current': False})
+        bridge.dismiss_pending = AsyncMock(return_value={'active': False})
+        app.bridge = bridge
+
+        await app.auto_maintain({'photoshop': {'uxp_recovery': {'active': True}}})
+        bridge.reconcile_result.assert_awaited_once()
+        bridge.dismiss_pending.assert_awaited_once()
+        app._sync_running_photoshop_com.assert_called_once_with()
