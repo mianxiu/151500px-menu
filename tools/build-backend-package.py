@@ -63,7 +63,7 @@ exe_checksum.write_text(sha(exe)+'  151500px-menu.exe\n','ascii')
 plugin=output_dir/('151500px-menu-UXP-'+APP_VERSION+'.zip')
 plugin.write_bytes(UxpManager(ROOT/'.runtime',ROOT/'uxp/offline-probe',ROOT/'.runtime/unused-package-root').export_builtin())
 output=output_dir/('151500px-menu-Backend-'+APP_VERSION+'.zip')
-with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED) as bundle:
+with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as bundle:
     if onedir:
         app_root = exe.parent
         for item in sorted(app_root.rglob('*')):

@@ -61,14 +61,14 @@ class HostFontAtlas {
     }
     void ensureBaseFonts() {
         if (bundledLoaded || fallbackLoaded) return;
+        wchar_t windowsPath[MAX_PATH];
+        GetWindowsDirectoryW(windowsPath, MAX_PATH);
+        fallbackLoaded = fallbackBytes.open(std::filesystem::path(windowsPath)/L"Fonts/msyh.ttc");
         if (interBytes.open(fontFolder/L"Inter.ttf") && cjkBytes.open(fontFolder/L"NotoSansCJK.otf")) {
             bundledLoaded = true;
             return;
         }
         interBytes.close(); cjkBytes.close();
-        wchar_t windowsPath[MAX_PATH];
-        GetWindowsDirectoryW(windowsPath, MAX_PATH);
-        fallbackLoaded = fallbackBytes.open(std::filesystem::path(windowsPath)/L"Fonts/msyh.ttc");
     }
     void ensureSupplementaryFonts() {
         if (extLoaded) return;
@@ -126,6 +126,12 @@ public:
                 merge.OversampleH=1; merge.OversampleV=1;
                 io.Fonts->AddFontFromMemoryTTF(cjkBytes.data(),int(cjkBytes.size()),
                     std::floor(em*scale*1.448f),&merge,nullptr);
+                // Fall back to read-only mapped Windows YaHei for rare glyphs outside
+                // the compact SC subset of NotoSansCJK.otf (0 MB private RAM).
+                if (fallbackLoaded) {
+                    io.Fonts->AddFontFromMemoryTTF(fallbackBytes.data(),int(fallbackBytes.size()),
+                        std::floor(em*scale),&merge,nullptr);
+                }
             } else if (fallbackLoaded) {
                 ImFontConfig baseCfg; baseCfg.FontDataOwnedByAtlas=false;
                 baseCfg.OversampleH=1; baseCfg.OversampleV=1;

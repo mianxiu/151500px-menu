@@ -1,5 +1,23 @@
 # 发行记录
 
+## 0.4.762（UXP 0.3.268，目录版）
+
+- 精简内置中文字体 `NotoSansCJK.otf` 为常用简体中文（GB2312）、界面与中文标点子集（8,222 个码位，体积由约 16.4 MB 降至约 1.57 MB，保留原度量参数），并在 `HostFonts.h` 中接入只读映射的系统微软雅黑（`msyh.ttc`）作为生僻字回退（不额外占用私有内存，扩展汉字继续沿用 `simsunb.ttf`／`SimsunExtG.ttf` 回退）。
+- 为 4 个原生组件（`MenuHost.exe`、`HotkeyHost.exe`、`InputContext.dll`、`GlyphOutlineHost.exe`）开启编译段级裁剪与符号剥离，排除 PyInstaller 中未使用的 `win32ui`／`pywin`／`unittest`／`pydoc`／`doctest` 模块，后端打包改用 9 级压缩；后端发行包体积由约 36 MB 降至约 19 MB。
+
+### 实测范围
+
+在 Windows 的 Photoshop 24.0.1（UXP 0.3.268、4K 200% 缩放）上，完成本机目录更新、桌面重启后台与 Photoshop（四进程均为 Medium IL `0x2000`），并通过隔离测试文档完成正常与双核低于正常优先级对照验收：
+- 久置颜色面板 → 切其他应用自动收起 → 切回 Photoshop 重开 `Tab` → 拖拽修改纯色与切换渐变及单次撤销恢复，正常与双核低于正常优先级均通过。
+- 实机截屏核对精简内置中文字体界面渲染清晰，字形图集构建约 15 ms（`512x512`）。
+- 原生 `MenuHost.exe --self-test`（正常与双核低优先级）、`HotkeyHost.exe --self-test` 与 22 项打包／重启／界面契约单元测试通过。
+
+生僻字在特殊系统字体环境下的实屏回退、1080p 物理屏对照、实体键鼠长测以及其他 Photoshop 版本（如 24.1+／25／26）仍待验证。
+
+### 安装
+
+本次更新包含 `InputContext.dll` 等原生组件重新构建，请先保存原稿并正常退出 Photoshop，更新主程序后再重新打开 Photoshop 以加载新版组件。已加载 UXP `0.3.268` 时无需另装插件。[手动下载后端 ZIP](https://github.com/mianxiu/151500px-menu/releases/download/v0.4.762/151500px-menu-Backend-0.4.762.zip)后，按[安装说明](https://github.com/mianxiu/151500px-menu/wiki/Installation)完整解压并保留同级 `_internal` 文件夹。
+
 ## 0.4.761（UXP 0.3.268，目录版）
 
 - 修复颜色面板自动画布取色器在透明背景区域存在的不可见死区：穿透透明菜单窗口正确命中底层 Photoshop 画布并同步指针/取色状态；同时修正鼠标经过「单层智能对象」及控件内部缝隙时误触发取色、悬停画布时误将颜色面板整体置灰的问题。

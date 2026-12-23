@@ -43,7 +43,11 @@ a = Analysis(
                       (str(root / 'uxp/offline-probe' / name), 'uxp/offline-probe/src') for name in MODULES],
     # Retain the historical renderer until both old PSDs pass Photoshop migration acceptance.
     hiddenimports=['win32timezone', 'backend.overlay', 'backend.text_object_render', 'comtypes.gen.UIAutomationClient'],
-    hookspath=[], runtime_hooks=[], excludes=['tkinter', 'matplotlib', 'dearpygui'], noarchive=False,
+    hookspath=[], runtime_hooks=[], excludes=[
+        'tkinter', 'matplotlib', 'dearpygui',
+        'win32ui', 'pywin', 'pywin.dialogs', 'pywin.framework', 'Pythonwin',
+        'unittest', 'pydoc', 'pydoc_data', 'doctest',
+    ], noarchive=False,
 )
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='151500px-menu',
