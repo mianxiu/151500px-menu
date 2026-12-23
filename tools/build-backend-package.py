@@ -37,8 +37,10 @@ if onedir:
             path = f'tools/photoshop-filter-probe/{folder}/{filename}'
             assert digest(filename, all_files[path].read_bytes()) == REVISIONS[filename][-1], path
     assert not any(Path(name).name.lower() == 'inputservice.dll' for name in all_files), 'Retired machine-wide TIP in package'
-    for n in ('native/MenuHost.exe', 'native/HotkeyHost.exe', 'native/InputContext.dll', 'native/GlyphOutlineHost.exe'):
+    for n in ('native/MenuHost.exe', 'native/HotkeyHost.exe', 'native/InputContext.dll'):
         assert all_files[n].read_bytes() == (ROOT / n).read_bytes(), n
+    assert 'native/GlyphOutlineHost.exe' not in all_files
+    assert not any(name.startswith('frontend/dist/') for name in all_files)
     control = 'native/control/ControlHost.exe'
     assert all_files[control].read_bytes() == (ROOT / control).read_bytes(), control
     assert not any('webview2' in name.lower() for name in all_files)
@@ -52,7 +54,7 @@ else:
             path = f'tools/photoshop-filter-probe/{folder}/{filename}'
             assert digest(filename, archive.extract(names[path])) == REVISIONS[filename][-1], path
     assert not any(Path(name).name.lower()=='inputservice.dll' for name in names), 'Retired machine-wide TIP in package'
-    for n in ('native/MenuHost.exe','native/HotkeyHost.exe','native/InputContext.dll','native/GlyphOutlineHost.exe'):
+    for n in ('native/MenuHost.exe','native/HotkeyHost.exe','native/InputContext.dll'):
         assert archive.extract(names[n])==(ROOT/n).read_bytes(),n
     control = 'native/control/ControlHost.exe'
     assert archive.extract(names[control]) == (ROOT/control).read_bytes(), control

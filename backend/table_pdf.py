@@ -21,7 +21,7 @@ from .text_object import source
 
 
 
-_GLYPH_TOOL = ROOT / 'native/GlyphOutlineHost.exe'
+_GLYPH_TOOL = ROOT / 'native/MenuHost.exe'
 _WPF_TOOL = ROOT / 'native/control/ControlHost.exe'
 log = logging.getLogger(__name__)
 _CELL_LINE_HEIGHT = 1.2
@@ -32,9 +32,7 @@ _PDF_COORDINATE = re.compile(r'-?\d+(?:\.\d+)?')
 _PATH_OPERANDS = {'m': 2, 'l': 2, 'c': 6, 'h': 0, 'f': 0, 'f*': 0}
 _glyph_lock = Lock()
 _glyph_cache = OrderedDict()
-_glyph_process = None
-_glyph_responses = None
-_glyph_worker_wpf = False
+_glyph_workers = {False: None, True: None}
 
 
 def _receive_glyphs(stream, responses):
@@ -49,24 +47,25 @@ def _receive_glyphs(stream, responses):
         responses.put(None)
 
 
-def _stop_glyph_worker():
-    global _glyph_process, _glyph_responses, _glyph_worker_wpf
-    process = _glyph_process
-    _glyph_process = _glyph_responses = None
-    _glyph_worker_wpf = False
-    if process is None:
-        return
-    try:
-        process.stdin.close()
-    except OSError:
-        pass
-    try:
-        process.wait(timeout=1)
-    except subprocess.TimeoutExpired:
-        process.terminate()
-        process.wait(timeout=3)
-    finally:
-        process.stdout.close()
+def _stop_glyph_worker(wpf=None):
+    slots = (False, True) if wpf is None else (bool(wpf),)
+    for slot in slots:
+        entry = _glyph_workers.get(slot)
+        _glyph_workers[slot] = None
+        if entry is None:
+            continue
+        process, _ = entry
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            process.wait(timeout=3)
+        finally:
+            process.stdout.close()
 
 
 def close_glyph_worker():
@@ -143,19 +142,22 @@ def _validate_outlines(outlines, payload):
 
 
 def _worker_request(payload, *, wpf=False):
-    global _glyph_process, _glyph_responses, _glyph_worker_wpf
-    if _glyph_process is None or _glyph_process.poll() is not None or _glyph_worker_wpf != wpf:
-        _stop_glyph_worker()
-        tool, mode = (_WPF_TOOL, '--table-glyphs-daemon') if wpf else (_GLYPH_TOOL, '--glyph-outlines-daemon')
-        _glyph_process = subprocess.Popen([str(tool), mode], stdin=subprocess.PIPE,
+    slot = bool(wpf)
+    entry = _glyph_workers.get(slot)
+    if entry is None or entry[0].poll() is not None:
+        _stop_glyph_worker(slot)
+        tool, mode = (_WPF_TOOL, '--table-glyphs-daemon') if slot else (_GLYPH_TOOL, '--glyph-outlines-daemon')
+        process = subprocess.Popen([str(tool), mode], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-        _glyph_worker_wpf = wpf
-        _glyph_responses = Queue()
-        Thread(target=_receive_glyphs, args=(_glyph_process.stdout, _glyph_responses),
-               name='photoshop-glyph-outlines', daemon=True).start()
-    _glyph_process.stdin.write(_request_bytes(payload))
-    _glyph_process.stdin.flush()
-    return _glyph_responses.get(timeout=30)
+        responses = Queue()
+        Thread(target=_receive_glyphs, args=(process.stdout, responses),
+               name='photoshop-glyph-outlines-wpf' if slot else 'photoshop-glyph-outlines', daemon=True).start()
+        entry = (process, responses)
+        _glyph_workers[slot] = entry
+    process, responses = entry
+    process.stdin.write(_request_bytes(payload))
+    process.stdin.flush()
+    return responses.get(timeout=30)
 
 
 def _request_outlines(payload, *, missing_ok):
@@ -164,7 +166,7 @@ def _request_outlines(payload, *, missing_ok):
     except FileNotFoundError:
         raise  # The one-shot command uses the same missing executable.
     except (Empty, OSError, ValueError):
-        _stop_glyph_worker()
+        _stop_glyph_worker(False)
     # The worker is isolated and read-only. A failed transport may be retried
     # once in a fresh process. A confirmed unsupported face is never retried.
     result = subprocess.run([str(_GLYPH_TOOL), '--glyph-outlines'], input=_request_bytes(payload),
@@ -179,7 +181,7 @@ def _request_wpf(payload):
     try:
         return _read_glyph_response(_worker_request(payload,wpf=True), payload, missing_ok=bool(family))
     except (Empty, OSError, ValueError):
-        _stop_glyph_worker()
+        _stop_glyph_worker(True)
     bold = payload.get('bold') is True
     options = ['--table-glyphs-daemon'] if bold else ['--text-glyphs', family] if family else ['--table-glyphs']
     result = subprocess.run([str(_WPF_TOOL), *options], input=_request_bytes(payload if bold else payload['cells']),
@@ -209,7 +211,7 @@ def _cached_glyphs(keys, request):
         for key in keys:
             found.append(_glyph_cache[key])
             _glyph_cache.move_to_end(key)
-        while len(_glyph_cache) > 512:
+        while len(_glyph_cache) > 2048:
             _glyph_cache.popitem(last=False)
         return found
 
@@ -403,8 +405,10 @@ def _wrap_table(model, edges, rule, em, bold_header):
     rows, canvas, style = model['table'], model['canvas'], model['style']
     tags = style.get('mode')=='tags'
     height, density = canvas['height'], canvas['resolution']/72
-    # Reserve insets against the full height so growing a row never changes its break width.
-    insets = [_cell_insets(style, right-left, height, density, rule, tags)
+    nominal_row_h = height / len(rows)
+    # Reserve vertical insets against the nominal row height so multi-row tables
+    # don't over-reserve vertical padding while keeping break widths independent of row growth.
+    insets = [_cell_insets(style, right-left, nominal_row_h, density, rule, tags)
               for left, right in zip(edges, edges[1:])]
     column_align = style.get('alignments', ['inherit']*len(insets))
     default_align = model.get('align', 'left')
@@ -567,7 +571,7 @@ def _compose(model, progress=None):
     header = style.get('header',False)
     header_fill = style.get('header_fill') if header else None
     header_text_color = style.get('header_text_color') if header else None
-    header_rule = header and style.get('header_rule',False)
+    header_rule = header and not tags and len(rows) > 1 and style.get('header_rule',False)
     border_kind = style.get('border_style','grid') if not tags else 'grid'
     cell_outline = border_kind=='grid' and (not tags or style.get('tag_border',True))
     content_rule = rule if cell_outline or (not tags and border_kind!='none') or header_rule else 0
@@ -618,12 +622,17 @@ def _compose(model, progress=None):
     vertical_align = style.get('vertical_align', 'top' if 'padding_sides' in style else 'center')
     nominal_scale = nominal_em/100
     single_cells = {(value,r==0 and bold_header) for r,row in enumerate(rows) for value in row if '\n' not in value}
-    baseline_offsets = {}
+    baseline_ratios = {}
     for bold in (False,True):
         outlines = [outline for key,outline in forms.items() if key in single_cells and key[1]==bold]
         above = max((b-y for _,_,y,_,_,b,_ in outlines), default=0)
         below = max((y+h-b for _,_,y,_,h,b,_ in outlines), default=0)
-        baseline_offsets[bold] = (above-below)*nominal_scale/2
+        baseline_ratios[bold] = (above-below)/2
+    if separated:
+        if border_kind!='grid':
+            _table_rules(ops,width,height,edges,row_edges,outer,rule,border_kind,border_color,header_rule)
+        elif header_rule:
+            _table_rules(ops,width,height,edges,row_edges,outer,rule,'none',border_color,True)
     frames = []
     for r,row in enumerate(rows):
         if wrap:
@@ -679,16 +688,11 @@ def _compose(model, progress=None):
             elif vertical_align == 'bottom':
                 top = h-pb-gh*scale
             else:
-                top = pt+(h-pt-pb)/2+baseline_offsets[bold]+(gy-baseline)*scale
+                top = pt+(h-pt-pb)/2+baseline_ratios[bold]*scale+(gy-baseline)*scale
                 top = max(pt,min(h-pb-gh*scale,top))
             ops.append(_op('q',ink,scale,0,0,scale,x+left-gx*scale,y+top-gy*scale,'cm',name,'Do Q'))
         if progress:
             progress(f'表格已排版 {r+1}/{len(rows)} 行')
-    if separated:
-        if border_kind!='grid':
-            _table_rules(ops,width,height,edges,row_edges,outer,rule,border_kind,border_color,header_rule)
-        elif header_rule:
-            _table_rules(ops,width,height,edges,row_edges,outer,rule,'none',border_color,True)
     return TableLayout(digest,width,height,density,tuple(row_edges),wrap.row_extra if wrap else 0.,tuple(edges),
                        tuple(tuple(row) for row in frames),tuple(resources),tuple(ops))
 

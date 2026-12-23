@@ -87,7 +87,7 @@ class BoxPlan:
 
 def _box_edge(value, density):
     if type(value) in (int, float) and math.isfinite(value):
-        return float(value)
+        return float(value) * density
     if isinstance(value, dict) and value.get('_unit') in ('pixelsUnit', 'pointsUnit'):
         amount = value.get('_value')
         if type(amount) in (int, float) and math.isfinite(amount):

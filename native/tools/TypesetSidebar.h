@@ -402,11 +402,28 @@ inline void MenuToolsPanel::localFind(){
     std::vector<MenuControls::TextRange> ranges;
     const std::string_view value=draft,query=find;
     if(textUnitPositions(query).size()>202){findDirty=false;findError="查找内容超出上限";return;}
-    if(!query.empty())for(size_t next=value.find(query);next!=std::string_view::npos;next=value.find(query,next+query.size()))
-        ranges.emplace_back(int(next),int(next+query.size()));
+    if(!query.empty()){
+        if(caseMode==0){
+            for(size_t next=value.find(query);next!=std::string_view::npos;next=value.find(query,next+query.size()))
+                ranges.emplace_back(int(next),int(next+query.size()));
+        }else{
+            const auto positions=textUnitPositions(value);
+            const auto wideValue=wideText(value);
+            const auto wideQuery=wideText(query);
+            if(!wideQuery.empty() && wideValue.size()>=wideQuery.size()){
+                std::wstring lowValue=wideValue,lowQuery=wideQuery;
+                if(!lowValue.empty())CharLowerBuffW(lowValue.data(),DWORD(lowValue.size()));
+                if(!lowQuery.empty())CharLowerBuffW(lowQuery.data(),DWORD(lowQuery.size()));
+                for(size_t next=lowValue.find(lowQuery);next!=std::wstring::npos;next=lowValue.find(lowQuery,next+lowQuery.size())){
+                    if(next<positions.size() && next+lowQuery.size()<positions.size())
+                        ranges.emplace_back(positions[next],positions[next+lowQuery.size()]);
+                }
+            }
+        }
+    }
     setFindRanges(std::move(ranges));findDirty=false;
 }
-inline void MenuToolsPanel::jumpFind(int step){
+inline void MenuToolsPanel::jumpFind(int step,bool focusCanvas){
     if(findRanges.empty())return;
     const auto at=[&](int byte){return int(std::lower_bound(findRanges.begin(),findRanges.end(),byte,
         [](const auto& range,int offset){return range.first<offset;})-findRanges.begin());};
@@ -415,7 +432,9 @@ inline void MenuToolsPanel::jumpFind(int step){
     else if(findIndex<0)findIndex=(at(cursorPos)+(step<0?count-1:0))%count;
     else findIndex=(findIndex+count+step)%count;
     selectionStart=findRanges[findIndex].first;selectionEnd=cursorPos=findRanges[findIndex].second;
-    showCanvasSource=true;restoreDraftFocus=true;revealFindMatch=true;
+    showCanvasSource=true;
+    if(focusCanvas)restoreDraftFocus=true;
+    revealFindMatch=true;
 }
 inline Json MenuToolsPanel::findParams()const{
     return {{"revision",revision},{"draft",draft},{"find",find},{"regex",replaceMode==1},{"ignore_case",caseMode==1}};
@@ -466,7 +485,8 @@ inline void MenuToolsPanel::applyFindReplacement(const Json& result){
     textTab=0;editingCanvasResult=false;showCanvasSource=true;
     if(findReplaceSelection){selectionStart=remap((*findReplaceSelection)[0],false);selectionEnd=cursorPos=remap((*findReplaceSelection)[1],true);}
     else selectionStart=selectionEnd=cursorPos=resume;
-    lastSelectionStart=selectionStart;lastSelectionEnd=selectionEnd;restoreDraftFocus=true;
+    lastSelectionStart=selectionStart;lastSelectionEnd=selectionEnd;
+    if(!findInputActive)restoreDraftFocus=true;
     if(findOnlyCurrent){findResume=resume;findStep=1;}
     changedText();
 }
@@ -524,7 +544,7 @@ inline void MenuToolsPanel::drawFindBar(float scale,bool wide){
         findDirty=bool(find[0]);findChanged=ImGui::GetTime();
     }
     if(jump && find[0] && !composingText())findStep=ImGui::GetIO().KeyShift?-1:1;
-    if(findDirty && flags==0 && !composingText())localFind();
+    if(findDirty && replaceMode==0 && !composingText())localFind();
     if(findDirty && !pending && !composingText() && !(GImGui->CurrentItemFlags&ImGuiItemFlags_Disabled) &&
        (findStep || ImGui::GetTime()-findChanged>=(replaceMode==1?.18:.05))){
         findDirty=false;requestedFindEpoch=findEpoch;
@@ -538,10 +558,10 @@ inline void MenuToolsPanel::drawFindBar(float scale,bool wide){
         ImGui::EndDisabled();
         ImGui::SameLine();
     }else ImGui::SameLine();
-    if(findStep && findCount>=0){jumpFind(findStep);findStep=0;}
+    if(findStep && findCount>=0){jumpFind(findStep,!findInputActive);findStep=0;}
     ImGui::BeginDisabled(pending || composingText() || scopedListSaved || localListRange[0]>=0 || findRanges.empty());
     if((MenuControls::button("替换",scale) || enter) && !pending && !composingText() && !findRanges.empty()){
-        if(findIndex<0)jumpFind(1);
+        if(findIndex<0)jumpFind(1,!findInputActive);
         if(findIndex>=0)replaceFind(true,std::array<int,2>{findRanges[findIndex].first,findRanges[findIndex].second});
     }
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("替换当前匹配项（Enter）",scale);
@@ -563,13 +583,13 @@ inline void MenuToolsPanel::drawListStyle(float scale,bool unified){
             applyScheduledList();
         }
         const bool listActive=listParagraphsManaged() || (directTextTool==4 && listMode!=2);
-        const bool canEditList=!scopedListSaved && draft[0] && !(pending && !tableReadPending()) && !composingText() && kerningEdits.empty();
+        const bool canEditList=!newText && !scopedListSaved && draft[0] && !(pending && !tableReadPending()) && !composingText() && kerningEdits.empty();
         ImGui::BeginDisabled(!canEditList);
         const char* toggleNames[]={"项目列表","编号列表"};
         const int toggleGlyphs[]={83,84};
         MenuControls::iconGroup<2>("##list-mode",scale,false,
             [&](int i){return MenuControls::IconGroupItem{toggleNames[i],toggleGlyphs[i],listActive && listMode==i,true,false,
-                (listActive && listMode==i)?"点击关闭":"点击开启",false};},
+                newText?"请先置入新文字后再应用列表":(listActive && listMode==i)?"点击关闭":"点击开启",false};},
             [&](int i){
                 if(localListRange[0]>=0){changedText();textTab=0;}
                 if(listActive && listMode==i)listMode=2;
@@ -673,6 +693,21 @@ inline void MenuToolsPanel::drawTextKind(float scale,bool available){
         draftTextKind=kind?"box":"paint";
         draftBoxSize=kind?(sourceTextKind=="box"?sourceBoxSize:measuredTextBox):std::array<float,2>{};
         draftBoxOffset=0;canvasWrap=paragraphIndentsSupported=kind!=0;
+        if(!kind && scopedStyles){
+            for(auto it=styleDraft.edits.begin();it!=styleDraft.edits.end();){
+                const auto& key=it->first;
+                if(key=="align"){
+                    auto& runs=it->second;
+                    runs.erase(std::remove_if(runs.begin(),runs.end(),[](const auto& run){
+                        return run.value.is_string() && run.value!="left" && run.value!="center" && run.value!="right";
+                    }),runs.end());
+                    if(runs.empty())it=styleDraft.edits.erase(it);
+                    else ++it;
+                }else if(paragraphProperty(key) && key!="spaceBefore" && key!="spaceAfter"){
+                    it=styleDraft.edits.erase(it);
+                }else ++it;
+            }
+        }
         resizeHandle=0;showCanvasSource=true;
         editorStyleRange={-1,-1,-1,-1};changedText();
     }
@@ -695,13 +730,17 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
     }
     ImGui::EndDisabled();
     if(!revision.empty()){
-        int chars=0,lines=1;
-        for(const unsigned char* p=reinterpret_cast<const unsigned char*>(draft);*p;++p){
-            if((*p&0xc0)!=0x80)++chars;
-            if(*p=='\n')++lines;
+        if(cachedStatsGeneration!=draftGeneration){
+            cachedStatsGeneration=draftGeneration;
+            int chars=0,lines=1;
+            for(const unsigned char* p=reinterpret_cast<const unsigned char*>(draft);*p;++p){
+                if((*p&0xc0)!=0x80)++chars;
+                if(*p=='\n')++lines;
+            }
+            cachedCharCount=chars;cachedLineCount=lines;
         }
         char stats[64];
-        std::snprintf(stats,sizeof(stats),"%d 字 · %d 行",chars,lines);
+        std::snprintf(stats,sizeof(stats),"%d 字 · %d 行",cachedCharCount,cachedLineCount);
         MenuControls::detailLine(stats,scale);
     }
     if(revision.empty()){
@@ -779,9 +818,13 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
             const bool splitActive=textTab==3;
             const float splitTop=ImGui::GetCursorScreenPos().y;
             int toggled=-1;
+            ImGui::BeginDisabled(newText);
             MenuControls::textSegments("##split-mode",modes,scale,
                 [&](size_t i){return splitActive && splitMode==int(i);},
                 [&](size_t i){toggled=int(i);});
+            ImGui::EndDisabled();
+            if(newText && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip))
+                MenuControls::tip("请先置入新文字后再拆分图层",scale);
             if(toggled>=0){
                 directTextTool=-1;showCanvasSource=true;editingCanvasResult=false;
                 // Leave the selection-only list preview before changedText resets its tab.

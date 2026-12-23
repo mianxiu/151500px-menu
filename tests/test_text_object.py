@@ -157,10 +157,12 @@ class TextObjectTests(unittest.TestCase):
         self.assertAlmostEqual(point['box'][1]*doc[1],420)
         self.assertAlmostEqual(point['em']*doc[1],100)
         self.assertEqual(point['color'],[170,32,255])
-        raw['textShape'][0]={'char':{'_value':'box'},'bounds':{'left':10,'top':20,'right':210,'bottom':100}}
+        # Photoshop stores raw textShape[0].bounds in points: 2.4,4.8,50.4,24.0 pt @ 300 PPI = 10,20,210,100 px.
+        raw['textShape'][0]={'char':{'_value':'box'},'bounds':{'left':2.4,'top':4.8,'right':50.4,'bottom':24.0}}
         size,paragraph=object_text_geometry(raw,canvas,frame,doc,style)
         self.assertTrue(paragraph['wrap'])
-        self.assertEqual(size,[200,80])
+        self.assertAlmostEqual(size[0],48.0)
+        self.assertAlmostEqual(size[1],19.2)
         self.assertAlmostEqual(paragraph['box'][0]*doc[0],420)
         self.assertAlmostEqual((paragraph['box'][2]-paragraph['box'][0])*doc[0],400)
         self.assertAlmostEqual(paragraph['em']*doc[1],100)
@@ -168,6 +170,12 @@ class TextObjectTests(unittest.TestCase):
         cropped_frame=[340,440,820,440,820,760,340,760]
         self.assertEqual(object_text_geometry(raw,canvas,cropped_frame,doc,style,crop),(size,paragraph))
         self.assertIsNone(object_text_geometry(raw,canvas,[100,120,1300,121,1300,920,100,920],doc,style))
+
+    def test_tags_mode_rejects_zero_width_only_cells(self):
+        model={'schema':3,'canvas':{'width':200,'height':100,'resolution':72,'mode':'RGB','depth':8,
+               'profile':'sRGB IEC61966-2.1'},'table':[['\u200b\ufeff','  ']],'style':{'mode':'tags'}}
+        with self.assertRaisesRegex(ValueError,'标签文字'):
+            text_object.source(model)
 
     def test_render_bounds_include_origin_and_reject_invalid_pages(self):
         raw=text_object.write('',SOURCE)

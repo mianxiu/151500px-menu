@@ -1,5 +1,25 @@
 # 发行记录
 
+## 0.4.763（UXP 0.3.268，目录版）
+
+- 将独立字形轮廓组件 `GlyphOutlineHost.exe` 合并为 `MenuHost.exe` 的 `--glyph-outlines`／`--glyph-outlines-daemon` 子命令（复用已有的 DirectWrite／Direct2D 与 JSON 运行库，`MenuHost.exe` 仅增加约 67 KB，移除约 1.25 MB 独立可执行文件），减少组件数量与重复静态库。
+- 移除已由原生桌面管理窗口替代的旧 Web 前端打包（`frontend/dist`）及启动前强制检查；浏览器直接访问本地端口时返回精简引导提示（若开发环境存在 `frontend/dist` 仍兼容静态挂载）。
+- 实测对比确认仅剩 `MenuHost.exe` 与 `HotkeyHost.exe` 两个 MinGW 原生程序时，带段级裁剪（`-Wl,--gc-sections`）的静态链接总体积（`7.61 MB`／ZIP `2.95 MB`）优于共享 3 个 MinGW 运行库 DLL（`8.79 MB`／ZIP `3.31 MB`），继续保持无外置 MinGW DLL 的静态链接方案。
+- 后端发行压缩包体积进一步由约 `18.1 MiB` 降至 `17.44 MiB`（`18,282,973` 字节），解压目录体积降至 `32.61 MB`。
+
+### 实测范围
+
+在 Windows 的 Photoshop 24.0.1（UXP 0.3.268、4K 200% 缩放）上，完成本机目录同步与桌面重启（四进程均为 Medium IL `0x2000`）：
+- 已安装目录的 `MenuHost.exe --glyph-outlines` 通过 DirectWrite 手动字偶距与字形轮廓实测；无 `frontend/dist` 时后台正常启动，`http://127.0.0.1:15151/` 返回 `200` 引导页。
+- 正常与双核低于正常优先级（`BelowNormal`）实机对照均通过 `Tab` 唤出颜色面板、拖拽改纯色、切换渐变及单步撤销恢复，`original.psd` 与资源恢复正常。
+- 原生 `MenuHost.exe --self-test`（正常与双核低优先级）与 50 项受影响 Python 单元测试（含打包、点文字/表格 PDF 与重启）均通过。
+
+完整表格与复杂混排文字写回实机、1080p 物理屏对照、实体键鼠长测以及其他 Photoshop 版本（如 24.1+／25／26）仍待验证。
+
+### 安装
+
+本次更新仅涉及后台与 `MenuHost.exe`，已加载 `0.4.762` 的 `InputContext.dll` 及 UXP `0.3.268` 时无需重启 Photoshop 即可更新后台。[手动下载后端 ZIP](https://github.com/mianxiu/151500px-menu/releases/download/v0.4.763/151500px-menu-Backend-0.4.763.zip)后，按[安装说明](https://github.com/mianxiu/151500px-menu/wiki/Installation)完整解压并保留同级 `_internal` 文件夹。
+
 ## 0.4.762（UXP 0.3.268，目录版）
 
 - 精简内置中文字体 `NotoSansCJK.otf` 为常用简体中文（GB2312）、界面与中文标点子集（8,222 个码位，体积由约 16.4 MB 降至约 1.57 MB，保留原度量参数），并在 `HostFonts.h` 中接入只读映射的系统微软雅黑（`msyh.ttc`）作为生僻字回退（不额外占用私有内存，扩展汉字继续沿用 `simsunb.ttf`／`SimsunExtG.ttf` 回退）。

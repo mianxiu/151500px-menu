@@ -279,20 +279,31 @@ public:
         if(name.empty() || sample.empty() || width<8 || width>2048 || height<8 || height>256)return Result::unavailable;
         const auto& face=draftFace(name,true);
         if(!face.physical || face.family.empty())return Result::noFace;
+        std::wstring supported;
+        supported.reserve(sample.size());
+        bool hasInk=false;
         for(size_t index=0;index<sample.size();++index){
             UINT32 code=sample[index];
+            size_t len=1;
             if(code>=0xd800 && code<=0xdbff && index+1<sample.size()){
                 const UINT32 low=sample[index+1];
-                if(low>=0xdc00 && low<=0xdfff){code=0x10000+((code-0xd800)<<10)+low-0xdc00;++index;}
+                if(low>=0xdc00 && low<=0xdfff){code=0x10000+((code-0xd800)<<10)+low-0xdc00;len=2;}
             }
-            if(!face.physical->HasCharacter(code))return Result::missingGlyph;
+            if(face.physical->HasCharacter(code)){
+                supported.append(sample,index,len);
+                if(code!=L' ' && code!=L'\t' && code!=0x3000)hasInk=true;
+            }
+            if(len==2)++index;
         }
+        if(!hasInk)return Result::missingGlyph;
+        const auto first=supported.find_first_not_of(L" \t\u3000");
+        if(first!=std::wstring::npos && first>0)supported.erase(0,first);
         Ptr<IDWriteTextFormat> format;
         Ptr<IDWriteTextLayout> layout;
         if(FAILED(write->CreateTextFormat(face.family.c_str(),face.collection.Get(),face.weight,face.style,face.stretch,em,L"",format.GetAddressOf())) ||
            FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
            FAILED(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
-           FAILED(write->CreateTextLayout(sample.data(),UINT32(sample.size()),format.Get(),float(width)-2,float(height),layout.GetAddressOf())))return Result::unavailable;
+           FAILED(write->CreateTextLayout(supported.data(),UINT32(supported.size()),format.Get(),float(width)-2,float(height),layout.GetAddressOf())))return Result::unavailable;
         if(!sampleInk || sampleWidth!=width || sampleHeight!=height){
             sampleInk.Reset();sampleTarget.Reset();sampleBitmap.Reset();
             const auto properties=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,

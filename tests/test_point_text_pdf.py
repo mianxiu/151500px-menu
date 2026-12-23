@@ -85,7 +85,8 @@ class PointTextPdfTests(unittest.TestCase):
         box_model = point_source()
         raw = box_model['layer']['text']
         raw['textKey'] = '第一段文字\r\r第二段'
-        raw['textShape'] = [{'char':{'_value':'box'},'bounds':{'left':0,'top':0,'right':220,'bottom':180}}]
+        # Photoshop stores raw textShape[0].bounds in points: 52.8×43.2 pt @ 300 PPI = 220×180 px.
+        raw['textShape'] = [{'char':{'_value':'box'},'bounds':{'left':0,'top':0,'right':52.8,'bottom':43.2}}]
         raw['textStyleRange'][0]['to'] = len(raw['textKey']) + 1
         raw['paragraphStyleRange'][0]['to'] = len(raw['textKey']) + 1
         raw['paragraphStyleRange'][0]['paragraphStyle']['spaceAfter'] = {'_unit':'pixelsUnit','_value':10}
@@ -97,8 +98,15 @@ class PointTextPdfTests(unittest.TestCase):
         self.assertAlmostEqual(plan.height, 180)
         self.assertEqual(len(plan.paragraphs), 3)
         self.assertIsNone(plan.paragraphs[1].shape)
-        self.assertEqual(plan.paragraphs[0].shape['width'], 220)
+        self.assertAlmostEqual(plan.paragraphs[0].shape['width'], 220)
         self.assertEqual(plan.paragraphs[0].shape['align'], 'left')
+        # Explicit pixelsUnit bounds stay in pixels without double-scaling.
+        px_model = copy.deepcopy(box_model)
+        px_model['layer']['text']['textShape'][0]['bounds'] = {
+            k: {'_unit': 'pixelsUnit', '_value': v} for k, v in (('left', 0), ('top', 0), ('right', 220), ('bottom', 180))}
+        px_plan = point_text_pdf.layout(px_model)
+        self.assertAlmostEqual(px_plan.width, 220)
+        self.assertAlmostEqual(px_plan.height, 180)
 
         outlines = [
             {'bounds':[0,2,180,36],'advance':180,'baseline':30,'height':40,'line_count':1,'runs':[{'run':0,'path':'m f'}]},

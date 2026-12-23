@@ -153,6 +153,19 @@ class StaticHandler(web.StaticFileHandler):
         self.set_header("Cache-Control", "no-cache")
 
 
+class NativeManagerFallbackHandler(web.RequestHandler):
+    def get(self, path=""):
+        self.set_header("Content-Type", "text/html; charset=utf-8")
+        self.set_header("Cache-Control", "no-cache")
+        self.write(
+            "<!doctype html><meta charset='utf-8'><title>151500px-menu</title>"
+            "<body style='font-family:Segoe UI,Microsoft YaHei,sans-serif;padding:24px;color:#222'>"
+            "<h3>151500px-menu 后台运行中</h3>"
+            "<p>管理界面已迁移至原生桌面窗口，请右键点击系统托盘图标并选择「打开管理窗口」。</p>"
+            "</body>"
+        )
+
+
 class PluginPreviewHandler(LocalHandler):
     async def post(self):
         try:
@@ -237,14 +250,18 @@ class Application(web.Application):
         self.restart_requested = False
         self.restart_preparing = False
         self.headless = self.no_desktop = False
-        super().__init__([
+        routes = [
             (r"/websocket", WSHandler), (r"/api/health", HealthHandler),
             (r"/api/status", StatusHandler), (r"/api/service", ServiceHandler),
             (r"/api/tasks", TasksHandler),
             (r"/api/plugins/preview", PluginPreviewHandler), (r"/api/plugins/export", PluginExportHandler),
             (r"/api/uxp/preview", UxpPreviewHandler), (r"/api/uxp/export", UxpExportHandler),
-            (r"/(.*)", StaticHandler, {"path": str(ROOT / "frontend/dist"), "default_filename": "index.html"}),
-        ], websocket_max_message_size=65536, websocket_ping_interval=20, websocket_ping_timeout=20)
+        ]
+        if (ROOT / "frontend/dist/index.html").is_file():
+            routes.append((r"/(.*)", StaticHandler, {"path": str(ROOT / "frontend/dist"), "default_filename": "index.html"}))
+        else:
+            routes.append((r"/(.*)", NativeManagerFallbackHandler))
+        super().__init__(routes, websocket_max_message_size=65536, websocket_ping_interval=20, websocket_ping_timeout=20)
 
     def startup_ready(self):
         if self.closing:
@@ -1646,8 +1663,6 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
     if _port_in_use(port):
         await reuse(port, headless)
         return
-    if not (ROOT / "frontend/dist/index.html").is_file():
-        raise RuntimeError("缺少前端构建，请在 frontend 中运行 npm install 和 npm run build")
     app = Application(port, runtime=runtime)
     app.headless,app.no_desktop=headless,no_desktop
     try:

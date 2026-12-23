@@ -53,6 +53,7 @@ static void requireText(const std::string& text);
 using Json=nlohmann::json;
 #include "ManagerPanel.h"
 #include "LegacyListGlyphs.h"
+#include "GlyphOutlines.h"
 #include "DiagnosticHint.h"
 #include "IsolationHintPanel.h"
 #include "ShortcutCornerTip.h"
@@ -304,6 +305,15 @@ int main() {
         const HRESULT apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
         if(FAILED(apartment))return 2;
         const int code=LegacyListGlyphs::run();
+        CoUninitialize();return code;
+    }
+    if(argv && argc==2 && (std::wstring_view(argv[1])==L"--glyph-outlines" ||
+                           std::wstring_view(argv[1])==L"--glyph-outlines-daemon")){
+        const bool daemon=std::wstring_view(argv[1])==L"--glyph-outlines-daemon";
+        LocalFree(argv);
+        const HRESULT apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        if(FAILED(apartment))return 1;
+        const int code=GlyphOutlines::run(daemon);
         CoUninitialize();return code;
     }
     std::wstring iconPath;DWORD parent=0;POINT testOrigin{100,100};bool managerWindow=false,sharedSurfaceTrial=false;

@@ -1175,6 +1175,23 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 if(std::string(editor.draft)!="猫😀猫猫" || editor.selectionStart!=7 || editor.selectionEnd!=10 ||
                    editor.styleDraft.edits.at("size").size()!=2)
                     throw std::runtime_error("Canvas replacement undo lost text, mixed styles or selection");
+                // Case-insensitive local literal find runs synchronously without IPC.
+                std::strcpy(editor.draft,"Alpha beta ALPHA");std::strcpy(editor.find,"alpha");
+                editor.caseMode=1;editor.findDraft=editor.draftGeneration;editor.localFind();
+                if(editor.findCount!=2 || editor.findRanges[0]!=std::pair<int,int>{0,5} ||
+                   editor.findRanges[1]!=std::pair<int,int>{11,16})
+                    throw std::runtime_error("Case-insensitive localFind missed matches");
+                // Style run insertion at byte 0 and at run boundary keeps runs gapless.
+                std::strcpy(editor.draft,"HelloWorld");editor.styleAnchor="HelloWorld";
+                editor.styleDraft={};
+                editor.styleDraft.source["size"]={{0,5,"18"},{5,11,"24"}};
+                std::strcpy(editor.draft,"AHelloWorld");editor.remapStyleRange();
+                if(editor.styleDraft.current("size",{0,1},MenuToolsPanel::displayStyle)!="18")
+                    throw std::runtime_error("Insertion at byte 0 lost leading style run");
+                std::strcpy(editor.draft,"AHelloXWorld");editor.remapStyleRange();
+                if(editor.styleDraft.current("size",{6,7},MenuToolsPanel::displayStyle)!="18" ||
+                   editor.styleDraft.current("size",{7,8},MenuToolsPanel::displayStyle)!="24")
+                    throw std::runtime_error("Insertion at style run boundary created a style hole");
             }
             {
                 MenuTextStyle text(MenuTextRole::Body);
@@ -1866,10 +1883,14 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 throw std::runtime_error("TSV paste did not extend from the selected cell in one checkpoint");
             const auto serialized=TableClipboard::encode(editor.cells),encodedQuote=TableClipboard::encode({{"a\"b","c"}});
             const auto limited=TableClipboard::parse("a\tb\tc\nd\te\tf",1,2);
+            const auto proseComma=TableClipboard::parse("Hello, world\nLine two",4,4);
+            const auto trueCsv=TableClipboard::parse("a,b\nc,d",4,4);
             if(TableClipboard::parse(serialized,TableGrid::maxRows,TableGrid::maxColumns).rows!=editor.cells ||
                TableClipboard::parse(encodedQuote,TableGrid::maxRows,TableGrid::maxColumns).rows!=TableClipboard::Grid{{"a\"b","c"}} ||
-               !limited.clipped || limited.rows!=TableClipboard::Grid{{"a","b"}})
-                throw std::runtime_error("TSV roundtrip or bounded paste failed");
+               !limited.clipped || limited.rows!=TableClipboard::Grid{{"a","b"}} ||
+               proseComma.columns!=1 || proseComma.rows!=TableClipboard::Grid{{"Hello, world"},{"Line two"}} ||
+               trueCsv.columns!=2 || trueCsv.rows!=TableClipboard::Grid{{"a","b"},{"c","d"}})
+                throw std::runtime_error("TSV roundtrip, CSV heuristic or bounded paste failed");
             if(auto* painter=canvasGlyphTarget.prepare(device);!painter || !TableNativeDrawing::clippingSelfTest(*painter))
                 throw std::runtime_error("Native table geometry lost its clip or glyph hole");
             editor.restoreDraft(false);
@@ -1889,6 +1910,9 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             const auto resized=MenuToolsPanel::resizedTable(initial,5,{-10,-20},{480,320},true);
             if(resized.Max.x!=115 || resized.Max.y!=70 || std::abs(resized.GetWidth()/resized.GetHeight()-2.f)>.04f)
                 throw std::runtime_error("Corner resizing lost its fixed edge or aspect ratio");
+            const auto unbounded=MenuToolsPanel::resizedTable(ImRect({0,0},{100,50}),1,{-40,0},{30000,30000},false,false);
+            if(unbounded.GetWidth()!=140.f)
+                throw std::runtime_error("Existing table object could not expand via left resize handle");
             editor.fitTableContent();
             if(editor.tableSize().x<1 || editor.tableSize().y<1 || !editor.tableWidth[0] || !editor.tableHeight[0])
                 throw std::runtime_error("Measured table dimensions are unavailable");

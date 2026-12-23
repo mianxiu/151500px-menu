@@ -198,11 +198,42 @@ inline void MenuToolsPanel::drawNativeTable(ImDrawList& draw,ImVec2 top,ImVec2 d
     trackTableCellDrag(bounds,fit,tableNativeRows.data(),tableNativeColumns.data(),ImGui::GetIO().MousePos,
         selectable && !tableHeaderDrag.snapshot,over,true);
     if(tableSelectionKeyboard(selectable)){
-        copySelectedTableCells();
         const auto& io=ImGui::GetIO();
-        if(!tableEditing && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
-           (ImGui::IsKeyPressed(ImGuiKey_Delete,false) || ImGui::IsKeyPressed(ImGuiKey_Backspace,false)))
-            clearTableSelection();
+        if(io.KeyCtrl && !io.KeyShift && !io.KeyAlt &&
+           ImGui::IsKeyPressed(ImGuiKey_V,ImGuiInputFlags_None,ImGuiKeyOwner_Any)){
+            const char* data=ImGui::GetClipboardText();
+            if(data && (!tableEditing || std::strpbrk(data,"\t\r\n"))){
+                ImGui::ClearActiveID();pasteTableBlock(data);
+            }
+        }
+        copySelectedTableCells();
+        if(!tableEditing && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper){
+            const int rowsCount=int(cells.size()),colsCount=int(cells.front().size());
+            int r=TableGrid::row(tableCell),c=TableGrid::column(tableCell);
+            int dr=0,dc=0;
+            if(ImGui::IsKeyPressed(ImGuiKey_LeftArrow))--dc;
+            if(ImGui::IsKeyPressed(ImGuiKey_RightArrow))++dc;
+            if(ImGui::IsKeyPressed(ImGuiKey_UpArrow))--dr;
+            if(ImGui::IsKeyPressed(ImGuiKey_DownArrow))++dr;
+            if(ImGui::IsKeyPressed(ImGuiKey_Tab,ImGuiInputFlags_None,ImGuiKeyOwner_Any)){
+                const int flat=std::clamp(r*colsCount+c+(io.KeyShift?-1:1),0,rowsCount*colsCount-1);
+                selectTableCell(TableGrid::index(flat/colsCount,flat%colsCount),false);
+            }else if(dr || dc){
+                if(io.KeyShift){
+                    const auto cur=selectedTableRange();
+                    const int focusRow=std::clamp((cur.bottom-1==r && cur.top<r?cur.top:cur.bottom-1)+dr,0,rowsCount-1);
+                    const int focusCol=std::clamp((cur.right-1==c && cur.left<c?cur.left:cur.right-1)+dc,0,colsCount-1);
+                    tableRange=TableGrid::between(tableCell,TableGrid::index(focusRow,focusCol));
+                }else{
+                    const int next=TableGrid::index(std::clamp(r+dr,0,rowsCount-1),std::clamp(c+dc,0,colsCount-1));
+                    if(next!=tableCell)selectTableCell(next,false);
+                }
+            }
+            if(ImGui::IsKeyPressed(ImGuiKey_Delete,false) || ImGui::IsKeyPressed(ImGuiKey_Backspace,false))
+                clearTableSelection();
+            else if(ImGui::IsKeyPressed(ImGuiKey_F2,false) || ImGui::IsKeyPressed(ImGuiKey_Enter,false))
+                selectTableCell(tableCell,true);
+        }
     }
     const auto selection=visibleTableRange();
     const int rows=int(cells.size()),columns=int(cells.front().size());

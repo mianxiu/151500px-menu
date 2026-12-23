@@ -223,7 +223,7 @@ def compute(source,params, *, selected_list=None, owned_list=None, list_updates=
             parts.append(replacement);origin=origins[min(offsets[start],max(0,len(origins)-2))]
             length=units(replacement)
             mapped.extend([origin]*length)
-            draft_mapped.extend([offsets[min(start,max(0,len(text)-1))]]*length)
+            draft_mapped.extend([min(offsets[start],max(0,offsets[-1]-1))]*length)
             cursor=end
         parts.append(text[cursor:]);mapped.extend(origins[offsets[cursor]:-1])
         mapped.append(origins[-1] if cursor<len(text) else mapped[-1] if mapped else 0)

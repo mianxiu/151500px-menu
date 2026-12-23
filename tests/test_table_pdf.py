@@ -229,3 +229,55 @@ class TablePdfTests(unittest.TestCase):
                 self.assertEqual(list(table_pdf._table_outlines([['标题']],None,True)),[(('标题',True),shape[0])])
             native.assert_called_once_with(request,missing_ok=True)
             wpf.assert_called_once_with(request)
+
+    def test_shrunk_cell_baseline_scales_proportionally_and_separated_rules_paint_under_text(self):
+        # Wide cell shrinks to 20% scale; baseline offset must scale with the shrunk cell, not nominal_scale.
+        model = {'schema': 3, 'canvas': {'width': 120, 'height': 60, 'resolution': 72,
+                 'mode': 'RGB', 'depth': 8, 'profile': 'sRGB IEC61966-2.1'},
+                 'table': [['WIDE']], 'style': {'font_size': 20, 'padding': 2, 'margin': 4, 'border_style': 'horizontal'}}
+        # Asymmetric baseline: y=0, h=40, baseline=35 -> above=35, below=5 -> ratio=(35-5)/2=15.
+        glyph = {'bounds': [0, 0, 2000, 40], 'baseline': 35, 'advance': 2000, 'path': '0 0 2000 40 re f'}
+        with tempfile.TemporaryDirectory() as folder, patch.object(table_pdf, '_glyphs', return_value=[glyph]):
+            path = Path(folder) / 'shrunk.pdf'
+            layout = table_pdf._compose(model)
+            ops = '\n'.join(layout.commands)
+            # Horizontal rules must appear BEFORE the cell glyph /C0 Do so rules don't paint over text.
+            self.assertLess(ops.index('re f'), ops.index('/C0 Do'))
+            # The shrunk cell (y-center around 30) should stay centered, not pushed down by unscaled baseline offset.
+            table_pdf.render(model, path)
+            content = PdfReader(path).pages[0].get_contents().get_data().decode('ascii')
+            import re
+            match = re.search(r'([0-9.]+) 0 0 [0-9.]+ [0-9.]+ ([0-9.]+) cm /C0 Do', content)
+            self.assertIsNotNone(match)
+            scale, ty = float(match.group(1)), float(match.group(2))
+            self.assertLess(scale, 0.1)
+            # Center of cell is y=30; glyph height is 40*scale (~2px); ty should be near 29, not > 31.
+            self.assertAlmostEqual(ty + 20 * scale, 30.0, delta=1.0)
+
+    def test_multi_row_wrapped_table_uses_row_height_for_vertical_insets(self):
+        # 12 rows in 360px height (30px/row) with padding=50: clamping vertical insets to
+        # nominal row height (30/3 = 10px/side, 20px total + 9.6px text <= 30px) succeeds,
+        # whereas clamping against full 360px height reserved 100px/row and overflowed.
+        model = {'schema': 3, 'canvas': {'width': 300, 'height': 360, 'resolution': 72,
+                 'mode': 'RGB', 'depth': 8, 'profile': 'sRGB IEC61966-2.1'},
+                 'table': [[f'R{i}'] for i in range(12)],
+                 'style': {'wrap': True, 'font_size': 8, 'padding': 50}}
+        outline = {'bounds': [0, 0, 20, 8], 'advance': 20, 'baseline': 7, 'height': 9, 'line_count': 1, 'path': '0 0 20 8 re f'}
+        with patch.object(table_pdf, '_wrapped_outlines', side_effect=lambda samples, *_: [outline] * len(samples)):
+            layout = table_pdf.prepare_wrap(model)
+            self.assertEqual(len(layout.rows), 13)
+            self.assertAlmostEqual(layout.rows[-1], 360.0)
+
+    def test_tags_mode_ignores_header_rule_and_single_row_grid_omits_header_rule(self):
+        glyph = {'bounds': [0, 0, 10, 10], 'path': '0 0 10 10 re f'}
+        with patch.object(table_pdf, '_glyphs', side_effect=lambda cells, **_: [glyph] * len(cells)):
+            tags_model = {'schema': 3, 'canvas': {'width': 200, 'height': 100, 'resolution': 72,
+                          'mode': 'RGB', 'depth': 8, 'profile': 'sRGB IEC61966-2.1'},
+                          'table': [['A'], ['B']], 'style': {'mode': 'tags', 'header': True, 'header_rule': True, 'tag_border': False}}
+            tags_ops = '\n'.join(table_pdf._compose(tags_model).commands)
+            self.assertNotIn('re f', tags_ops)
+            one_row = {'schema': 3, 'canvas': {'width': 200, 'height': 50, 'resolution': 72,
+                       'mode': 'RGB', 'depth': 8, 'profile': 'sRGB IEC61966-2.1'},
+                       'table': [['A']], 'style': {'border_style': 'none', 'header': True, 'header_rule': True}}
+            one_ops = '\n'.join(table_pdf._compose(one_row).commands)
+            self.assertNotIn('re f', one_ops)

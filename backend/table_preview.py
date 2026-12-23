@@ -110,8 +110,8 @@ class _Drawing:
                 state = replace(state, transform=(a*scale, tx+a*x, ty+a*y))
             elif name == 'Do' and forms is not None and args[0] in forms:
                 geometry, bounds = forms[args[0]]
-                x, y, right, bottom = bounds
-                clip_id = self.path([('re', x, y, right-x, bottom-y)])
+                x, y, right, bottom = (round(v, 4) for v in bounds)
+                clip_id = self.path([('re', x, y, round(right-x, 4), round(bottom-y, 4))])
                 form_state = replace(state, clip=(*state.clip, (clip_id, state.transform)))
                 self.walk(geometry, form_state)
             else:

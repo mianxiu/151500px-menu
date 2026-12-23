@@ -317,12 +317,22 @@ def object_text_geometry(raw,canvas,frame,document,style,pdf_bounds=None):
         red,green,blue=(int(color[i:i+2],16) for i in (1,3,5))
     x,y=(anchor['_value']/100 for anchor in anchors)
     wrap=shape['char']['_value']=='box'
+    pt_to_px=canvas['resolution']/72
     if wrap:
         bounds=shape.get('bounds',{})
-        if any(type(bounds.get(key)) not in (int,float) for key in ('left','top','right','bottom')):return None
-        l,t,r,b=(bounds[key] for key in ('left','top','right','bottom'))
-        size=[r-l,b-t]
+        def _edge_pt(value):
+            if type(value) in (int,float) and math.isfinite(value):return float(value)
+            if isinstance(value,dict) and value.get('_unit') in ('pointsUnit','pixelsUnit'):
+                amount=value.get('_value')
+                if type(amount) in (int,float) and math.isfinite(amount):
+                    return float(amount)/(pt_to_px if value['_unit']=='pixelsUnit' else 1.0)
+            return None
+        edges=[_edge_pt(bounds.get(key)) for key in ('left','top','right','bottom')]
+        if any(edge is None for edge in edges):return None
+        l_pt,t_pt,r_pt,b_pt=edges
+        size=[r_pt-l_pt,b_pt-t_pt]
         if not all(1<=side<=100000 for side in size):return None
+        l,t,r,b=(edge*pt_to_px for edge in edges)
     else:
         l,t=0,-source_em
         r=max(0,(1-x)*canvas['width'])+source_em

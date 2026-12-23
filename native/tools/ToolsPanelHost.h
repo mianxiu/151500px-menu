@@ -414,7 +414,7 @@ struct MenuToolsPanel {
         auto& source=redo?redoDrafts:undoDrafts;
         auto& target=redo?undoDrafts:redoDrafts;
         if(source.empty())return;
-        lastTableEdit=-1;tableHeaderDrag={};tableCellDrag={};
+        lastTableEdit=-1;tableHeaderDrag={};tableCellDrag={};tableGrip=0;tableColumnChanged=false;
         target.push_back(draftState(draft));
         auto state=std::move(source.back());source.pop_back();
         target.back().tableOnly=state.tableOnly;
@@ -433,6 +433,7 @@ struct MenuToolsPanel {
         }
         if(state.tableOnly)return;
         std::snprintf(draft,sizeof(draft),"%s",state.text.c_str());
+        const bool wasGroupFocused=groupFieldActive;
         if(textTab==3){
             groupFields=std::move(state.groups);groupRule=std::move(state.groupRule);groupDraft=draft;
         }
@@ -460,6 +461,13 @@ struct MenuToolsPanel {
         ++draftBufferId;restoreDraftFocus=canvasTextActive || fallbackDraftActive || sideTextActive;
         editorStyleRange={-1,-1,-1,-1};kerningFieldAt=-1;kerningFieldInvalid=false;
         changedText();
+        if(textTab==3){
+            if(groupFields.empty())syncLocalSplitFields();
+            if(wasGroupFocused && !groupFields.empty()){
+                const int group=findGroupForCaret(groupFields,cursorPos);
+                if(group>=0)focusGroupAfterPaste=group;
+            }
+        }
     }
     bool viewDirty=false;
     double lastViewChange=0;
@@ -489,8 +497,9 @@ struct MenuToolsPanel {
     bool captureFormatPainter();
     bool applyFormatPainter();
     void drawFormatPainter(float scale);
+    bool canApplyStyleKey(std::string_view key,const Json& value)const;
     void loadStyleRanges(const Json& profiles);
-    void stageStyle(const char* key,Json value,bool remember=true);
+    void stageStyle(const char* key,Json value,bool remember=true,bool localOnly=false);
     void refreshStyleEditor();
     std::array<int,2> selectedStyleBytes(int scope)const;
     Json styleChanges()const;
@@ -621,6 +630,11 @@ struct MenuToolsPanel {
     void setInkPreview(std::optional<EditorColorPicker::RGB> color,std::array<int,2> range);
     int localDraftGeneration=-1;
     int localLayoutSerial=0,findRectsLayout=-1,findRectsMatches=-1;
+    int cachedStatsGeneration=-1,cachedCharCount=0,cachedLineCount=1;
+    int cachedSelLayout=-1;
+    UINT32 cachedSelFirst=0,cachedSelLast=0;
+    float cachedSelWidth=0,cachedSelHeight=0;
+    std::vector<ImRect> cachedSelRects;
     struct FindRect { ImRect bounds;int index; };
     std::vector<FindRect> findRects;
     uint64_t localGlyphDevice=0;
@@ -665,7 +679,7 @@ struct MenuToolsPanel {
     void updateFindRects(float clipHeight);
     void drawFindHighlights(ImDrawList& draw,const CanvasViewTransform& view,ImVec2 at,ImVec2 factor,float clipHeight);
     void drawCanvasSelection(ImDrawList& draw,const CanvasViewTransform& view,ImVec2 at,ImVec2 factor,ImU32 ink,bool focus,bool followCaret=false,bool matches=false);
-    static void drawLayoutSelection(ImDrawList& draw,const CanvasViewTransform& view,ImVec2 at,ImVec2 factor,ImU32 ink,
+    void drawLayoutSelection(ImDrawList& draw,const CanvasViewTransform& view,ImVec2 at,ImVec2 factor,ImU32 ink,
                                     bool focus,bool followCaret,const DraftRows& rows,float width,float clipHeight,
                                     UINT32 firstUnit,UINT32 lastUnit,UINT32 cursorUnit,bool drawSelection=true);
     bool loadProofPixels(BYTE* bytes,DWORD length,int width,int height,ID3D11ShaderResourceView** image);
@@ -928,10 +942,16 @@ struct MenuToolsPanel {
                 cells.assign(2,std::vector<std::string>(2));
                 if(textTab==6)textTab=0;
             }
-            loadTableStyle(result.value("table_style",Json::object()));captureTable();
+            loadTableStyle(result.value("table_style",Json::object()));
+            if(tableWrap && (tableDimension(tableWidth)<=0 || tableDimension(tableHeight)<=0)){
+                const auto size=tableSize();
+                setTableSize(size.x,size.y);
+            }
+            captureTable();
             sourceStyles=result.value("styles",Json(nullptr));std::memset(styleValues,0,sizeof(styleValues));
             styleBytes={-1,-1};styleEndOfText=false;styleAnchor.clear();
-            fontFilter.Clear();fontsAvailable=result.value("fonts_available",false);fontsRequested=false;
+            fontFilter.Clear();faceFilter.Clear();presetFilter.Clear();
+            fontsAvailable=result.value("fonts_available",false);fontsRequested=false;
             fontCandidate.clear();fontPreview.clear();
             loadFonts(result.value("fonts",Json::array()));
             scopeSupported=result.value("style_scope_supported",false);
@@ -1114,7 +1134,7 @@ struct MenuToolsPanel {
     void drawTableCanvas(float scale,ImU32 pasteboard,bool available);
     ImRect tableControlBounds(ImVec2 top,ImVec2 document,float fit,float header)const;
     static std::array<float,4> fittedTableSides(const std::array<int,4>& sides,float width,float height,float fraction);
-    static ImRect resizedTable(ImRect start,int grip,ImVec2 delta,ImVec2 limit,bool lockRatio);
+    static ImRect resizedTable(ImRect start,int grip,ImVec2 delta,ImVec2 limit,bool lockRatio,bool bounded=true);
     void drawTableControl(float scale,bool available,ImVec2 p,ImVec2 end,ImVec2 top,ImVec2 document,float fit,const CanvasViewTransform& view);
     void requestCanvas();
     bool draftInCanvas()const;
@@ -1166,7 +1186,7 @@ struct MenuToolsPanel {
     void drawTypesetAction(float scale,bool available,bool alignRight=false);
     void setFindRanges(std::vector<MenuControls::TextRange> ranges);
     void localFind();
-    void jumpFind(int step);
+    void jumpFind(int step,bool focusCanvas=true);
     Json findParams()const;
     void replaceFind(bool current,std::optional<std::array<int,2>> scope);
     void applyFindReplacement(const Json& result);
@@ -1222,7 +1242,16 @@ struct MenuToolsPanel {
             const bool keyboard=available && hostForeground && !composingText() && !io.KeyAlt && !io.KeySuper &&
                 !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) && !resizeHandle;
             if(keyboard && io.KeyCtrl && !io.KeyShift){
-                if(!standaloneTable && textTab!=3 && !revision.empty() && ImGui::IsKeyPressed(ImGuiKey_F,false))focusFind=true;
+                if(!standaloneTable && textTab!=3 && !revision.empty() && ImGui::IsKeyPressed(ImGuiKey_F,false)){
+                    focusFind=true;
+                    const int lo=std::min(selectionStart,selectionEnd),hi=std::max(selectionStart,selectionEnd);
+                    if(hi>lo && size_t(hi-lo)<sizeof(find)){
+                        const std::string_view chosen(draft+lo,size_t(hi-lo));
+                        if(chosen.find_first_of("\r\n")==std::string_view::npos){
+                            std::memcpy(find,chosen.data(),chosen.size());find[chosen.size()]='\0';
+                        }
+                    }
+                }
                 fitKey=ImGui::IsKeyPressed(ImGuiKey_0,false) || ImGui::IsKeyPressed(ImGuiKey_Keypad0,false);
                 const bool zoomIn=ImGui::IsKeyPressed(ImGuiKey_Equal,false) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd,false);
                 const bool zoomOut=ImGui::IsKeyPressed(ImGuiKey_Minus,false) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract,false);
@@ -1233,14 +1262,18 @@ struct MenuToolsPanel {
                     changedView();
                 }
             }
+            if(keyboard && !io.KeyCtrl && !standaloneTable && textTab!=3 && !findRanges.empty() && !findReplacing &&
+               ImGui::IsKeyPressed(ImGuiKey_F3,false)){
+                findStep=io.KeyShift?-1:1;
+            }
             if(available && hostForeground && !composingText() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) &&
-               !resizeHandle && !standaloneTable && scopedStyles && io.KeyCtrl && io.KeyAlt && !io.KeyShift && !io.KeySuper){
+               !resizeHandle && !standaloneTable && textTab!=3 && textTab!=6 && scopedStyles && io.KeyCtrl && io.KeyAlt && !io.KeyShift && !io.KeySuper){
                 if(ImGui::IsKeyPressed(ImGuiKey_C,false))captureFormatPainter();
                 else if(ImGui::IsKeyPressed(ImGuiKey_V,false))applyFormatPainter();
             }
             if(available && hostForeground && scopedStyles && formatPainterArmed && !formatPainterStyles.empty() &&
                !composingText() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) &&
-               (canvasTextActive || sideTextActive || fallbackDraftActive) &&
+               (sideTextActive || fallbackDraftActive) &&
                ImGui::IsMouseReleased(ImGuiMouseButton_Left) && selectionStart!=selectionEnd){
                 applyFormatPainter();
             }
@@ -1250,8 +1283,10 @@ struct MenuToolsPanel {
                 else if(tableCellDrag.snapshot){tableCellDrag={};ImGui::ClearActiveID();}
                 else if(tableRowDrag.edge>0){tableRowDrag={};ImGui::ClearActiveID();}
                 else if(canvasTextActive || fallbackDraftActive || sideTextActive || groupFieldActive || findInputActive || tableEditing){
+                    const bool leavingFind=findInputActive;
                     if(tableEditing)cancelTableCellEdit();
-                    ImGui::ClearActiveID();restoreDraftFocus=focusFind=tableEditing=false;
+                    ImGui::ClearActiveID();focusFind=tableEditing=false;
+                    restoreDraftFocus=leavingFind;
                 }else if(tablePlaced && tableRange.multiple()){
                     tableRange={};ImGui::ClearActiveID();
                 }else if(pickTextOrigin || canvasZoomMode || canvasZoomDragging){
@@ -1260,7 +1295,8 @@ struct MenuToolsPanel {
                 }else if(ImGui::IsAnyItemActive()){
                     ImGui::ClearActiveID();
                 }else if(textTab==3){
-                    directTextTool=-1;textTab=0;showCanvasSource=true;editingCanvasResult=false;changedText();
+                    directTextTool=-1;textTab=0;groupFields.clear();pendingGroupFields.clear();pendingGroupGeneration=-1;
+                    showCanvasSource=true;editingCanvasResult=false;changedText();
                 }else if(!pending){
                     if(draft!=sourceDisplay || hasStyles() || draftListChanged || tablePlaced)ImGui::OpenPopup("关闭排版草稿");
                     else{saveViewSettings();send("hide");ImGui::EndChild();reset();return;}
@@ -1274,7 +1310,9 @@ struct MenuToolsPanel {
                 ImGui::EndPopup();
                 if(close){saveViewSettings();send("hide");ImGui::EndChild();reset();return;}
             }
-            if(available && hostForeground && !tableHeaderDrag.snapshot && !tableCellDrag.snapshot && !composingText() && (canvasTextActive || sideTextActive || tableEditing || fallbackDraftActive || (textTab==3 && groupFieldActive) || !ImGui::IsAnyItemActive()) &&
+            if(available && hostForeground && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) &&
+               !tableHeaderDrag.snapshot && !tableCellDrag.snapshot && !composingText() &&
+               (canvasTextActive || sideTextActive || tableEditing || fallbackDraftActive || (textTab==3 && groupFieldActive) || !ImGui::IsAnyItemActive()) &&
                io.KeyCtrl && !io.KeyAlt && !io.KeySuper){
                 if(ImGui::IsKeyPressed(ImGuiKey_Z,false))restoreDraft(io.KeyShift);
                 else if(!io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Y,false))restoreDraft(true);

@@ -115,8 +115,8 @@ def edit_style(path, name, *, rename_to=None):
 
 def _table_preset_style(value):
     from .text_object import table_style
-    if not isinstance(value,dict) or {'weights','alignments','row_weights'} & value.keys():
-        raise ValueError('表格预设只保存外观样式，不包含行高、列宽或列对齐')
+    if not isinstance(value,dict) or {'weights','alignments','row_weights','cell_fills'} & value.keys():
+        raise ValueError('表格预设只保存外观样式，不包含行高、列宽、列对齐或单元格底色')
     return table_style(value,0)
 
 

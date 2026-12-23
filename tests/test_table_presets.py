@@ -27,6 +27,7 @@ class TablePresetTests(unittest.TestCase):
             for update in ({'action': 'save', 'name': '标签', 'style': {}},
                            {'action': 'save', 'name': '同列', 'style': {'weights': [1024]}},
                            {'action': 'save', 'name': '行高', 'style': {'wrap': True, 'row_weights': [1,2]}},
+                           {'action': 'save', 'name': '单元格底色', 'style': {'cell_fills': {'0,0': [255, 0, 0]}}},
                            {'action': 'save', 'name': '文字', 'style': {'cells': [['原稿']] }},
                            {'action': 'rename', 'name': '标签', 'new_name': next(iter(builtins))},
                            {'action': 'delete', 'name': next(iter(builtins))}):

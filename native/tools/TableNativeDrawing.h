@@ -16,7 +16,9 @@ class TableNativeDrawing {
         float width;
     };
     std::vector<Ptr<ID2D1PathGeometry>> geometry;
+    std::vector<std::optional<D2D1_RECT_F>> rectPaths;
     std::vector<Draw> draws;
+    mutable Ptr<ID2D1SolidColorBrush> cachedBrush;
     uint64_t deviceGeneration=0;
     bool loaded=false;
 
@@ -41,7 +43,7 @@ class TableNativeDrawing {
             D2D1::Matrix3x2F::Translation(number(at[1],-1e6f,1e6f),number(at[2],-1e6f,1e6f))};
     }
 
-    static Ptr<ID2D1PathGeometry> makePath(ID2D1Factory& factory,const Json& path,size_t& budget){
+    static Ptr<ID2D1PathGeometry> makePath(ID2D1Factory& factory,const Json& path,size_t& budget,std::optional<D2D1_RECT_F>& rectOut){
         Ptr<ID2D1PathGeometry> result;
         Ptr<ID2D1GeometrySink> sink;
         const auto& segments=path.at("segments");
@@ -49,6 +51,7 @@ class TableNativeDrawing {
            FAILED(factory.CreatePathGeometry(result.GetAddressOf())) || FAILED(result->Open(sink.GetAddressOf())))
             throw std::invalid_argument("Invalid table drawing geometry");
         budget-=segments.size();
+        rectOut.reset();
         sink->SetFillMode(path.at("alternate").get<bool>()?D2D1_FILL_MODE_ALTERNATE:D2D1_FILL_MODE_WINDING);
         bool open=false;
         for(const auto& command:segments){
@@ -67,6 +70,7 @@ class TableNativeDrawing {
             }else if(kind=="re" && command.size()==5 && !open){
                 const auto pos=point(command,1);
                 const float w=number(command[3],0.f,30000.f),h=number(command[4],0.f,30000.f);
+                if(segments.size()==1)rectOut=D2D1::RectF(pos.x,pos.y,pos.x+w,pos.y+h);
                 sink->BeginFigure(pos,D2D1_FIGURE_BEGIN_FILLED);
                 sink->AddLine({pos.x+w,pos.y});
                 sink->AddLine({pos.x+w,pos.y+h});
@@ -92,7 +96,12 @@ public:
         if(!factory || !paths.is_array() || paths.size()>4096 || !operations.is_array() || operations.size()>4096)
             throw std::invalid_argument("Table drawing exceeds the limit");
         next.geometry.reserve(paths.size());
-        for(const auto& path:paths)next.geometry.push_back(makePath(*factory.Get(),path,budget));
+        next.rectPaths.reserve(paths.size());
+        for(const auto& path:paths){
+            std::optional<D2D1_RECT_F> rect;
+            next.geometry.push_back(makePath(*factory.Get(),path,budget,rect));
+            next.rectPaths.push_back(rect);
+        }
         next.draws.reserve(operations.size());
         for(const auto& operation:operations){
             const auto& ink=operation.at("color");
@@ -146,21 +155,38 @@ public:
     }
 
     bool render(ID2D1DeviceContext& painter,const D2D1::Matrix3x2F& tableToScreen,D2D1_RECT_F screenClip)const{
-        Ptr<ID2D1SolidColorBrush> brush;
-        if(FAILED(painter.CreateSolidColorBrush(D2D1::ColorF(0,0,0),brush.GetAddressOf())))return false;
+        if(!cachedBrush && FAILED(painter.CreateSolidColorBrush(D2D1::ColorF(0,0,0),cachedBrush.GetAddressOf())))return false;
+        auto* brush=cachedBrush.Get();
         painter.BeginDraw();
         painter.SetTransform(D2D1::Matrix3x2F::Identity());
         painter.PushAxisAlignedClip(screenClip,D2D1_ANTIALIAS_MODE_ALIASED);
         for(const auto& operation:draws){
-            painter.SetTransform(tableToScreen);
-            for(const auto& clip:operation.clips)
-                painter.PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(),geometry[clip.path].Get(),
-                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,clip.at),nullptr);
+            // Track whether each pushed clip used a fast axis-aligned clip vs a layer.
+            bool axisClip[8]{};
+            for(size_t i=0;i<operation.clips.size();++i){
+                const auto& clip=operation.clips[i];
+                if(rectPaths[clip.path]){
+                    painter.SetTransform(clip.at*tableToScreen);
+                    painter.PushAxisAlignedClip(*rectPaths[clip.path],D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    axisClip[i]=true;
+                }else{
+                    painter.SetTransform(tableToScreen);
+                    D2D1_RECT_F bounds=D2D1::InfiniteRect();
+                    D2D1_RECT_F geomBounds{};
+                    if(SUCCEEDED(geometry[clip.path]->GetBounds(clip.at,&geomBounds)))bounds=geomBounds;
+                    painter.PushLayer(D2D1::LayerParameters(bounds,geometry[clip.path].Get(),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,clip.at),nullptr);
+                    axisClip[i]=false;
+                }
+            }
             painter.SetTransform(operation.placed.at*tableToScreen);
             brush->SetColor(operation.color);
-            if(operation.width>0)painter.DrawGeometry(geometry[operation.placed.path].Get(),brush.Get(),operation.width);
-            else painter.FillGeometry(geometry[operation.placed.path].Get(),brush.Get());
-            for(size_t i=0;i<operation.clips.size();++i)painter.PopLayer();
+            if(operation.width>0)painter.DrawGeometry(geometry[operation.placed.path].Get(),brush,operation.width);
+            else painter.FillGeometry(geometry[operation.placed.path].Get(),brush);
+            for(size_t i=operation.clips.size();i-->0;){
+                if(axisClip[i])painter.PopAxisAlignedClip();
+                else painter.PopLayer();
+            }
         }
         painter.PopAxisAlignedClip();
         painter.SetTransform(D2D1::Matrix3x2F::Identity());

@@ -126,7 +126,9 @@ def source(value):
         if 'align' in value:table_layout({'align':value['align']})
         if 'style' in value:
             style=table_style(value['style'],len(value['table'][0]),rows=len(value['table']))
-            if style.get('mode')=='tags' and not any(cell.strip() for row in value['table'] for cell in row):
+            if style.get('mode')=='tags' and not any(
+                    any(not c.isspace() and c not in '\u200b\u200c\u200d\ufeff' for c in cell)
+                    for row in value['table'] for cell in row):
                 raise ValueError('请先输入标签文字')
         return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode('utf-8')
     layer=value['layer']

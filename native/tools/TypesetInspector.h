@@ -144,10 +144,8 @@ inline bool MenuToolsPanel::applyFormatPainter() {
     checkpointDraft();
     int applied=0;
     for(const auto& [key,value]:formatPainterStyles.items()){
-        if((key=="color" && !textRgb) || (eastAsianParagraphProperty(key) && !eastAsianParagraphSupported) ||
-           (paragraphProperty(key) && key!="spaceBefore" && key!="spaceAfter" &&
-            ((!paragraphIndentsSupported && key!="align") || !paragraphAlignmentSupported || listParagraphsManaged())))continue;
-        stageStyle(key.c_str(),value,false);
+        if(!canApplyStyleKey(key,value))continue;
+        stageStyle(key.c_str(),value,false,true);
         ++applied;
     }
     editorStyleRange={-1,-1,-1,-1};
@@ -195,7 +193,7 @@ inline void MenuToolsPanel::drawStylePresets(float scale){
     const char* kinds[]={"字符","段落","组合"};
     const char* keys[]={"character","paragraph","combined"};
     if(MenuControls::segments("##preset-kind",kinds,stylePresetKind,scale)){
-        selectedStylePreset.clear();styleName[0]='\0';stylePresetError.clear();
+        selectedStylePreset.clear();styleName[0]='\0';stylePresetError.clear();presetFilter.Clear();
     }
     const char* kind=keys[stylePresetKind];
     std::vector<std::pair<std::string,std::string>> rows;
@@ -207,10 +205,8 @@ inline void MenuToolsPanel::drawStylePresets(float scale){
         std::snprintf(styleName,sizeof(styleName),"%s",selectedStylePreset.c_str());
         checkpointDraft();
         for(const auto& [key,value]:styleLibrary.at(selectedStylePreset).at("values").items()){
-            if((key=="color" && !textRgb) || (eastAsianParagraphProperty(key) && !eastAsianParagraphSupported) ||
-               (paragraphProperty(key) && key!="spaceBefore" && key!="spaceAfter" &&
-                ((!paragraphIndentsSupported && key!="align") || !paragraphAlignmentSupported || listParagraphsManaged())))continue;
-            stageStyle(key.c_str(),value,false);
+            if(!canApplyStyleKey(key,value))continue;
+            stageStyle(key.c_str(),value,false,true);
         }
         editorStyleRange={-1,-1,-1,-1};
     }
@@ -267,9 +263,31 @@ inline void MenuToolsPanel::loadStyleRanges(const Json& profiles) {
     }
 }
 
-inline void MenuToolsPanel::stageStyle(const char* key,Json value,bool remember) {
+inline bool MenuToolsPanel::canApplyStyleKey(std::string_view key,const Json& value)const {
+    if(key=="color" && !textRgb)return false;
+    if(paragraphProperty(key)){
+        if(key=="align"){
+            if(!extendedTypography || !paragraphAlignmentSupported || listParagraphsManaged())return false;
+            const bool justified=value.is_string() && value!="left" && value!="center" && value!="right";
+            if(justified && (!advancedTypography || !paragraphIndentsSupported))return false;
+        }else if(key!="spaceBefore" && key!="spaceAfter"){
+            if(!paragraphIndentsSupported)return false;
+            if(listParagraphsManaged() && key!="endIndent")return false;
+            if(eastAsianParagraphProperty(key) && !eastAsianParagraphSupported)return false;
+            if((key=="hyphenate" || key=="hyphenateCapitalized" || key=="hangingRoman" ||
+                key=="textEveryLineComposer") && !advancedTypography)return false;
+        }
+        return true;
+    }
+    if((key=="otbaseline" || key=="figureStyle" || key=="contextualLigatures" || key=="discretionaryLigatures" ||
+        key=="swash" || key=="oldStyle" || key=="stylisticAlternates" || key=="titling" || key=="ornaments" ||
+        key=="ordinals" || key=="fractions") && !openTypeSupported)return false;
+    return true;
+}
+
+inline void MenuToolsPanel::stageStyle(const char* key,Json value,bool remember,bool localOnly) {
     if(!scopedStyles){changedStyle();return;}
-    const auto range=propertyRange(key);
+    const auto range=localOnly?activeStyleRange(paragraphProperty(key)):propertyRange(key);
     if(remember)checkpointDraft();
     if(range[0]==range[1]){
         if(nextCharacterAt!=range[0])nextCharacterStyles.clear();
@@ -396,14 +414,22 @@ inline void MenuToolsPanel::remapStyleRange(){
     while(suffix<std::min(oldSize,nextSize)-prefix && old[oldSize-1-suffix]==next[nextSize-1-suffix])++suffix;
     while(suffix>0 && (static_cast<unsigned char>(next[nextSize-suffix])&0xc0)==0x80)--suffix;
     const int oldEnd=oldSize-suffix,newEnd=nextSize-suffix;
+    const bool pureInsert=oldEnd==prefix && newEnd>prefix;
     const auto remap=[&](int offset,bool end){
         if(offset<prefix || (end && offset==prefix))return offset;
         if(offset>=oldEnd)return offset+newEnd-oldEnd;
         return end?newEnd:prefix;
     };
+    const auto remapScoped=[&](int offset,bool end){
+        if(pureInsert){
+            if(prefix==0 && !end && offset==0)return 0;
+            if(prefix>0 && end && offset==prefix)return newEnd;
+        }
+        return remap(offset,end);
+    };
     if(scopedStyles){
-        styleDraft.remap(remap);
-        if(oldEnd==prefix && newEnd>prefix && nextCharacterAt==prefix){
+        styleDraft.remap(remapScoped);
+        if(pureInsert && nextCharacterAt==prefix){
             for(const auto& [key,value]:nextCharacterStyles)styleDraft.set(key.c_str(),{prefix,newEnd},value);
             nextCharacterAt=newEnd;
         }else{nextCharacterStyles.clear();nextCharacterAt=-1;}
@@ -429,9 +455,9 @@ inline void MenuToolsPanel::loadFonts(const Json& rows){
         const auto& face=fonts[i];
         fontById.try_emplace(face.id,i);
         fontsByFamilyStyle[face.family].try_emplace(face.style,i);
-        familyFaces[face.family].emplace_back(face.style.empty()?face.id:face.style,face.id);
-        if(families.empty() || families.back().first!=face.family)
-            families.emplace_back(face.family,face.id);
+        auto& faces=familyFaces[face.family];
+        faces.emplace_back(face.style.empty()?face.id:face.style,face.id);
+        if(faces.size()==1)families.emplace_back(face.family,face.id);
     }
 }
 
@@ -539,6 +565,7 @@ inline void MenuToolsPanel::prefetchFontSample(const std::string& id,const std::
 
 inline void MenuToolsPanel::setFont(const std::string& id){
     if(!scopedStyles && scopeSupported && !scopeExplicit && selectionStart!=selectionEnd)styleScope=1;
+    faceFilter.Clear();
     std::snprintf(styleValues[0],sizeof(styleValues[0]),"%s",id.c_str());stageStyle(styleKeys[0],id);
 }
 

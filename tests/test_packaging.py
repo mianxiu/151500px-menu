@@ -30,55 +30,41 @@ class PackagingTests(unittest.TestCase):
         self.assertNotIn('inputservice.dll',spec)
         self.assertNotIn('build-input-service.ps1',build)
 
-    def test_wave_two_artifacts_include_both_existing_and_trial_runtime_dependencies(self):
+    def test_wave_two_artifacts_include_native_runtime_dependencies_without_legacy_web_bundle(self):
         spec=(ROOT/'151500px-menu.spec').read_text('utf-8')
         build=(ROOT/'build-exe.ps1').read_text('utf-8')
         package=(ROOT/'tools/build-backend-package.py').read_text('utf-8')
-        for component in ('native/MenuHost.exe','native/GlyphOutlineHost.exe','native/control/ControlHost.exe'):
+        for component in ('native/MenuHost.exe','native/HotkeyHost.exe','native/InputContext.dll','native/control/ControlHost.exe'):
             self.assertIn(component,spec)
             self.assertIn(component,package)
-        self.assertIn('frontend/dist',spec)
+        self.assertNotIn('GlyphOutlineHost.exe',spec)
+        self.assertNotIn('frontend/dist',spec)
         self.assertIn('backend.text_object_render',spec)
-        for helper in ('build-control-host.ps1','build-menu-host.ps1','build-glyph-outlines.ps1'):
+        for helper in ('build-control-host.ps1','build-menu-host.ps1','build-hotkey-host.ps1','build-input-context.ps1'):
             self.assertIn(helper,build)
+        self.assertNotIn('build-glyph-outlines.ps1',build)
 
-    def test_prebuilt_frontend_keeps_the_runtime_paths_and_packaging_gate(self):
-        with tempfile.TemporaryDirectory() as folder:
-            bundle = Path(folder) / 'verified bundle'
-            bundle.mkdir()
-            (bundle / 'assets').mkdir()
-            (bundle / 'assets/index.js').write_text('/* Vite output */', encoding='utf-8')
-            (bundle / 'icon.ico').write_bytes(b'ico')
-            (bundle / 'index.html').write_text(
-                '<link rel="icon" href="/icon.ico?v=1"><script type="module" src="/assets/index.js"></script>',
-                encoding='utf-8',
-            )
-            data = {}
-            installer = SimpleNamespace(GetModule=Mock())
-            analysis = Mock(return_value=SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[]))
-            exe = Mock()
-
-            def frozen(*args):
-                with patch.object(sys, 'argv', ['151500px-menu.spec', *args]), \
-                     patch.object(sys, 'path', sys.path.copy()), \
-                     patch.dict(sys.modules, {'comtypes.client': installer}), \
-                     patch('subprocess.run') as gate:
-                    runpy.run_path(str(ROOT/'151500px-menu.spec'), init_globals={
-                        'SPECPATH': str(ROOT), 'Analysis': analysis, 'PYZ': Mock(), 'EXE': exe, 'COLLECT': Mock(),
-                    })
-                    data.update(analysis.call_args.kwargs)
-                    self.assertIn('test_menu_ui_contract.py', gate.call_args.args[0])
-                    return dict(data['datas'])
-
-            prebuilt = frozen('--frontend-fallback', str(bundle))
-            self.assertEqual(prebuilt[str(bundle)], 'frontend/dist')
-            self.assertNotIn(str(ROOT/'frontend/dist'), prebuilt)
-            for name in ('icon.ico', 'tray.ico', 'tray-update.ico'):
-                source = ROOT/'native/assets'/name
-                self.assertEqual(prebuilt[str(source)], 'frontend/public')
-                self.assertEqual(source.read_bytes(), (ROOT/'frontend/public'/name).read_bytes())
-            self.assertEqual(exe.call_args.kwargs['icon'], str(ROOT/'native/assets/icon.ico'))
-            self.assertEqual(frozen()[str(ROOT/'frontend/dist')], 'frontend/dist')
+    def test_spec_keeps_native_icons_and_packaging_gate_without_frontend_dist(self):
+        data = {}
+        installer = SimpleNamespace(GetModule=Mock())
+        analysis = Mock(return_value=SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[]))
+        exe = Mock()
+        with patch.object(sys, 'argv', ['151500px-menu.spec']), \
+             patch.object(sys, 'path', sys.path.copy()), \
+             patch.dict(sys.modules, {'comtypes.client': installer}), \
+             patch('subprocess.run') as gate:
+            runpy.run_path(str(ROOT/'151500px-menu.spec'), init_globals={
+                'SPECPATH': str(ROOT), 'Analysis': analysis, 'PYZ': Mock(), 'EXE': exe, 'COLLECT': Mock(),
+            })
+            data.update(analysis.call_args.kwargs)
+            self.assertIn('test_menu_ui_contract.py', gate.call_args.args[0])
+            bundled = dict(data['datas'])
+        self.assertNotIn('frontend/dist', bundled.values())
+        for name in ('icon.ico', 'tray.ico', 'tray-update.ico'):
+            source = ROOT/'native/assets'/name
+            self.assertEqual(bundled[str(source)], 'frontend/public')
+            self.assertEqual(source.read_bytes(), (ROOT/'frontend/public'/name).read_bytes())
+        self.assertEqual(exe.call_args.kwargs['icon'], str(ROOT/'native/assets/icon.ico'))
 
     def test_prebuilt_frontend_rejects_incomplete_or_unbuilt_inputs(self):
         with tempfile.TemporaryDirectory() as folder:

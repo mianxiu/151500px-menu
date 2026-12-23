@@ -23,8 +23,35 @@ inline Block parse(std::string_view text,size_t maxRows,size_t maxColumns){
         }else block.clipped=true;
         cell.clear();characters=0;atStart=true;++column;
     };
-    const char delimiter=text.find('\t')==text.npos && text.find(',')!=text.npos &&
-        text.find_first_of("\r\n")!=text.npos?',':'\t';
+    const char delimiter=[&]{
+        if(text.find('\t')!=text.npos || text.find(',')==text.npos)return '\t';
+        size_t lines=0,expectedCommas=0,lineCommas=0;
+        bool inQuotes=false,lineHasChar=false;
+        for(size_t k=0;k<text.size();++k){
+            const char ch=text[k];
+            if(ch=='"'){
+                if(inQuotes && k+1<text.size() && text[k+1]=='"')++k;
+                else inQuotes=!inQuotes;
+                lineHasChar=true;
+            }else if(!inQuotes && ch==','){
+                ++lineCommas;lineHasChar=true;
+            }else if(!inQuotes && (ch=='\r' || ch=='\n')){
+                if(ch=='\r' && k+1<text.size() && text[k+1]=='\n')++k;
+                if(lineHasChar){
+                    if(lineCommas==0)return '\t';
+                    if(lines==0)expectedCommas=lineCommas;
+                    else if(lineCommas!=expectedCommas)return '\t';
+                    ++lines;
+                }
+                lineCommas=0;lineHasChar=false;
+            }else lineHasChar=true;
+        }
+        if(lineHasChar){
+            if(lineCommas==0 || (lines>0 && lineCommas!=expectedCommas))return '\t';
+            ++lines;
+        }
+        return lines>=2?',':'\t';
+    }();
     for(size_t i=0;i<text.size();){
         char c=text[i++];
         if(c=='"'){

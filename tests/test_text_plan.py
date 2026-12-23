@@ -129,6 +129,11 @@ class TextPlanTests(unittest.TestCase):
         p=self.plan('a','replace',find='a',replacement=r'\1',regex=False,ignore_case=False)
         self.assertEqual(p['value'],r'\1')
         self.assertEqual(self.plan('ab','replace',find='(?=b)',replacement='X',regex=True,ignore_case=False)['value'],'aXb')
+        # End-of-text insertion after a non-BMP surrogate pair keeps draft_origins monotonic.
+        emoji=compute('a😀',{'revision':'r','draft':'a😀','operation':'replace','find':'$','replacement':'!','regex':True,'ignore_case':False})
+        self.assertEqual(emoji['value'],'a😀!')
+        self.assertEqual(emoji['draft_origins'],[0,1,2,2,3])
+        self.assertTrue(all(a<=b for a,b in zip(emoji['draft_origins'],emoji['draft_origins'][1:])))
 
     def test_match_ranges_are_utf8_bytes_in_normalized_draft_and_do_not_change_replacement(self):
         p=self.plan('猫😀A12\r尾 a34','replace',find=r'(a)(\d+)',replacement=r'\2-\1',regex=True,ignore_case=True)
