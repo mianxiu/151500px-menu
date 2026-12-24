@@ -212,7 +212,7 @@ static void frameInputChanged(const CWPSTRUCT& event) {
     if(event.message==WM_KEYDOWN && event.wParam!='F'){
         frameLayerClick=nullptr;
         if(focusPolicy && policyTsfForeground() && !canvasTextEditing &&
-           (event.hwnd==root || canvasTarget(event.hwnd)) && event.wParam>='A' && event.wParam<='Z' &&
+           protectedFocus(event.hwnd) && event.wParam>='A' && event.wParam<='Z' &&
            wcschr(L"ABCEGHIJKLMNOPRSTUVWYZ",wchar_t(event.wParam)) &&
            !(event.lParam&(1LL<<30)) && !(GetKeyState(VK_CONTROL)&0x8000) && !(GetKeyState(VK_MENU)&0x8000)){
             // Tool observations originate in UXP and can arrive after another
@@ -239,11 +239,23 @@ static bool protectedToolFocus(HWND focus) {
     return focusIndex(focus)>=0 && !policyRestoreFailed && !associated(focus) &&
         tsf.state()!=InputContextTsf::State::NotDisabled;
 }
+static bool tabWorkspaceForeground(HWND fg) {
+    if(!fg)return false;
+    if(fg==root)return true;
+    if(GetAncestor(fg,GA_ROOTOWNER)!=root)return false;
+    wchar_t name[64]{};
+    return GetClassNameW(fg,name,64)>0 &&
+        (wcscmp(name,L"OWL.DocumentWindow")==0 || wcscmp(name,L"OWL.Dock")==0 ||
+         wcscmp(name,L"OWL.FrameDrawer")==0);
+}
 
-// Photoshop can treat the second tool as temporary if its key goes down
-// before the previous tool key comes up. Hold only that unprocessed message
-// until PS has received the first release. The private wake-up carries no
-// key or HWND and is validated again before returning the original message.
+// Photoshop can treat the second tool as temporary (Spring-Loaded) if its key
+// goes down before the previous tool key comes up, or if its deferred timestamp
+// exceeds the spring-loaded hold threshold. Hold only that unprocessed message
+// until PS has received the first release, refresh its timestamp on delivery,
+// and cover all protected workspace surfaces (canvas, root, Layers panel, and
+// floating document/dock windows). The private wake-up carries no key or HWND
+// and is validated again before returning the original message.
 static constexpr UINT toolWake=WM_APP+52;
 struct ToolOverlap {
     HWND focus=nullptr;
@@ -251,11 +263,31 @@ struct ToolOverlap {
     DWORD start=0;
     MSG down{},up{};
     ULONG_PTR wake=0;
+    std::uint32_t heldMask=0;
 
+    static bool overlapToolKey(WPARAM key) {
+        return key>='A' && key<='Z' && wcschr(L"ABCEGIJKLMOPSTUVWY",wchar_t(key))!=nullptr;
+    }
+    static std::uint32_t keyBit(WPARAM key) {
+        return (key>='A' && key<='Z')?(std::uint32_t(1u)<<(key-'A')):0u;
+    }
+    void markHeld(WPARAM key){heldMask|=keyBit(key);}
+    void unmarkHeld(WPARAM key){heldMask&=~keyBit(key);}
+    WPARAM findOtherHeld(WPARAM exclude) {
+        for(int i=0;i<26;++i){
+            const auto bit=std::uint32_t(1u)<<i;
+            if(!(heldMask&bit))continue;
+            const WPARAM vk=WPARAM('A'+i);
+            if(vk==exclude)continue;
+            if(GetKeyState(int(vk))&0x8000)return vk;
+            heldMask&=~bit;
+        }
+        return 0;
+    }
     static bool plain(HWND w) {
         if(!control || !focusPolicy || changing || canvasTextEditing || entryPending ||
-           compositionActive || candidateLists || GetForegroundWindow()!=root ||
-           !ownFocus(w) || !(w==root || canvasTarget(w)) || !protectedFocus(w))return false;
+           compositionActive || candidateLists || !tabWorkspaceForeground(GetForegroundWindow()) ||
+           !ownFocus(w) || !protectedFocus(w))return false;
         for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,VK_CAPITAL,VK_SPACE})
             if(GetKeyState(vk)&0x8000)return false;
         GUITHREADINFO info{};info.cbSize=sizeof(info);
@@ -265,7 +297,13 @@ struct ToolOverlap {
     static bool ready(HWND w) {
         return plain(w) && protectedToolFocus(w) && !compositionBusy(w);
     }
-    void clear(){*this={};}
+    static bool ensureReady(HWND w) {
+        if(!plain(w) || compositionBusy(w))return false;
+        if(!protectedToolFocus(w))recheckWorkspace(w,PolicyActivateCanvas);
+        return protectedToolFocus(w) && !compositionBusy(w);
+    }
+    void clearQueued(){focus=nullptr;first=0;start=0;down={};up={};wake=0;}
+    void clear(){clearQueued();heldMask=0;}
     bool schedule() {
         static ULONG_PTR sequence=0;
         wake=++sequence;
@@ -274,14 +312,24 @@ struct ToolOverlap {
     void filter(MSG& m) {
         if(m.hwnd==control && m.message==toolWake){
             if(!wake || m.wParam!=wake)return;
-            if(!down.message || DWORD(GetTickCount()-down.time)>2000 || !ready(focus)){clear();return;}
-            const auto next=down;
+            const DWORD now=GetTickCount();
+            if(!down.message || DWORD(now-down.time)>2000 || !ensureReady(focus)){
+                if(down.message==WM_KEYUP)unmarkHeld(down.wParam);
+                clearQueued();return;
+            }
+            auto next=down;
+            next.time=now;
             if(up.message){
-                down=up;up={};
-                if(!schedule()){clear();return;}
+                down=up;down.time=now;up={};
+                if(!schedule()){clearQueued();return;}
+                if(next.message==WM_KEYDOWN)markHeld(next.wParam);
             }else{
-                clear();
-                if(next.message==WM_KEYDOWN){first=next.wParam;focus=next.hwnd;start=next.time;}
+                clearQueued();
+                if(next.message==WM_KEYDOWN){
+                    first=next.wParam;focus=next.hwnd;start=now;markHeld(next.wParam);
+                }else if(next.message==WM_KEYUP){
+                    unmarkHeld(next.wParam);
+                }
             }
             m=next;
             return;
@@ -289,28 +337,51 @@ struct ToolOverlap {
         if(m.message!=WM_KEYDOWN && m.message!=WM_KEYUP)return;
         const bool press=m.message==WM_KEYDOWN;
         const auto key=m.wParam;
-        if(key!='A' && key!='V' && key!='T'){if(press)clear();return;}
+        if(!overlapToolKey(key)){if(press)clearQueued();return;}
         // Pair by the UI thread's ordered down/up events. A keyboard
         // snapshot may already reflect a later release under load.
-        if(focus && (focus!=m.hwnd || DWORD(m.time-start)>2000))clear();
+        if(focus && focus!=m.hwnd){
+            clearQueued();
+        }else if(focus && DWORD(m.time-start)>2000){
+            if(first && !down.message && (GetKeyState(int(first))&0x8000))start=m.time;
+            else clearQueued();
+        }
         if(!press){
             if(first && key==first){
-                if(!down.message || !ready(focus) || !schedule())clear();
+                unmarkHeld(key);
+                if(!down.message || !ensureReady(focus) || !schedule())clearQueued();
                 else first=0;
-            }else if(down.message==WM_KEYDOWN && key==down.wParam && ready(focus)){
+            }else if(down.message==WM_KEYDOWN && key==down.wParam && ensureReady(focus)){
                 up=m;m={};
+            }else{
+                unmarkHeld(key);
             }
             return;
         }
         if(m.lParam&(1LL<<30)){
-            if(down.message && (key==first || key==down.wParam) && ready(focus))m={};
+            if(down.message && (key==first || key==down.wParam) && ensureReady(focus))m={};
+            else if(first && key==first && !down.message)start=m.time;
             return;
         }
-        if(first && key!=first && !down.message && ready(focus)){
+        if(!first && down.message==WM_KEYUP && key!=down.wParam && ensureReady(focus)){
+            auto release=down;
+            release.time=GetTickCount();
+            unmarkHeld(release.wParam);
+            down=m;up={};
+            if(!wake && !schedule())clearQueued();
+            m=release;
+            return;
+        }
+        if(first && key!=first && !down.message && ensureReady(focus)){
             down=m;m={};return;
         }
-        clear();
-        if(plain(m.hwnd)){focus=m.hwnd;first=key;start=m.time;}
+        if(!first && !down.message && ensureReady(m.hwnd)){
+            if(const WPARAM other=findOtherHeld(key)){
+                focus=m.hwnd;first=other;start=m.time;down=m;m={};return;
+            }
+        }
+        clearQueued();
+        if(plain(m.hwnd)){focus=m.hwnd;first=key;start=m.time;markHeld(key);}
     }
 };
 static ToolOverlap toolOverlap;
@@ -335,15 +406,6 @@ static bool frameNonInput(bool* executable=nullptr,bool tab=false) {
         !canvasTextEditing && !entryPending && !compositionActive);
     if(executable)*executable=known && !info.hwndCapture && !canvasTextEditing && !entryPending;
     return known;
-}
-static bool tabWorkspaceForeground(HWND fg) {
-    if(!fg)return false;
-    if(fg==root)return true;
-    if(GetAncestor(fg,GA_ROOTOWNER)!=root)return false;
-    wchar_t name[64]{};
-    return GetClassNameW(fg,name,64)>0 &&
-        (wcscmp(name,L"OWL.DocumentWindow")==0 || wcscmp(name,L"OWL.Dock")==0 ||
-         wcscmp(name,L"OWL.FrameDrawer")==0);
 }
 // PS can select a different layer without releasing its numeric edit. Move
 // focus on the PS thread before it dispatches that list click. Leave the

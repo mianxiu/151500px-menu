@@ -1,5 +1,23 @@
 # 发行记录
 
+## 0.4.765（UXP 0.3.268，目录版）
+
+- 修复 Photoshop 工具键防重叠（`ToolOverlap`）漏保及按 `T` 跳回 `V` 问题：
+  - 延后派发（`toolWake`）被前序工具键阻塞的 `WM_KEYDOWN`/`WM_KEYUP` 时刷新消息时间戳为当前派发时刻，避免等待前序键松开的时长计入 `T` 按住时间并触发 Photoshop 弹性工具快捷键（Spring-Loaded Tool，约 200ms）回弹到 `V`。
+  - 放宽 `ToolOverlap` 作用范围至全部已验证的 Photoshop 受保护工作区（画布、主窗、图层面板列表及浮动文档／停靠面板，继续严格排除原生输入框、弹窗与画布文字编辑），并将防重叠键集从 `A/V/T` 扩展至常用非导航工具键（`A/B/C/E/G/I/J/K/L/M/O/P/S/T/U/V/W/Y`，保留 `H/Z/R/Space` 长按导航）。
+  - 补充 `heldMask` 跨面板／点击拖动与超 2 秒长按跟踪，修复按住 `V` 点击画布或从图层面板切回画布后滚键按 `T` 漏保、以及三键连续快切（`V → T → A`）丢失 `T` 松键的问题。
+  - 在 `WM_KEYUP`／`toolWake` 与 `VK_PROCESSKEY` 路径按需同步复检工作区 TSF／IMM 保护状态，避免微软拼音等 TSF 上下文短暂漂移导致已排队 `T` 键被误丢弃；同时让图层面板按 `T` 同样记录文字工具意图。
+
+### 实测范围
+
+- 原生 `InputContext` 自测在正常优先级与双核低于正常优先级（`BelowNormal`）下均通过（新增覆盖延后派发时间戳刷新、其他工具键滚入 `T` 与 `H` 导航保留、超 2 秒长按 `V`、按住 `V` 点击后滚入 `T`、三键快切 `V → T → A`、图层面板滚键与图层面板→画布跨窗滚键）。
+- 142 项受影响 Python 单元测试（`test_input_method`、`test_input_language`、`test_input_tool`、`test_packaging`）全部通过。
+- 本次构建在受限工作区沙箱内完成，未在实体键盘与另一台电脑微软拼音实机 Photoshop 环境中直接复验，需升级并重启 Photoshop 后在实机验证。
+
+### 安装
+
+本次更新包含 `InputContext.dll` 变更，请先保存原稿并正常退出 Photoshop，更新主程序后再重新打开 Photoshop 以加载新版输入组件。已加载 UXP `0.3.268` 时无需另装插件。[手动下载后端 ZIP](https://github.com/mianxiu/151500px-menu/releases/download/v0.4.765/151500px-menu-Backend-0.4.765.zip)后，按[安装说明](https://github.com/mianxiu/151500px-menu/wiki/Installation)完整解压并保留同级 `_internal` 文件夹。
+
 ## 0.4.764（UXP 0.3.268，目录版）
 
 - 新增回车（`Enter`／小键盘 `Enter`）应用所有 `Tab` 面板更改：在图层 `Tab` 颜色／渐变／图案／描边／单层与批量蒙版编辑器（含画布吸色激活状态下）、画布右键形状工具预设面板（紧凑纯色／图案与停靠渐变）及菜单内全局设置弹窗中，非文本编辑且无弹窗时按回车直接停止取色并提交全部更改（重复回车不会二次提交）。

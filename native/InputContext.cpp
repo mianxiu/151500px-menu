@@ -568,6 +568,7 @@ static LRESULT state(HWND focus,bool inspectComposition=false) {
         value|=LRESULT(1)<<40;
     return value;
 }
+static void recheckWorkspace(HWND target,DWORD reason);
 #include "InputContextFrame.h"
 // Activation can precede the real focus switch. Recheck on the Photoshop UI
 // thread before translation, without consuming, synthesizing or delaying a key.
@@ -884,11 +885,26 @@ static void canvasInputMessage(const CWPSTRUCT& event) {
     }
 }
 static void observeMessage(const CWPSTRUCT& event) {
-        if(event.message==WM_KILLFOCUS || event.message==WM_SETFOCUS || event.message==WM_ACTIVATEAPP ||
-           event.message==WM_INPUTLANGCHANGE || event.message==WM_IME_STARTCOMPOSITION ||
-           event.message==WM_SYSKEYDOWN || event.message==WM_LBUTTONDOWN || event.message==WM_RBUTTONDOWN ||
-           event.message==WM_MBUTTONDOWN){
+        if(event.message==WM_ACTIVATEAPP || event.message==WM_INPUTLANGCHANGE ||
+           event.message==WM_IME_STARTCOMPOSITION || event.message==WM_SYSKEYDOWN){
             toolOverlap.clear();
+            endToolPress();
+        }else if(event.message==WM_KILLFOCUS){
+            const auto next=reinterpret_cast<HWND>(event.wParam);
+            if(next!=toolOverlap.focus){
+                if(next && protectedFocus(next))toolOverlap.clearQueued();
+                else toolOverlap.clear();
+            }
+            endToolPress();
+        }else if(event.message==WM_SETFOCUS){
+            if(event.hwnd!=toolOverlap.focus){
+                if(protectedFocus(event.hwnd))toolOverlap.clearQueued();
+                else toolOverlap.clear();
+            }
+            endToolPress();
+        }else if(event.message==WM_LBUTTONDOWN || event.message==WM_RBUTTONDOWN ||
+                 event.message==WM_MBUTTONDOWN){
+            toolOverlap.clearQueued();
             endToolPress();
         }
         frameInputChanged(event);
@@ -1033,7 +1049,8 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK InputContextQueueHook(int code
             return CallNextHookEx(nullptr,code,wParam,lParam);
         }
         if(message.message==WM_KEYDOWN && !(message.lParam&0x40000000L) &&
-           ((message.wParam>='A' && message.wParam<='Z') || (message.wParam>='0' && message.wParam<='9') || message.wParam==VK_SPACE) &&
+           ((message.wParam>='A' && message.wParam<='Z') || (message.wParam>='0' && message.wParam<='9') ||
+            message.wParam==VK_SPACE || message.wParam==VK_PROCESSKEY) &&
            !((GetKeyState(VK_CONTROL)|GetKeyState(VK_MENU)|GetKeyState(VK_LWIN)|GetKeyState(VK_RWIN))&0x8000))
             recheckWorkspace(message.hwnd,PolicyActivateCanvas);
         if(message.wParam=='F' && (message.message==WM_KEYDOWN || message.message==WM_KEYUP || message.message==WM_SYSKEYDOWN || message.message==WM_SYSKEYUP) &&

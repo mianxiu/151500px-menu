@@ -568,6 +568,87 @@ int main(int argc,char** argv) {
                 check(PeekMessageW(&queuedTool,control,toolWake,toolWake,PM_REMOVE) &&
                       queuedTool.message==toolWake,"Deferred tool key entered an edit");
                 SetFocus(policyCanvas);
+                // Delayed toolWake must refresh MSG.time so waiting behind V does
+                // not trigger Photoshop's ~200ms Spring-Loaded snap-back.
+                {
+                    toolOverlap.clear();
+                    std::copy(saved,saved+256,modified);modified['V']=0x80;
+                    check(SetKeyboardState(modified)!=0,"Stale-time rollover key state");
+                    const DWORD oldTick=GetTickCount()-280;
+                    MSG vDown{policyCanvas,WM_KEYDOWN,'V',1,oldTick-40,{}};
+                    toolOverlap.filter(vDown);
+                    check(vDown.wParam=='V',"V down swallowed");
+                    MSG tDown{policyCanvas,WM_KEYDOWN,'T',1,oldTick,{}};
+                    toolOverlap.filter(tDown);
+                    check(!tDown.message,"Delayed T down not held behind V");
+                    check(toolMessage(WM_KEYUP,'V').wParam=='V',"V up swallowed");
+                    check(PeekMessageW(&queuedTool,control,toolWake,toolWake,PM_REMOVE) &&
+                          queuedTool.message==WM_KEYDOWN && queuedTool.wParam=='T' &&
+                          DWORD(GetTickCount()-queuedTool.time)<100,
+                          "Deferred T kept stale timestamp that triggers PS spring-loaded snap-back");
+                    check(toolMessage(WM_KEYUP,'T').wParam=='T',"Delayed T up swallowed");
+                }
+                // Other PS tool keys (e.g. M/B/U -> T) must also be protected,
+                // while navigation holds (H/Z/R) remain untouched.
+                {
+                    toolOverlap.clear();
+                    std::copy(saved,saved+256,modified);modified['M']=0x80;
+                    check(SetKeyboardState(modified)!=0,"M->T rollover state");
+                    check(toolMessage(WM_KEYDOWN,'M').wParam=='M',"M down swallowed");
+                    check(!toolMessage(WM_KEYDOWN,'T').message,"M->T overlap leaked");
+                    check(toolMessage(WM_KEYUP,'M').wParam=='M',"M up swallowed");
+                    check(PeekMessageW(&queuedTool,control,toolWake,toolWake,PM_REMOVE) &&
+                          queuedTool.message==WM_KEYDOWN && queuedTool.wParam=='T',"M->T delivery lost");
+                    toolMessage(WM_KEYUP,'T');
+                    toolOverlap.clear();
+                    std::copy(saved,saved+256,modified);modified['H']=0x80;
+                    check(SetKeyboardState(modified)!=0,"H navigation state");
+                    check(toolMessage(WM_KEYDOWN,'H').wParam=='H',"H down swallowed");
+                    check(toolMessage(WM_KEYDOWN,'T').wParam=='T',"H navigation delayed T");
+                    toolMessage(WM_KEYUP,'H');toolMessage(WM_KEYUP,'T');
+                }
+                // Long-held V (>2000ms) and click-while-holding-V must keep tracking
+                // held V so subsequent T rollover does not jump back to V.
+                {
+                    toolOverlap.clear();
+                    std::copy(saved,saved+256,modified);modified['V']=0x80;
+                    check(SetKeyboardState(modified)!=0,"Long-held V key state");
+                    MSG vDown{policyCanvas,WM_KEYDOWN,'V',1,GetTickCount()-2500,{}};
+                    toolOverlap.filter(vDown);
+                    check(!toolMessage(WM_KEYDOWN,'T').message,"Long-held V->T overlap leaked");
+                    check(toolMessage(WM_KEYUP,'V').wParam=='V',"Long-held V up swallowed");
+                    check(PeekMessageW(&queuedTool,control,toolWake,toolWake,PM_REMOVE) &&
+                          queuedTool.message==WM_KEYDOWN && queuedTool.wParam=='T',"Long-held V->T delivery lost");
+                    toolMessage(WM_KEYUP,'T');
+                    toolOverlap.clear();
+                    typeToolKnown=true;typeToolActive=false;frameTypeUntil=0;
+                    check(toolMessage(WM_KEYDOWN,'V').wParam=='V',"Click-held V down swallowed");
+                    SendMessageW(policyCanvas,WM_LBUTTONDOWN,0,0);
+                    check(!toolMessage(WM_KEYDOWN,'T').message,"Click-while-holding-V leaked T overlap");
+                    check(toolMessage(WM_KEYUP,'V').wParam=='V',"Click-held V up swallowed");
+                    check(PeekMessageW(&queuedTool,control,toolWake,toolWake,PM_REMOVE) &&
+                          queuedTool.message==WM_KEYDOWN && queuedTool.wParam=='T',"Click-held V->T delivery lost");
+                    toolMessage(WM_KEYUP,'T');
+                }
+                // 3-key sequence: V down -> T down -> T up -> V up -> wake#1 (T down) ->
+                // A down arrives before wake#2 (T up): T up must be delivered before A down.
+                {
+                    toolOverlap.clear();
+                    std::copy(saved,saved+256,modified);modified['V']=0x80;
+                    check(SetKeyboardState(modified)!=0,"3-key rollover state");
+                    toolMessage(WM_KEYDOWN,'V');
+                    check(!toolMessage(WM_KEYDOWN,'T').message,"3-key T down leaked");
+                    check(!toolMessage(WM_KEYUP,'T').message,"3-key T up leaked");
+                    toolMessage(WM_KEYUP,'V');
+                    check(PeekMessageW(&queuedTool,control,toolWake,toolWake,PM_REMOVE) &&
+                          queuedTool.message==WM_KEYDOWN && queuedTool.wParam=='T',"3-key T down lost");
+                    const auto swapped=toolMessage(WM_KEYDOWN,'A');
+                    check(swapped.message==WM_KEYUP && swapped.wParam=='T',"3-key dropped pending T release");
+                    check(PeekMessageW(&queuedTool,control,toolWake,toolWake,PM_REMOVE) &&
+                          queuedTool.message==WM_KEYDOWN && queuedTool.wParam=='A',"3-key deferred A lost");
+                    toolMessage(WM_KEYUP,'A');
+                    typeToolKnown=true;typeToolActive=false;frameTypeUntil=0;
+                }
                 for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,VK_CAPITAL,VK_SPACE}){
                     std::copy(saved,saved+256,modified);modified[vk]=modified['A']=0x80;
                     check(SetKeyboardState(modified)!=0,"Modifier state");
@@ -786,6 +867,46 @@ int main(int argc,char** argv) {
             RemovePropW(host,tabLayerClickProp);
             SetFocus(list);typeToolActive=true;SendMessageW(list,WM_LBUTTONDOWN,0,0);
             check(!canvasTextEditing && frameNonInput(),"type-tool Layers click entered canvas text editing");
+            // ToolOverlap must also protect Layers panel focus and cross-surface
+            // focus transitions (Layers panel -> Canvas) while V is still held.
+            {
+                BYTE savedKeys[256]{},modKeys[256]{};
+                check(GetKeyboardState(savedKeys)!=0,"Layers rollover key state");
+                std::copy(savedKeys,savedKeys+256,modKeys);modKeys['V']=0x80;
+                check(SetKeyboardState(modKeys)!=0,"Layers rollover V held");
+                toolOverlap.clear();
+                MSG m{list,WM_KEYDOWN,'V',1,GetTickCount(),{}};
+                toolOverlap.filter(m);
+                check(m.wParam=='V',"Layers V down swallowed");
+                m={list,WM_KEYDOWN,'T',1,GetTickCount(),{}};
+                toolOverlap.filter(m);
+                check(!m.message,"Layers panel V->T overlap leaked");
+                m={list,WM_KEYUP,'V',1,GetTickCount(),{}};
+                toolOverlap.filter(m);
+                MSG wakeMsg{};
+                check(PeekMessageW(&wakeMsg,control,toolWake,toolWake,PM_REMOVE) &&
+                      wakeMsg.hwnd==list && wakeMsg.message==WM_KEYDOWN && wakeMsg.wParam=='T',
+                      "Layers panel deferred T lost");
+                m={list,WM_KEYUP,'T',1,GetTickCount(),{}};
+                toolOverlap.filter(m);
+                // Cross-surface: V down on Layers panel, focus moves to Canvas, T down on Canvas.
+                toolOverlap.clear();
+                m={list,WM_KEYDOWN,'V',1,GetTickCount(),{}};
+                toolOverlap.filter(m);
+                SetFocus(policyCanvas);
+                m={policyCanvas,WM_KEYDOWN,'T',1,GetTickCount(),{}};
+                toolOverlap.filter(m);
+                check(!m.message,"Cross-surface Layers->Canvas V->T overlap leaked");
+                m={policyCanvas,WM_KEYUP,'V',1,GetTickCount(),{}};
+                toolOverlap.filter(m);
+                check(PeekMessageW(&wakeMsg,control,toolWake,toolWake,PM_REMOVE) &&
+                      wakeMsg.hwnd==policyCanvas && wakeMsg.message==WM_KEYDOWN && wakeMsg.wParam=='T',
+                      "Cross-surface deferred T lost");
+                m={policyCanvas,WM_KEYUP,'T',1,GetTickCount(),{}};
+                toolOverlap.filter(m);
+                typeToolKnown=true;typeToolActive=false;frameTypeUntil=0;
+                check(SetKeyboardState(savedKeys)!=0,"Layers rollover key restore");
+            }
             DestroyWindow(fields[4]);check(!frameLayerList(list),"incomplete Layers signature accepted");
             SetFocus(policyCanvas);typeToolActive=false;frameLayerClick=nullptr;DestroyWindow(palette);
             DestroyWindow(host);
