@@ -16,6 +16,18 @@ function nativeRows() {
 const ps={constants:{LayerKind:k,DocumentMode:{RGB:'RGB',GRAYSCALE:'gray'},BitsPerChannelType:{EIGHT:8,SIXTEEN:16},ElementPlacement:{PLACEBEFORE:'before',PLACEINSIDE:'inside'}},
 app:{documents:[doc],activeDocument:doc,get foregroundColor(){foregroundReads++;throw Error('DOM foreground unavailable');}},
 action:{batchPlay:async list=>list.map(d=>{
+  if(d._target[0]?._property==='layerSectionExpanded'){
+    const group=doc.activeLayers[0];
+    assert.equal(group.kind,k.GROUP);
+    assert.equal(d._target[1]._id,group.id);
+    if(d._obj==='get')return {layerSectionExpanded:group.expanded!==false};
+    assert.equal(d._obj,'set');assert.equal(d.to,true);assert.equal(group.expanded,false);
+    if(group.rejectExpand)return {_obj:'error'};
+    group.expanded=true;
+    if(group.changeOnExpand)doc.activeLayers=[doc.layers[0]];
+    if(group.cancelOnExpand)modalContext.isCancelled=true;
+    return {};
+  }
   if(d._obj==='get' && d._target[0]._property==='foregroundColor'){
     assert.deepEqual(d._target[1],{_ref:'application',_enum:'ordinal',_value:'targetEnum'});
     foregroundReads++;throw Error('Action foreground unavailable');
@@ -49,7 +61,7 @@ action:{batchPlay:async list=>list.map(d=>{
   if(d._target[0]._ref==='layer') {
     assert.equal(d.using,undefined);assert.equal(d._options.dialogOptions,'dontDisplay');
     const layer=attach({id:next++,kind:'pixel',name:'Layer '+(next-1)});
-    const anchor=doc.activeLayers[0],parent=anchor?.kind==='group'?anchor:anchor?.parent;
+    const anchor=doc.activeLayers[0],parent=anchor?.kind==='group' && anchor.expanded!==false?anchor:anchor?.parent;
     const siblings=parent?parent.layers:doc.layers;
     layer.parent=parent;
     if(badMove){doc.layers.unshift(layer);layer.parent=null;}
@@ -66,7 +78,7 @@ action:{batchPlay:async list=>list.map(d=>{
     if(rejectSolid)return {_obj:'error'};
   }
   const anchor=doc.activeLayers[0],bounds=anchor?.boundsNoEffects;
-  const parent=anchor?.kind==='group'?anchor:anchor?.parent,siblings=parent?parent.layers:doc.layers;
+  const parent=anchor?.kind==='group' && anchor.expanded!==false?anchor:anchor?.parent,siblings=parent?parent.layers:doc.layers;
   const index=!anchor || anchor.kind==='group'?0:siblings.indexOf(anchor);
   if(consumeEmpty && anchor?.kind==='pixel' && !anchor.isBackgroundLayer && !(bounds && bounds.right>bounds.left && bounds.bottom>bounds.top))remove(anchor);
   const layer=attach({id:next++,kind:wrongKind?'pixel':kind,name:type+' '+next,parent});
@@ -154,6 +166,23 @@ async function main(){
       assert.deepEqual(flatten(doc.layers).filter(id=>id!==made.id),ids);
       placementChecks++;
     }
+  }
+  for(const command of ['layer.new','layer.solid','adjustment.curves']){
+    for(const name of ['group-itself','group-empty']){
+      const group=fixture(name);group.expanded=false;
+      const old=flatten(doc.layers),h=histories;
+      const result=await run(command);
+      assert.equal(histories,h+1);assert.equal(group.expanded,true);
+      assert.equal(result.placement_moves,0);assert.equal(group.layers[0].id,result.layer_id);
+      assert.deepEqual(flatten(doc.layers).filter(id=>id!==result.layer_id),old);
+    }
+  }
+  for(const fault of ['rejectExpand','changeOnExpand','cancelOnExpand']){
+    const group=fixture('group-itself');group.expanded=false;group[fault]=true;
+    const beforeWrites=writes,r=rollbacks;
+    await assert.rejects(run('layer.new'),/展开|target changed/);
+    assert.equal(writes,beforeWrites);assert.equal(rollbacks,r+1);
+    assert.equal(doc.activeLayers[0].expanded,false);
   }
   consumeEmpty=false;const retainedAnchor=fixture('group-child'),retainedTree=flatten(doc.layers);
   await run('adjustment.curves');assert.equal(doc.activeLayers[0].parent,retainedAnchor.parent);

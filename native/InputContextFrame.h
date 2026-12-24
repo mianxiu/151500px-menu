@@ -261,7 +261,14 @@ struct ToolOverlap {
     HWND focus=nullptr;
     WPARAM first=0;
     DWORD start=0;
-    MSG down{},up{};
+    // One slot per physical press, in arrival order. A release may
+    // precede delivery of its down, including for a later queued tool.
+    struct Stroke { MSG down{},up{}; };
+    static constexpr unsigned capacity=32;
+    Stroke pending[capacity]{};
+    unsigned head=0,count=0;
+    Stroke& at(unsigned i){return pending[(head+i)%capacity];}
+    void pop(){head=(head+1)%capacity;--count;}
     ULONG_PTR wake=0;
     std::uint32_t heldMask=0;
 
@@ -302,7 +309,7 @@ struct ToolOverlap {
         if(!protectedToolFocus(w))recheckWorkspace(w,PolicyActivateCanvas);
         return protectedToolFocus(w) && !compositionBusy(w);
     }
-    void clearQueued(){focus=nullptr;first=0;start=0;down={};up={};wake=0;}
+    void clearQueued(){focus=nullptr;first=0;start=0;head=count=0;wake=0;}
     void clear(){clearQueued();heldMask=0;}
     bool schedule() {
         static ULONG_PTR sequence=0;
@@ -312,23 +319,27 @@ struct ToolOverlap {
     void filter(MSG& m) {
         if(m.hwnd==control && m.message==toolWake){
             if(!wake || m.wParam!=wake)return;
+            wake=0;
             const DWORD now=GetTickCount();
-            if(!down.message || DWORD(now-down.time)>2000 || !ensureReady(focus)){
-                if(down.message==WM_KEYUP)unmarkHeld(down.wParam);
+            if(!count || DWORD(now-at(0).down.time)>2000 || !ensureReady(focus)){
                 clearQueued();return;
             }
-            auto next=down;
+            auto& stroke=at(0);
+            MSG next=stroke.down;
             next.time=now;
-            if(up.message){
-                down=up;down.time=now;up={};
+            if(stroke.up.message){
+                // Reserve the next wake before exposing a down whose physical
+                // release has already been consumed.
+                stroke.down=stroke.up;stroke.down.time=now;stroke.up={};
                 if(!schedule()){clearQueued();return;}
-                if(next.message==WM_KEYDOWN)markHeld(next.wParam);
+                markHeld(next.wParam);
             }else{
-                clearQueued();
+                pop();
                 if(next.message==WM_KEYDOWN){
-                    first=next.wParam;focus=next.hwnd;start=now;markHeld(next.wParam);
-                }else if(next.message==WM_KEYUP){
+                    first=next.wParam;start=now;markHeld(first);
+                }else{
                     unmarkHeld(next.wParam);
+                    if(!count || !schedule())clearQueued();
                 }
             }
             m=next;
@@ -338,46 +349,53 @@ struct ToolOverlap {
         const bool press=m.message==WM_KEYDOWN;
         const auto key=m.wParam;
         if(!overlapToolKey(key)){if(press)clearQueued();return;}
-        // Pair by the UI thread's ordered down/up events. A keyboard
-        // snapshot may already reflect a later release under load.
-        if(focus && focus!=m.hwnd){
-            clearQueued();
-        }else if(focus && DWORD(m.time-start)>2000){
-            if(first && !down.message && (GetKeyState(int(first))&0x8000))start=m.time;
+        if(focus && focus!=m.hwnd)clearQueued();
+        // A queued physical MSG may be older than a refreshed wake timestamp.
+        if(first && !count && LONG(m.time-start)>2000){
+            if(GetKeyState(int(first))&0x8000)start=m.time;
             else clearQueued();
         }
         if(!press){
             if(first && key==first){
-                unmarkHeld(key);
-                if(!down.message || !ensureReady(focus) || !schedule())clearQueued();
-                else first=0;
-            }else if(down.message==WM_KEYDOWN && key==down.wParam && ensureReady(focus)){
-                up=m;m={};
-            }else{
-                unmarkHeld(key);
+                unmarkHeld(key);first=0;
+                if(!count || !ensureReady(focus) || !schedule())clearQueued();
+                return;
             }
+            for(unsigned i=0;i<count;++i){
+                auto& stroke=at(i);
+                if(stroke.down.message==WM_KEYDOWN && stroke.down.wParam==key && !stroke.up.message){
+                    if(ensureReady(focus)){stroke.up=m;m={};}
+                    else clearQueued();
+                    return;
+                }
+            }
+            unmarkHeld(key);
             return;
         }
         if(m.lParam&(1LL<<30)){
-            if(down.message && (key==first || key==down.wParam) && ensureReady(focus))m={};
-            else if(first && key==first && !down.message)start=m.time;
+            bool waiting=false;
+            for(unsigned i=0;i<count;++i)if(at(i).down.wParam==key)waiting=true;
+            if(count && (key==first || waiting) && ensureReady(focus))m={};
+            else if(first && key==first && !count)start=m.time;
             return;
         }
-        if(!first && down.message==WM_KEYUP && key!=down.wParam && ensureReady(focus)){
-            auto release=down;
-            release.time=GetTickCount();
-            unmarkHeld(release.wParam);
-            down=m;up={};
-            if(!wake && !schedule())clearQueued();
-            m=release;
-            return;
-        }
-        if(first && key!=first && !down.message && ensureReady(focus)){
-            down=m;m={};return;
-        }
-        if(!first && !down.message && ensureReady(m.hwnd)){
-            if(const WPARAM other=findOtherHeld(key)){
-                focus=m.hwnd;first=other;start=m.time;down=m;m={};return;
+        if(ensureReady(m.hwnd)){
+            if(!first && !count){
+                first=findOtherHeld(key);
+                if(first){focus=m.hwnd;start=m.time;}
+            }
+            if(count || (first && key!=first)){
+                MSG replacement{};
+                // A new key arriving between wakes can deliver the pending
+                // release immediately. The existing wake drains the next pair.
+                if(!first && at(0).down.message==WM_KEYUP){
+                    replacement=at(0).down;replacement.time=GetTickCount();
+                    unmarkHeld(replacement.wParam);pop();
+                }
+                if(count==capacity)return; // Preserve already owned pairs.
+                at(count++)={m,{}};
+                m=replacement;
+                return;
             }
         }
         clearQueued();
@@ -607,11 +625,18 @@ static bool takeMissedTab(const MSG& message) {
     const bool legacyDelayedArmed=mapped && message.time &&
         reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,tabPreparedTickProp))==tick-age &&
         GetPropW(frameHost,tabFallbackFocusProp)==GetParent(focus);
-    if(delayed && !matchedDelegation && !legacyDelayedArmed)
-        return tabFallbackHeld=guardActive;
     const auto decision=lookupKeyClaim(capsClaimView,VK_TAB,message.time,tick,delayed);
-    if(delayed && !matchedDelegation && decision!=2)
+    if(delayed && !matchedDelegation && !(legacyDelayedArmed && decision==2)){
+        // Never reinterpret a late edit as a workspace shortcut. The host
+        // checks the original press against later input, not just post time.
+        if(!isInputClass && decision==2)return false;
+        bool allowed=false;
+        if(!decision && capsClaimView && message.time && hostMapped && hostGuard &&
+           hostState.activeRoot==reinterpret_cast<std::uint64_t>(root) &&
+           !isInputClass && frameNonInput(&allowed,true) && allowed)
+            postTab(focus,message.pt,tick-age,false);
         return tabFallbackHeld=guardActive;
+    }
     // The low-level hook deliberately passes Edit messages to this thread.
     // A consumed key (1) must never commit a second time.
     if((matchedDelegation || (mapped && capsClaimView)) && decision!=1 &&

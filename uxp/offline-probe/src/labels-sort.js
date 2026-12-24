@@ -922,6 +922,31 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
           // A selected group receives its new layer inside, like native PS.
           if(!atRoot && (!before.includes(anchor.id)||knownGroups.get(anchor.id)!==(anchor.kind===k.GROUP)))throw Error('Creation anchor membership changed');
           const insideGroup=!atRoot && command!=='layer.group' && knownGroups.get(anchor.id);
+          if(insideGroup){
+            // PS inserts above a collapsed group. Expand only the selected
+            // group, inside this history transaction, before native make.
+            const property='layerSectionExpanded';
+            const target=[{_ref:'property',_property:property},{_ref:'layer',_id:anchor.id}];
+            const checkAnchor=async()=>{
+              const current=await creationTarget();
+              if(context.isCancelled || Date.now()>request.expires_at_ms ||
+                  current.document_id!==actual.document_id || current.active_layer_id!==anchor.id ||
+                  current.layer_ids.join(',')!==actual.layer_ids.join(',') || anchor.kind!==k.GROUP)
+                throw Error('Creation target changed or expired');
+            };
+            const expanded=async()=>{
+              const [row]=await ps.action.batchPlay([{_obj:'get',_target:target,_options:{dialogOptions:'silent'}}],{});
+              await checkAnchor();
+              return row?.[property];
+            };
+            if(await expanded()===false){
+              const [result]=await ps.action.batchPlay([{_obj:'set',_target:target,to:true,
+                _options:{dialogOptions:'dontDisplay'}}],{immediateRedraw:false});
+              await checkAnchor();
+              if(!result || result._obj==='error' || await expanded()!==true)
+                throw Error('无法展开选中的图层组，已取消新建');
+            }
+          }
           const parentLayer=insideGroup?anchor:anchor?.parent;
           const parentId=parentLayer?parentLayer.id:null;
           const siblingLayers=()=>parentLayer?parentLayer.layers:doc.layers;

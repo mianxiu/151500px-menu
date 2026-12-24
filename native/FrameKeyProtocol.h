@@ -40,8 +40,8 @@ static constexpr wchar_t tabPressIdProp[]=L"PhotoshopMenu.Tab.PressId.v2";
 static constexpr wchar_t tabPressTimeProp[]=L"PhotoshopMenu.Tab.PressTime.v2";
 static constexpr wchar_t tabPressDelegationProp[]=L"PhotoshopMenu.Tab.DelegationId.v1";
 static constexpr ULONGLONG tabLayerDeadlineMs=450;
-// Only for the exact passed Tab still armed by the host. This is an expiry
-// bound for queued PS keystrokes, never a delay before showing the menu.
+// Maximum age in the PS queue for an exact armed edit or a verified
+// unclaimed workspace Tab. A posted recovery still expires after 250 ms.
 static constexpr ULONGLONG tabQueueDeadlineMs=1000;
 // Zero is reserved for a missing property. Preserve signed desktop coordinates.
 static inline HANDLE tabCoordinate(LONG value) {
@@ -83,7 +83,7 @@ static inline void recordKeyClaim(CapsClaimShared* shared, std::uint32_t vk, std
 }
 
 // Lock-free reader (PS UI thread or MenuHost). Returns 0=unclaimed, 1=consumed, 2=passed.
-static inline std::uint32_t lookupKeyClaim(const CapsClaimShared* shared, std::uint32_t vk, std::uint32_t messageTime, std::uint64_t nowMs, bool preparedLayerTab=false) {
+static inline std::uint32_t lookupKeyClaim(const CapsClaimShared* shared, std::uint32_t vk, std::uint32_t messageTime, std::uint64_t nowMs, bool queuedTab=false) {
     if (!shared) return 0;
     const std::uint64_t head = shared->claimHead.load(std::memory_order_acquire);
     const std::uint64_t count = head < claimRingCapacity ? head : claimRingCapacity;
@@ -98,7 +98,7 @@ static inline std::uint32_t lookupKeyClaim(const CapsClaimShared* shared, std::u
         const std::uint64_t s2 = slot.seq.load(std::memory_order_acquire);
         if (s1 != s2 || svk != vk) continue;
         const bool tickMatch = (stick > 0 && nowMs >= stick && (nowMs - stick) <=
-                                (preparedLayerTab && vk==VK_TAB ? tabQueueDeadlineMs : 250u));
+                                (queuedTab && vk==VK_TAB ? tabQueueDeadlineMs : 250u));
         // A nearby press may be the first one missed by the low-level hook.
         // For observation-only keys a slow PS queue can retain the exact event.
         // External slow LL hooks can shift MSG::time slightly after KBDLLHOOKSTRUCT::time;

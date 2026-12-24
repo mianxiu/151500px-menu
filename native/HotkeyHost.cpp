@@ -1472,7 +1472,7 @@ static CapsRecovery capsRecovery;
 static bool tabRequestCurrent(ULONGLONG now,ULONGLONG press,ULONGLONG posted,
                               ULONGLONG interruption,bool layer,bool prepared=false){
     return press && press<=posted && posted<=now && now-posted<=250 &&
-        now-press<=(layer?(prepared?tabQueueDeadlineMs:tabLayerDeadlineMs):250) && interruption<=press;
+        now-press<=(layer && !prepared?tabLayerDeadlineMs:tabQueueDeadlineMs) && interruption<=press;
 }
 static bool tabFallbackBound(const Config& cfg) {
     return cfg.enabled && cfg.imeHook && cfg.searchAllowed && cfg.searchRoot && cfg.searchFocus &&
@@ -3590,7 +3590,11 @@ static int selfTest() {
             check(queueLimit(TriggerTrace)<queueLimit(HoldBegin) && queueLimit(HoldRelease)==queueCapacity);
             check(tabRequestCurrent(1300,1000,1290,1000,true));
             check(!tabRequestCurrent(1300,1000,1290,1001,true));
-            check(!tabRequestCurrent(1300,1000,1290,1000,false));
+            check(tabRequestCurrent(1300,1000,1290,1000,false));
+            check(tabRequestCurrent(1465,1000,1455,1000,false));
+            check(!tabRequestCurrent(1465,1000,1455,1001,false));
+            check(!tabRequestCurrent(1465,1000,1214,0,false));
+            check(!tabRequestCurrent(2001,1000,1999,0,false));
             check(!tabRequestCurrent(1451,1000,1400,0,true));
             check(tabRequestCurrent(1610,1000,1600,1000,true,true));
             check(!tabRequestCurrent(1610,1000,1600,1001,true,true));

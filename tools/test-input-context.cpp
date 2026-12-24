@@ -630,6 +630,21 @@ int main(int argc,char** argv) {
                           queuedTool.message==WM_KEYDOWN && queuedTool.wParam=='T',"Click-held V->T delivery lost");
                     toolMessage(WM_KEYUP,'T');
                 }
+                // Third tool before the first wake, both before and after V up.
+                for(int third:{'A','B'})for(bool early:{false,true}){
+                    toolOverlap.clear();
+                    check(toolMessage(WM_KEYDOWN,'V').wParam=='V',"V down");
+                    check(!toolMessage(WM_KEYDOWN,'T').message,"T down escaped");
+                    if(early)check(!toolMessage(WM_KEYDOWN,third).message,"Third tool overtook T");
+                    check(!toolMessage(WM_KEYUP,'T').message,"Unpaired T up");
+                    check(toolMessage(WM_KEYUP,'V').wParam=='V',"V up");
+                    if(!early)check(!toolMessage(WM_KEYDOWN,third).message,"Third tool erased deferred T");
+                    check(!toolMessage(WM_KEYUP,third).message,"Unpaired third release");
+                    for(int key:{int('T'),third})for(UINT kind:{WM_KEYDOWN,WM_KEYUP})
+                        check(PeekMessageW(&queuedTool,control,toolWake,toolWake,PM_REMOVE) &&
+                              queuedTool.message==kind && queuedTool.wParam==WPARAM(key),"Rollover pair missing or reordered");
+                    check(!PeekMessageW(&queuedTool,control,toolWake,toolWake,PM_REMOVE),"Extra tool wake");
+                }
                 // 3-key sequence: V down -> T down -> T up -> V up -> wake#1 (T down) ->
                 // A down arrives before wake#2 (T up): T up must be delivered before A down.
                 {
@@ -705,6 +720,23 @@ int main(int argc,char** argv) {
                 tab.message=WM_KEYUP;
                 check(takeMissedTab(tab) && !takeMissedTab(tab),"Guard-blocked Tab release was not paired");
                 check(PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"Guard-blocked canvas Tab did not dispatch menu");
+                for(DWORD lag:{300u,465u,1100u}){
+                    tab.message=WM_KEYDOWN;tab.time=GetTickCount()-lag;
+                    check(takeMissedTab(tab),"Slow bare Tab leaked");
+                    const bool posted=PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE)!=FALSE;
+                    check(posted==(lag<tabQueueDeadlineMs),"Incorrect recovery for delayed Tab");
+                    if(posted)check(DWORD(ULONG_PTR(GetPropW(control,tabPressTimeProp)))==tab.time,
+                                    "Recovered Tab lost physical press time");
+                    tab.message=WM_KEYUP;check(takeMissedTab(tab),"Slow Tab release");
+                }
+                for(unsigned decision:{1u,2u}){
+                    const auto stamp=GetTickCount64()-465;
+                    tab.message=WM_KEYDOWN;tab.time=DWORD(stamp);
+                    recordKeyClaim(&freshClaims,VK_TAB,tab.time,stamp,decision);
+                    check(takeMissedTab(tab)==(decision==1),"Late Tab claim changed ownership");
+                    tab.message=WM_KEYUP;takeMissedTab(tab);
+                    check(!PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"Claimed Tab replayed");
+                }
                 const auto passedTick=GetTickCount64()-20;
                 const auto passedTime=DWORD(passedTick);
                 tab.message=WM_KEYDOWN;tab.time=passedTime;
