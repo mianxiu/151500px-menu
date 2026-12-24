@@ -596,5 +596,82 @@ async function request(find,replacement){const read=await tools.read();return {t
    else{await tools.replace(last);assert.equal(row.textKey.textStyleRange.at(-1).textStyle.fontPostScriptName,'LastFont');}
    mergeTerminal=false;
  }
- console.log('Text tools: mixed styles, UTF-16, rollback, and shared draft proof and write passed');
+ // Multi-selected text layers read, atomic single-history mixed-color batch write, selection restore and rollback.
+ {
+   const makeMultiLayer=(id,name,itemIndex,text,runs)=>({
+     layerID:id,name,itemIndex,layerKind:3,layerLocking:{protectAll:false},
+     textKey:{_obj:'textLayer',textKey:text,
+       textStyleRange:runs.map(([from,to,rgb])=>({_obj:'textStyleRange',from,to,textStyle:{fontPostScriptName:'Alpha',size:{_unit:'pointsUnit',_value:16},color:{_obj:'RGBColor',red:rgb[0],grain:rgb[1],blue:rgb[2]}}})),
+       paragraphStyleRange:[{_obj:'paragraphStyleRange',from:0,to:text.length+1,paragraphStyle:{align:{_enum:'alignmentType',_value:'left'}}}],
+       antiAlias:{_value:'antiAliasCrisp'},textClickPoint:{horizontal:{_unit:'percentUnit',_value:10},vertical:{_unit:'percentUnit',_value:20}},
+       orientation:{_enum:'orientation',_value:'horizontal'},textShape:[{char:{_enum:'char',_value:'paint'},transform:{xx:1,yy:1}}],
+       warp:{warpStyle:{_enum:'warpStyle',_value:'warpNone'}},kerningRange:[]}
+   });
+   const layers=new Map([
+     [21,makeMultiLayer(21,'主标题',5,'限时特惠',[[0,2,[255,0,0]],[2,5,[0,80,255]]])],
+     [22,makeMultiLayer(22,'副标题',8,'立即抢购',[[0,5,[255,0,0]]])]
+   ]);
+   let selectedIds=[21,22],activeId=21,multiHistory=0,multiCommits=0,multiRollbacks=0,failLayerId=0,savedLayers=null;
+   const multiPs={
+     constants:{DocumentMode:{RGB:2},BitsPerChannelType:{EIGHT:8}},
+     app:{activeDocument:{id:9,width:1200,height:900,resolution:72,mode:2,bitsPerChannel:8,colorProfileName:'sRGB IEC61966-2.1'}},
+     core:{getActiveTool:async()=>({classID:'moveTool',isModal:false}),
+       executeAsModal:async fn=>fn({isCancelled:false,hostControl:{
+         suspendHistory:async()=>{multiHistory++;savedLayers=clone(Object.fromEntries(layers));return 'mh';},
+         resumeHistory:async(_,commit)=>{if(commit)multiCommits++;else{multiRollbacks++;for(const [k,v] of Object.entries(savedLayers))layers.set(Number(k),clone(v));selectedIds=[21,22];activeId=21;}}
+       }})},
+     action:{batchPlay:async commands=>commands.map(c=>{
+       if(c._obj==='get'&&c._target[0]._ref==='historyState')return {ID:501};
+       if(c._obj==='multiGet'){const id=c._target._ref[0]._id;return clone(layers.get(id));}
+       if(c._obj==='select'){
+         const id=c._target[0]._id;
+         if(c.selectionModifier?._value==='addToSelection'){if(!selectedIds.includes(id))selectedIds.push(id);}
+         else selectedIds=[id];
+         activeId=id;return {};
+       }
+       if(c._obj==='set'){
+         if(activeId===failLayerId)return {_obj:'error',message:'simulated multi write fail'};
+         const cur=layers.get(activeId);
+         cur.textKey={...cur.textKey,...clone(c.to)};
+         return {};
+       }
+       return {};
+     })}
+   };
+   const multiTarget=()=>({session:'ms',document_id:9,active_layer_id:activeId,layer_ids:[...selectedIds].sort((a,b)=>a-b)});
+   const multiTools=createTextTools(multiPs,'ms',async()=>multiTarget(),async()=>({order:[22,21],rows:[]}),{});
+   const mread=await multiTools.read(true);
+   assert.equal(mread.multi_text,true);
+   assert.equal(mread.layers.length,2);
+   // Sorted by itemIndex descending (22 on top of 21)
+   assert.deepEqual(mread.layers.map(l=>l.layer_id),[22,21]);
+   const reqTarget=multiTarget();
+   // Rollback test when second layer fails
+   failLayerId=21;
+   await assert.rejects(multiTools.replace({
+     target:reqTarget,command:'text.replace',expires_at_ms:Date.now()+5000,
+     text:{revision:mread.revision,multi_edits:[
+       {layer_id:22,value:'立即抢购',origins:[0,1,2,3,4],count:0,typography_runs:[{range:[0,5],color:[10,180,90]}]},
+       {layer_id:21,value:'限时特惠',origins:[0,1,2,3,4],count:0,typography_runs:[{range:[0,2],color:[10,180,90]}]}
+     ]}
+   }),/simulated multi write fail/);
+   assert.equal(multiRollbacks,1);
+   assert.equal(layers.get(22).textKey.textStyleRange[0].textStyle.color.red,255);
+   // Full atomic commit test: recolor ONLY red runs across both layers, leaving blue run untouched!
+   failLayerId=0;
+   const out=await multiTools.replace({
+     target:reqTarget,command:'text.replace',expires_at_ms:Date.now()+5000,
+     text:{revision:mread.revision,multi_edits:[
+       {layer_id:22,value:'立即抢购',origins:[0,1,2,3,4],count:0,typography_runs:[{range:[0,5],color:[10,180,90]}]},
+       {layer_id:21,value:'限时特惠',origins:[0,1,2,3,4],count:0,typography_runs:[{range:[0,2],color:[10,180,90]}]}
+     ]}
+   });
+   assert.deepEqual(out,{verified:true,count:2,layer_ids:[22,21]});
+   assert.equal(multiCommits,1);
+   assert.deepEqual(multiTarget(),reqTarget);
+   assert.equal(Math.round(layers.get(22).textKey.textStyleRange[0].textStyle.color.grain),180);
+   assert.equal(Math.round(layers.get(21).textKey.textStyleRange[0].textStyle.color.grain),180);
+   assert.equal(Math.round(layers.get(21).textKey.textStyleRange[1].textStyle.color.blue),255);
+ }
+ console.log('Text tools: mixed styles, UTF-16, rollback, multi-text batch, and shared draft proof and write passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

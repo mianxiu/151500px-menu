@@ -464,21 +464,30 @@ inline std::wstring MenuToolsPanel::wideText(std::string_view text){
 }
 
 inline void MenuToolsPanel::setInkPreview(std::optional<EditorColorPicker::RGB> color,std::array<int,2> range){
-    auto* painter=color && scopedStyles && range[0]<range[1]?canvasGlyphTarget.prepare(device):nullptr;
+    std::vector<std::array<int,2>> ranges;
+    if(color && range[0]<range[1])ranges.push_back(range);
+    setInkPreviewRanges(color,ranges);
+}
+
+inline void MenuToolsPanel::setInkPreviewRanges(std::optional<EditorColorPicker::RGB> color,const std::vector<std::array<int,2>>& ranges){
+    auto* painter=color && scopedStyles && !multiText && !ranges.empty()?canvasGlyphTarget.prepare(device):nullptr;
     if(painter){
         previewInkFrame=ImGui::GetFrameCount();
         const D2D1_COLOR_F value=D2D1::ColorF((*color)[0]/255.f,(*color)[1]/255.f,(*color)[2]/255.f);
-        if(previewInk && previewInkDevice==canvasGlyphTarget.generation() && previewInkBytes==range){
+        if(previewInk && previewInkDevice==canvasGlyphTarget.generation() && previewInkRanges==ranges){
             previewInk->SetColor(value);
             return;
         }
         previewInkDevice=canvasGlyphTarget.generation();
-        previewInkBytes=range;
+        previewInkRanges=ranges;
+        previewInkBytes=ranges.size()==1?ranges[0]:std::array<int,2>{-1,-1};
         previewInk.Reset();
         painter->CreateSolidColorBrush(value,previewInk.GetAddressOf());
     }else{
-        if(!previewInk)return;
+        if(!previewInk && previewInkRanges.empty())return;
         previewInk.Reset();
+        previewInkRanges.clear();
+        previewInkBytes={};
     }
     localDraftGeneration=-1;
     for(auto& entry:groupLayouts)entry.second.generation=-1;
@@ -604,19 +613,21 @@ inline bool MenuToolsPanel::shapeDraftRange(std::string_view text,int start,cons
         first=last+1;
     }
     if(!fontRaster.layoutDraft(paragraphs,width,height,em,wrap,painter,rows))return false;
-    if(previewInk && previewInkDevice==canvasGlyphTarget.generation()){
-        auto range=previewInkBytes;
-        if(processed && !resultDraftOrigins.empty()){
-            const auto before=textUnitPositions(draft);
-            for(auto& pos:range)pos=mapResultByte(pos,before,positions);
+    if(previewInk && previewInkDevice==canvasGlyphTarget.generation() && !previewInkRanges.empty()){
+        const auto before=processed && !resultDraftOrigins.empty()?textUnitPositions(draft):std::vector<int>{};
+        for(auto range:previewInkRanges){
+            if(processed && !resultDraftOrigins.empty()){
+                for(auto& pos:range)pos=mapResultByte(pos,before,positions);
+            }
+            const auto from=UINT32(unitsAt(std::clamp(range[0]-start,0,length)));
+            const auto to=UINT32(unitsAt(std::clamp(range[1]-start,0,length)));
+            if(from>=to)continue;
+            const auto tint=[&](const FontSampleRaster::DraftFragment& part){
+                const auto lo=std::max(from,part.start),hi=std::min(to,part.start+part.length);
+                if(part.text && lo<hi)part.text->SetDrawingEffect(previewInk.Get(),{lo-part.start,hi-lo});
+            };
+            for(const auto& row:rows){tint(row);tint(row.marker);}
         }
-        const auto from=UINT32(unitsAt(std::clamp(range[0]-start,0,length)));
-        const auto to=UINT32(unitsAt(std::clamp(range[1]-start,0,length)));
-        const auto tint=[&](const FontSampleRaster::DraftFragment& part){
-            const auto lo=std::max(from,part.start),hi=std::min(to,part.start+part.length);
-            if(part.text && lo<hi)part.text->SetDrawingEffect(previewInk.Get(),{lo-part.start,hi-lo});
-        };
-        for(const auto& row:rows){tint(row);tint(row.marker);}
     }
     return true;
 }
@@ -936,14 +947,14 @@ inline bool MenuToolsPanel::loadCanvas(const Json& value){
     DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM;
     const auto order=value.find("pixel_format");
     if(order!=value.end()){
-        if(reference || value.contains("encoding") || !order->is_string())return false;
+        if(value.contains("encoding") || !order->is_string())return false;
         if(*order=="bgra")format=DXGI_FORMAT_B8G8R8A8_UNORM;
         else if(*order!="rgba")return false;
     }
     if(!proof || reference)clearPreview();
     const auto key=value.value("mapping",std::string());
     const int w=value.value("width",0),h=value.value("height",0);
-    const int limit=proof?8192:reference?1024:value.value("background",false)?2048:640;
+    const int limit=proof?8192:(reference || value.value("background",false))?2048:640;
     if(key.size()!=32 || key.find_first_not_of("0123456789abcdef")!=std::string::npos || w<1 || h<1 || w>limit || h>limit || size_t(w)*h>16777216)return false;
     const int bytes=proof?value.value("bytes",0):w*h*4;
     if(bytes<=0||bytes>80*1024*1024)return false;
@@ -970,7 +981,7 @@ inline void MenuToolsPanel::drawCanvasBackground(ImDrawList& draw,const std::arr
 inline void MenuToolsPanel::requestCanvas(){
     if(pending || revision.empty() || canvasState==CanvasState::stale)return;
     canvasState=CanvasState::waiting;canvasMessage.clear();
-    submit("text.canvas",Json{{"revision",revision},{"background",!standaloneTable && !newText}});
+    submit("text.canvas",Json{{"revision",revision},{"background",!standaloneTable && !newText && !multiText}});
 }
 
 inline bool MenuToolsPanel::draftInCanvas()const{
@@ -1275,8 +1286,8 @@ inline void MenuToolsPanel::drawTypesetViewport(float scale,ImVec2 bounds,float 
         drawTypography(scale,TypographyRegion::character,ribbonColumns);
         ImGui::EndChild();
     }
-    if(previewInk && (previewInkFrame!=ImGui::GetFrameCount() || previewInkBytes!=propertyRange("color")))
-        setInkPreview(std::nullopt,{});
+    if(previewInk && previewInkFrame!=ImGui::GetFrameCount())
+        setInkPreviewRanges(std::nullopt,{});
     ImGui::SetNextWindowScroll({0,0});
     ImGui::BeginChild("##layout-canvas",{centerWidth,std::max(h,bodyHeight-findHeight-(showFind?gap:0)-characterHeight-(showCharacterBar?gap:0))},
         ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
@@ -1299,7 +1310,10 @@ inline void MenuToolsPanel::drawTypesetViewport(float scale,ImVec2 bounds,float 
         ImGui::TextWrapped("表格变换无法对齐文档背景，可切换透明或纯色背景。");
     }
     const auto extent=ImGui::GetContentRegionAvail(),p=ImGui::GetCursorScreenPos();
-    if(tableObject && textTab==6){
+    if(multiText){
+        canvasTextActive=fallbackDraftActive=false;
+        drawMultiTextCanvas(scale,available && hostForeground,extent,pasteboardColor);
+    }else if(tableObject && textTab==6){
         canvasTextActive=fallbackDraftActive=false;
         drawTableCanvas(scale,pasteboardColor,available && hostForeground && (!pending || tableReadPending()));
     }else if(processedCanvas && !shapedResult){

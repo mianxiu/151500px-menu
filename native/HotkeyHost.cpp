@@ -80,6 +80,7 @@ struct KeyMachine {
     bool capsCopyD=false,capsCopyC=false,capsTipActive=false;
     bool shiftCapsPending=false,shiftCapsReleased=false;
     ULONGLONG pressTime=0,frameId=0,frameStart=0; int framePhase=2;
+    DWORD menuDownStamp=0;
     struct ReconcileResult { int count=0; int firstKey=0; ULONGLONG maxAgeMs=0; bool hadPending=false; bool hadCapsTip=false; };
     void cancelGesture() { pending=-1; used=true; capsCopyD=false; capsCopyC=false; shiftCapsPending=false; }
     void seed(int raw,ULONGLONG now=0) { physical[raw]=held[alias(raw)]=true; downTick[raw]=now; }
@@ -206,11 +207,23 @@ struct KeyMachine {
         }
         return true;
     }
-    void toggleMenu(int key,bool visible,bool colorEditor,Action& action,ULONGLONG now) {
+    void toggleMenu(int key,bool visible,bool colorEditor,Action& action,ULONGLONG now,DWORD stamp) {
         if(visible){pending=-1;action=colorEditor?Toggle:Hide;}
-        else {pending=key;used=false;pressTime=now;action=HoldBegin;}
+        else {pending=key;used=false;pressTime=now;menuDownStamp=stamp;action=HoldBegin;}
     }
-    bool event(int raw,bool down,bool scope,const Config& cfg,bool visible,Action& action,ULONGLONG now=0,bool reserveOnly=false) {
+    bool menuTap(ULONGLONG now,DWORD upStamp) const {
+        // A delayed hook callback must not turn a tap into a release over a
+        // button. Only compare a fresh pair from this press, modulo DWORD wrap.
+        if(!now || now<pressTime)return false;
+        const DWORD downAge=DWORD(pressTime)-menuDownStamp;
+        if(menuDownStamp && upStamp && downAge<=tabQueueDeadlineMs &&
+           DWORD(now)-upStamp<=tabQueueDeadlineMs && now-pressTime<=tabQueueDeadlineMs+220){
+            const DWORD duration=upStamp-menuDownStamp;
+            if(duration<=now-pressTime+downAge)return duration<=220;
+        }
+        return now-pressTime<=220;
+    }
+    bool event(int raw,bool down,bool scope,const Config& cfg,bool visible,Action& action,ULONGLONG now=0,bool reserveOnly=false,DWORD stamp=0) {
         action=None; if (raw<0 || raw>=256) return false;
         int key=alias(raw); bool repeated=physical[raw]; physical[raw]=down;
         shiftCapsReleased=false;
@@ -246,7 +259,7 @@ struct KeyMachine {
                 searchConsumed=false;
             }
             if (key==pending) {
-                action=scope && !reserveOnly && !used?(now && now-pressTime<=220?HoldPin:HoldRelease):HoldCancel;
+                action=scope && !reserveOnly && !used?(menuTap(now,stamp)?HoldPin:HoldRelease):HoldCancel;
                 pending=-1;
             }
             if(key==VK_CAPITAL && capsTipActive){
@@ -288,7 +301,7 @@ struct KeyMachine {
                     if(visible?cfg.menuTools:cfg.editorInput)return false;
                 }
                 consumed[key]=true;
-                toggleMenu(key,visible,cfg.colorEditor,action,now);
+                toggleMenu(key,visible,cfg.colorEditor,action,now,stamp);
                 return true;
             }
             if(key==VK_CAPITAL && map.capsPrefix && !map.customCaps){
@@ -333,7 +346,7 @@ struct KeyMachine {
         }
         if (match) {
             consumed[key]=true;
-            if (match->action==Toggle)toggleMenu(key,visible,cfg.colorEditor,action,now);
+            if (match->action==Toggle)toggleMenu(key,visible,cfg.colorEditor,action,now,stamp);
             else {
                 if (pending!=-1) used=true;
                 if (!repeated) {
@@ -530,6 +543,13 @@ static std::atomic<ULONGLONG> nextHookIntervalUs{0};
 static std::atomic<bool> powerThrottlingDisabled{false};
 static ULONGLONG controlThreadGapPeakMs=0;
 static std::atomic<ULONGLONG> lastRenewTickMs{0};
+static std::atomic<ULONGLONG> hookPumpTickMs{0};
+// An occupied hook thread can miss the entire low-level delivery window.
+// The control thread still runs and may have no physical Raw Input evidence.
+static constexpr ULONGLONG hookTimeoutMs=1000;
+static bool pumpTimedOut(ULONGLONG now,ULONGLONG previous,ULONGLONG renewed){
+    return previous && now>=previous && now-previous>=hookTimeoutMs && renewed<=previous;
+}
 static std::atomic<ULONGLONG> lastRenewUs{0};
 static std::atomic<bool> lastRenewOk{true};
 static std::atomic<bool> lastRenewAttempted{false};
@@ -922,6 +942,7 @@ struct CallbackTiming {
 };
 // Lock-free MPSC queue: Hook Thread + Control Thread producers, pipe writer consumer.
 struct HookEvent {
+    ULONGLONG pumpAgeMs=0;
     Action action=None; HWND hwnd=nullptr,root=nullptr; POINT cursor{};
     DWORD pid=0,flags=0,time=0;UINT message=0; int key=0,modifiers=0,matched=0,unmatchedCount=0;
     bool command=false,process=false,enabled=false,repeat=false,owned=false,blocked=false;
@@ -1912,11 +1933,11 @@ static bool resumeSearchContext(bool fromMenu,const Config& cfg,HWND foreground)
         wcscmp(name,L"RichEdit50W")!=0 && wcscmp(name,L"ComboBox")!=0;
 }
 static bool routeKey(KeyMachine& state,int raw,bool down,bool commandScope,bool processScope,
-                     const Config& cfg,bool visible,Action& action,ULONGLONG now) {
+                     const Config& cfg,bool visible,Action& action,ULONGLONG now,DWORD stamp=0) {
     // Reserve only CapsLock in PS-owned non-workspace windows. Other keys keep
     // their normal dialog/navigation behavior, and cannot launch scripts here.
     bool reserve=raw==VK_CAPITAL && processScope && !commandScope;
-    return state.event(raw,down,commandScope || reserve,cfg,visible,action,now,reserve);
+    return state.event(raw,down,commandScope || reserve,cfg,visible,action,now,reserve,stamp);
 }
 static unsigned physicalModifiers(bool altDown=false) {
     unsigned down=0;
@@ -2363,7 +2384,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         }
         bool unusedPrefix=keys.pending!=-1 && !keys.used;
         bool blocked=routeKey(keys,input.vkCode,down,
-                     commandScope,processScope,localConfig,visible,action,GetTickCount64());
+                     commandScope,processScope,localConfig,visible,action,GetTickCount64(),input.time);
         if(key==VK_CAPITAL && down && !repeat)
             shiftCapsOwner=keys.shiftCapsPending ? foreground : nullptr;
         if(action==HoldBegin && commandScope && !visible && localConfig.overlay &&
@@ -3041,6 +3062,7 @@ static void writeActions() {
             }
             if (action==HookHealth) {
                 line="{\"type\":\"hook.health\",\"scan_us\":"+std::to_string(event.scanUs)+
+                    ",\"hook_pump_age_ms\":"+std::to_string(event.pumpAgeMs)+
                     ",\"renew_us\":"+std::to_string(event.renewUs)+",\"timer_gap_ms\":"+std::to_string(event.gapMs)+
                     ",\"hook_thread_gap_ms\":"+std::to_string(event.threadGapMs)+
                     ",\"hook_gap_in_next_ms\":"+std::to_string(event.threadGapInNextMs)+
@@ -3614,6 +3636,19 @@ static int selfTest() {
                 check(tab.event(VK_TAB,false,false,tabCfg,false,result,10) && result==None);
                 check(tab.event(VK_TAB,true,true,tabCfg,false,result,11) && result==HoldBegin);
                 check(tab.event(VK_TAB,false,true,drain,true,result,12) && result==HoldPin);
+                // Message timestamps reflect a 35 ms tap even if the up was
+                // delivered to us 300 ms late. Repeats cannot restart the tap.
+                check(routeKey(tab,VK_TAB,true,true,true,tabCfg,false,result,1000,1000) && result==HoldBegin);
+                check(routeKey(tab,VK_TAB,false,true,true,tabCfg,true,result,1335,1035) && result==HoldPin);
+                check(routeKey(tab,VK_TAB,true,true,true,tabCfg,false,result,2300,2000));
+                check(routeKey(tab,VK_TAB,true,true,true,tabCfg,true,result,2310,2300) && result==None);
+                check(routeKey(tab,VK_TAB,false,true,true,tabCfg,true,result,2335,2335) && result==HoldRelease);
+                check(routeKey(tab,VK_TAB,true,true,true,tabCfg,false,result,3000,3000));
+                check(routeKey(tab,VK_TAB,false,false,false,tabCfg,true,result,3335,3035) && result==HoldCancel);
+                check(routeKey(tab,VK_TAB,true,true,true,tabCfg,false,result,4000,4000));
+                check(routeKey(tab,VK_TAB,false,true,true,tabCfg,true,result,4335,3980) && result==HoldRelease);
+                check(routeKey(tab,VK_TAB,true,true,true,tabCfg,false,result,0xfffffff0ULL,0xfffffff0));
+                check(routeKey(tab,VK_TAB,false,true,true,tabCfg,true,result,0x100000140ULL,19) && result==HoldPin);
             }
         }
         {
@@ -4632,6 +4667,7 @@ static void hookThreadMain(HookThreadStart* start) {
         return;
     }
     lastRenewTickMs.store(bootTick,std::memory_order_release);
+    hookPumpTickMs.store(bootTick,std::memory_order_release);
     lastRenewOk.store(true,std::memory_order_release);
     // H-14: High-resolution waitable timer + QPC measurement separating CallNextHookEx wait from OS stall.
     constexpr DWORD kHighResFlag = 0x00000002;
@@ -4640,7 +4676,10 @@ static void hookThreadMain(HookThreadStart* start) {
     if (gapTimer) {
         LARGE_INTEGER due{};
         due.QuadPart = -1000000LL; // 100 ms
-        SetWaitableTimer(gapTimer, &due, 100, nullptr, nullptr, FALSE);
+        if(!SetWaitableTimer(gapTimer, &due, 100, nullptr, nullptr, FALSE)){
+            CloseHandle(gapTimer);
+            gapTimer=nullptr;
+        }
     }
     UINT_PTR hookGapTimer = gapTimer ? 0 : SetTimer(nullptr, 0, 100, nullptr);
     start->ok.store(true,std::memory_order_release);
@@ -4692,8 +4731,10 @@ static void hookThreadMain(HookThreadStart* start) {
         updateAtomicMax(hookGapInNextPeakMs,inNextMs);
         updateAtomicMax(hookGapOtherPeakMs,otherMs);
         const auto now=GetTickCount64();
-        // A failed renewal must not require another real keypress to
-        // recover. Only retry a confirmed failure, never a healthy hook.
+        const auto previous=hookPumpTickMs.exchange(now,std::memory_order_acq_rel);
+        if(pumpTimedOut(now,previous,lastRenewTickMs.load(std::memory_order_acquire)))
+            renewForLoss();
+        // Use the same held-key deferral and failure backoff for all loss signals.
         if((retryRenewAt && now>=retryRenewAt) ||
            (deferredRenewPending && (!anyHookInputHeld() || now>=deferredRenewDeadline))) {
             doRenew();
@@ -4863,7 +4904,8 @@ static void hookThreadMain(HookThreadStart* start) {
             } else if(wait==WAIT_FAILED) {
                 break;
             }
-            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+            // Revisit the waitable timer even during a sustained message burst.
+            for(unsigned batch=0;batch<64 && PeekMessageW(&msg,nullptr,0,0,PM_REMOVE);++batch) {
                 if(!handleThreadMsg(msg)) { hookRunning=false; break; }
             }
         } else {
@@ -5117,7 +5159,7 @@ static int runRuntimeEntry(DWORD parent) {
                 }
             }
             // H-8: No 1s blind hook renewal! Only renew on confirmed H-9 deafness,
-            // H-10 missed_in_ps, session/power/desktop switch, or explicit Python request.
+            // H-10 missed_in_ps, pump timeout, session/power/desktop switch or explicit request.
             const bool renewOk=lastRenewOk.load(std::memory_order_acquire);
             const bool attempted=lastRenewAttempted.exchange(false,std::memory_order_acq_rel);
             const auto renewUs=attempted?lastRenewUs.load(std::memory_order_relaxed):0;
@@ -5127,6 +5169,8 @@ static int runRuntimeEntry(DWORD parent) {
             bool report=!renewOk || attempted || dropped!=reportedDrops || (++healthPasses%2)==0;
             if(report){
                 HookEvent event{};event.action=HookHealth;
+                const auto pump=hookPumpTickMs.load(std::memory_order_acquire);
+                event.pumpAgeMs=now>=pump?now-pump:0;
                 event.scanUs=lastScanUs.load(std::memory_order_relaxed);
                 event.renewUs=renewUs;event.attempted=attempted;
                 event.inputEpoch=inputEpoch.load(std::memory_order_acquire);
@@ -5348,6 +5392,11 @@ int main(int argc,char** argv) {
         std::cout<<"Process scope self-test passed: classes, executable identity, stale PID and gradient view routing\n";return 0;
     }
     if (argc==2 && std::string(argv[1])=="--self-test-hooks") {
+        check(!pumpTimedOut(1099,100,100));
+        check(pumpTimedOut(1100,100,100));
+        check(!pumpTimedOut(1100,100,1090)); // another recovery already ran
+        check(!pumpTimedOut(1100,1100,100));
+        check(!pumpTimedOut(90,100,10));
         HHOOK key=nullptr,mouse=nullptr;
         Config cfg;cfg.bindings[0]={Toggle,{20},1};Action action;
         check(keys.event(20,true,true,cfg,false,action) && action==HoldBegin);
@@ -5374,13 +5423,21 @@ int main(int argc,char** argv) {
         CloseHandle(start.readyEvent);
         check(start.ok.load() && hookThread!=0 && hookThread!=GetCurrentThreadId());
         check(start.priority.load()==THREAD_PRIORITY_TIME_CRITICAL);
+        // Age only this test process's pump marker. With no key input or
+        // explicit renew request, the next timer tick must recover on its own.
+        const auto simulatedStall=GetTickCount64()-hookTimeoutMs;
+        lastRenewTickMs.store(simulatedStall);
+        hookPumpTickMs.store(simulatedStall);
+        const auto deadline=GetTickCount64()+2000;
+        while(lastRenewTickMs.load()==simulatedStall && GetTickCount64()<deadline)Sleep(10);
+        check(lastRenewTickMs.load()!=simulatedStall && lastRenewOk.load());
         lastRenewAttempted.store(false);
         check(PostThreadMessageW(hookThread,renewHooksMessage,RenewExplicit,0)!=FALSE);
         Sleep(150);
         check(lastRenewAttempted.load() && lastRenewOk.load());
         check(PostThreadMessageW(hookThread,WM_QUIT,0,0)!=FALSE);
         worker.join();
-        std::cout<<"Hook renewal passed: 30 silent-removal cycles + H-7 dedicated TIME_CRITICAL hook thread, no input injection\n";return 0;
+        std::cout<<"Hook renewal passed: 30 silent-removal cycles + pump timeout + H-7 dedicated TIME_CRITICAL hook thread, no input injection\n";return 0;
     }
     DWORD parent=argc==3 && std::string(argv[1])=="--parent"?std::stoul(argv[2]):0;
     return runRuntimeEntry(parent);

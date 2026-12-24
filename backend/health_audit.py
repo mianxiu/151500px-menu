@@ -185,7 +185,7 @@ def evaluate_health_audit(status, *, hotkey_selftest=None, input_context_ok=True
     # 3. 按键 Hook 与双通道（20 分）
     hook_checks = []
     hook_running = inp.get('process_running') is True and (inp.get('configuration') or {}).get('acknowledged') is True
-    dedicated = health.get('dedicated_hook_thread') is True
+    dedicated = health.get('dedicated_hook_thread') is True and inp.get('state') not in ('stale', 'maintenance-failed')
     hook_checks.append({
         'name': '独立 TIME_CRITICAL 钩子线程在线', 'points': 6,
         'severity': 'ok' if (hook_running and dedicated) else ('warn' if hook_running else 'fail'),

@@ -62,6 +62,17 @@ inline std::string MenuToolsPanel::displayStyle(std::string_view key,const Json&
 }
 
 inline std::string MenuToolsPanel::currentStyle(const char* key)const {
+    if(multiText && multiLayerFocus<0){
+        std::string result;
+        for(const auto& layer:multiLayers){
+            if(!layer.included)continue;
+            const std::array<int,2> full{0,int(layer.draftText.size())+1};
+            const auto value=layer.styles.current(key,full,displayStyle);
+            if(result.empty())result=value;
+            else if(result!=value)return "混合";
+        }
+        return result.empty()?sourceStyles.value(key,std::string("沿用原值")):result;
+    }
     if(!scopedStyles)return sourceStyles.value(key,std::string("沿用原值"));
     const auto range=propertyRange(key);
     if(range[0]==range[1] && nextCharacterAt==range[0]){
@@ -72,6 +83,19 @@ inline std::string MenuToolsPanel::currentStyle(const char* key)const {
 }
 
 inline Json MenuToolsPanel::currentStyleOverride(const char* key)const {
+    if(multiText && multiLayerFocus<0){
+        Json result=nullptr;
+        bool seen=false;
+        for(const auto& layer:multiLayers){
+            if(!layer.included)continue;
+            const std::array<int,2> full{0,int(layer.draftText.size())+1};
+            const auto value=layer.styles.overrideFor(key,full);
+            if(value.is_null())return nullptr;
+            if(!seen){result=value;seen=true;}
+            else if(result!=value)return nullptr;
+        }
+        return seen?result:Json(nullptr);
+    }
     const auto range=propertyRange(key);
     if(range[0]!=range[1])return styleDraft.overrideFor(key,range);
     const auto it=nextCharacterStyles.find(key);
@@ -238,6 +262,26 @@ inline void MenuToolsPanel::drawStylePresets(float scale){
     if(!stylePresetError.empty()){MenuTextStyle note(MenuTextRole::Secondary);ImGui::TextWrapped("%s",stylePresetError.c_str());}
 }
 
+inline void MenuToolsPanel::loadStyleRangesInto(TextStyleDraft& target,std::string_view text,const Json& profiles) {
+    target={};
+    if(!profiles.is_object())return;
+    std::vector<int> offsets{0};
+    for(int i=0;i<int(text.size());){
+        unsigned int point=0;
+        const int bytes=ImTextCharFromUtf8(&point,text.data()+i,text.data()+text.size());
+        if(bytes<=0)break;
+        if(point>0xffff)offsets.push_back(i);
+        i+=bytes;offsets.push_back(i);
+    }
+    offsets.push_back(int(text.size())+1);
+    for(const auto& rows:profiles)for(const auto& row:rows){
+        const int first=row.at("from").get<int>(),last=row.at("to").get<int>();
+        if(first<0 || last<=first || last>=int(offsets.size()))continue;
+        for(const auto& [key,value]:row.at("values").items())
+            target.source[key].push_back({offsets[first],offsets[last],value});
+    }
+}
+
 inline void MenuToolsPanel::loadStyleRanges(const Json& profiles) {
     styleDraft={};scopedStyles=mode=="typeset" && profiles.is_object();
     editorStyleRange={-1,-1,-1,-1};
@@ -246,21 +290,7 @@ inline void MenuToolsPanel::loadStyleRanges(const Json& profiles) {
     typingWidget=0;undoDrafts.clear();redoDrafts.clear();groupFields.clear();groupDraft.clear();groupFieldActive=false;pendingGroupGeneration=-1;pendingGroupFields.clear();
     styleAnchor=draft;
     if(!scopedStyles)return;
-    std::vector<int> offsets{0};
-    for(int i=0;draft[i];){
-        unsigned int point=0;
-        const int bytes=ImTextCharFromUtf8(&point,draft+i,nullptr);
-        if(bytes<=0)break;
-        if(point>0xffff)offsets.push_back(i);
-        i+=bytes;offsets.push_back(i);
-    }
-    offsets.push_back(int(std::strlen(draft))+1);
-    for(const auto& rows:profiles)for(const auto& row:rows){
-        const int first=row.at("from").get<int>(),last=row.at("to").get<int>();
-        if(first<0 || last<=first || last>=int(offsets.size()))continue;
-        for(const auto& [key,value]:row.at("values").items())
-            styleDraft.source[key].push_back({offsets[first],offsets[last],value});
-    }
+    loadStyleRangesInto(styleDraft,draft,profiles);
 }
 
 inline bool MenuToolsPanel::canApplyStyleKey(std::string_view key,const Json& value)const {
@@ -286,6 +316,22 @@ inline bool MenuToolsPanel::canApplyStyleKey(std::string_view key,const Json& va
 }
 
 inline void MenuToolsPanel::stageStyle(const char* key,Json value,bool remember,bool localOnly) {
+    if(multiText && multiLayerFocus<0){
+        if(remember)checkpointDraft();
+        for(auto& layer:multiLayers){
+            if(!layer.included)continue;
+            if(paragraphProperty(key)){
+                if(key==std::string_view("align") && !layer.paragraphAlignmentSupported)continue;
+                if(key!=std::string_view("align") && key!=std::string_view("spaceBefore") && key!=std::string_view("spaceAfter") &&
+                   !layer.paragraphIndentsSupported)continue;
+            }
+            layer.styles.set(key,{0,int(layer.draftText.size())+1},value);
+        }
+        refreshMultiAggregatedStyles();
+        editorStyleRange={-1,-1,-1,-1};
+        ++draftGeneration;
+        return;
+    }
     if(!scopedStyles){changedStyle();return;}
     const auto range=localOnly?activeStyleRange(paragraphProperty(key)):propertyRange(key);
     if(remember)checkpointDraft();
@@ -1069,6 +1115,239 @@ inline void MenuToolsPanel::drawTypography(float scale,TypographyRegion region,i
     }
 }
 
+inline std::string MenuToolsPanel::compactSampleText(std::string_view text,int first,int last,int maxChars){
+    first=std::clamp(first,0,int(text.size()));
+    last=std::clamp(last,first,int(text.size()));
+    std::string out;
+    int chars=0;
+    for(int i=first;i<last && chars<maxChars;){
+        unsigned int cp=0;
+        const int n=ImTextCharFromUtf8(&cp,text.data()+i,text.data()+last);
+        if(n<=0)break;
+        if(cp=='\r' || cp=='\n' || cp=='\t'){
+            if(!out.empty() && out.back()!=' '){out.push_back(' ');++chars;}
+        }else{
+            out.append(text.data()+i,size_t(n));
+            ++chars;
+        }
+        i+=n;
+    }
+    if(chars>=maxChars && first<last)out+="…";
+    return out;
+}
+
+inline std::vector<MenuToolsPanel::MixedColorGroup> MenuToolsPanel::collectMixedColorGroups()const{
+    std::vector<MixedColorGroup> groups;
+    if(!scopedStyles || !advancedTypography || !textRgb)return groups;
+    std::unordered_map<std::string,size_t> byHex;
+    std::vector<std::set<int>> groupLayers;
+
+    const auto scanDraft=[&](int layerIndex,std::string_view text,const TextStyleDraft& sd,std::array<int,2> scopeRange){
+        const int fullEnd=int(text.size())+1;
+        const int lo=std::clamp(scopeRange[0],0,fullEnd);
+        const int hi=std::clamp(scopeRange[1],lo,fullEnd);
+        if(lo>=hi)return;
+        const auto base=sd.source.find("color");
+        const auto edit=sd.edits.find("color");
+        std::vector<int> stops{lo,hi};
+        if(base!=sd.source.end())for(const auto& r:base->second)for(int pt:{r.first,r.last})if(pt>lo && pt<hi)stops.push_back(pt);
+        if(edit!=sd.edits.end())for(const auto& r:edit->second)for(int pt:{r.first,r.last})if(pt>lo && pt<hi)stops.push_back(pt);
+        std::sort(stops.begin(),stops.end());
+        stops.erase(std::unique(stops.begin(),stops.end()),stops.end());
+        const int textBytes=int(text.size());
+        for(size_t i=0;i+1<stops.size();++i){
+            const int a=stops[i],b=stops[i+1];
+            if(a>=b)continue;
+            // Ignore trailing Photoshop paragraph sentinel if it has no characters on its own unless text is empty.
+            if(textBytes>0 && a>=textBytes)continue;
+            const auto* staged=edit==sd.edits.end()?nullptr:TextStyleDraft::valueAt(edit->second,a);
+            const auto* orig=base==sd.source.end()?nullptr:TextStyleDraft::valueAt(base->second,a);
+            const std::string srcHex=(orig && orig->is_string())?orig->get<std::string>():std::string();
+            const std::string effHex=staged?displayStyle("color",*staged):srcHex;
+            if(effHex.size()!=7 || effHex[0]!='#')continue;
+            const auto parsed=EditorColorPicker::parse(effHex.c_str());
+            if(!parsed)continue;
+            const int spanEnd=(b==textBytes && hi==fullEnd)?fullEnd:b;
+            auto it=byHex.find(effHex);
+            if(it==byHex.end()){
+                const size_t idx=groups.size();
+                byHex.emplace(effHex,idx);
+                MixedColorGroup g;
+                g.hex=effHex;g.rgb=*parsed;
+                g.sample=compactSampleText(text,a,std::min(b,textBytes),8);
+                groups.push_back(std::move(g));
+                groupLayers.emplace_back();
+                it=byHex.find(effHex);
+            }
+            auto& g=groups[it->second];
+            if(g.sample.empty())g.sample=compactSampleText(text,a,std::min(b,textBytes),8);
+            g.spans.push_back({layerIndex,a,spanEnd,srcHex});
+            ++g.spanCount;
+            if(staged && effHex!=srcHex)g.modified=true;
+            groupLayers[it->second].insert(layerIndex);
+        }
+    };
+
+    if(multiText && multiLayerFocus<0){
+        for(int i=0;i<int(multiLayers.size());++i){
+            if(!multiLayers[i].included)continue;
+            scanDraft(i,multiLayers[i].draftText,multiLayers[i].styles,{0,int(multiLayers[i].draftText.size())+1});
+        }
+    }else{
+        const int length=int(std::strlen(draft));
+        const auto activeRange=(selectionStart!=selectionEnd || (scopeExplicit && styleScope!=0))?activeStyleRange(false):std::array<int,2>{0,length+1};
+        scanDraft(multiText?multiLayerFocus:-1,std::string_view(draft,size_t(length)),styleDraft,activeRange);
+    }
+    for(size_t i=0;i<groups.size();++i)groups[i].layerCount=std::max(1,int(groupLayers[i].size()));
+    return groups;
+}
+
+inline void MenuToolsPanel::applyMixedColorToSpans(const std::vector<MixedColorSpan>& spans,const std::optional<EditorColorPicker::RGB>& rgb,bool remember){
+    if(spans.empty())return;
+    if(remember)checkpointDraft();
+    const Json value=rgb?Json::array({(*rgb)[0],(*rgb)[1],(*rgb)[2]}):Json(nullptr);
+    bool touchedSingle=false;
+    for(const auto& span:spans){
+        if(span.first>=span.last)continue;
+        if(multiText && span.layerIndex>=0 && span.layerIndex<int(multiLayers.size())){
+            auto& layer=multiLayers[span.layerIndex];
+            const int limit=int(layer.draftText.size())+1;
+            const int lo=std::clamp(span.first,0,limit),hi=std::clamp(span.last,lo,limit);
+            if(lo>=hi)continue;
+            layer.styles.set("color",{lo,hi},value);
+            if(span.layerIndex==multiLayerFocus){
+                styleDraft.set("color",{lo,hi},value);
+                touchedSingle=true;
+            }
+        }else if(!multiText){
+            const int limit=int(std::strlen(draft))+1;
+            const int lo=std::clamp(span.first,0,limit),hi=std::clamp(span.last,lo,limit);
+            if(lo>=hi)continue;
+            styleDraft.set("color",{lo,hi},value);
+            touchedSingle=true;
+        }
+    }
+    if(multiText)refreshMultiAggregatedStyles();
+    if(touchedSingle)changedText();
+    else ++draftGeneration;
+    editorStyleRange={-1,-1,-1,-1};
+}
+
+inline void MenuToolsPanel::drawMixedColorsSection(float scale){
+    if(!scopedStyles || !advancedTypography || !textRgb || tableObject || revision.empty())return;
+    const auto groups=collectMixedColorGroups();
+    if(groups.size()<=1 && mixedColorLockedSpans.empty()){
+        mixedColorSelectedKey.clear();
+        mixedColorUnifiedMode=false;
+        return;
+    }
+    if(groups.size()<=1 && !mixedColorLockedSpans.empty()){
+        // Keep locked group editable until the user leaves or resets.
+    }
+    MenuControls::sectionHeading(multiText?"混合颜色（各层／各段）":"混合颜色（各段独立改色）",scale,false);
+    const char* modes[]={"各自改色","统一全部"};
+    int modeIdx=mixedColorUnifiedMode?1:0;
+    if(MenuControls::segments("##mixed-color-mode",modes,modeIdx,scale)){
+        mixedColorUnifiedMode=(modeIdx==1);
+        if(mixedColorUnifiedMode){mixedColorSelectedKey.clear();mixedColorLockedSpans.clear();}
+    }
+    if(mixedColorUnifiedMode)return;
+
+    // Ensure a valid selected group when entering mixed mode.
+    int activeIdx=-1;
+    for(int i=0;i<int(groups.size());++i){
+        if(groups[i].hex==mixedColorSelectedKey){activeIdx=i;break;}
+    }
+    if(activeIdx<0 && !groups.empty() && mixedColorLockedSpans.empty()){
+        activeIdx=0;
+        mixedColorSelectedKey=groups[0].hex;
+        mixedColorLockedSpans=groups[0].spans;
+        for(int c=0;c<3;++c)mixedColorRgb[c]=groups[0].rgb[c]/255.f;
+    }
+
+    const float rowH=menuControlHeight*scale;
+    const float gap=menuCompactGap*scale;
+    const float availW=ImGui::GetContentRegionAvail().x;
+    for(int i=0;i<int(groups.size());++i){
+        const auto& g=groups[i];
+        const bool selected=(g.hex==mixedColorSelectedKey);
+        ImGui::PushID(i);
+        const bool swatchHit=MenuControls::colorButton("##mix-swatch",EditorColorPicker::ink(g.rgb),{rowH,rowH});
+        ImGui::SameLine(0,gap);
+        std::string title=g.hex;
+        if(multiText && multiLayerFocus<0){
+            title+=" · "+std::to_string(g.layerCount)+" 层";
+            if(g.spanCount>g.layerCount)title+=" ("+std::to_string(g.spanCount)+" 处)";
+        }else if(!g.sample.empty()){
+            title+=" · "+g.sample;
+        }else{
+            title+=" · "+std::to_string(g.spanCount)+" 处";
+        }
+        requireText(title);
+        const float resetReserve=g.modified?(rowH+gap):0.f;
+        const float btnW=std::max(1.f,availW-rowH-gap-resetReserve);
+        const bool rowHit=selected
+            ? MenuControls::primaryButton(title.c_str(),btnW,true)
+            : MenuControls::button(title.c_str(),scale,false,rowH,btnW);
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)){
+            std::string tip=g.hex+" · "+std::to_string(g.spanCount)+" 处";
+            if(multiText && multiLayerFocus<0)tip+="（覆盖 "+std::to_string(g.layerCount)+" 个图层）";
+            if(!g.sample.empty())tip+="\n示例："+g.sample;
+            if(g.modified)tip+="\n已修改（点击右侧图标恢复原色）";
+            else tip+="\n点击后在下方拾色器中单独修改此颜色";
+            MenuControls::tip(tip.c_str(),scale);
+        }
+        if(swatchHit || rowHit){
+            mixedColorSelectedKey=g.hex;
+            mixedColorLockedSpans=g.spans;
+            for(int c=0;c<3;++c)mixedColorRgb[c]=g.rgb[c]/255.f;
+        }
+        if(g.modified){
+            ImGui::SameLine(0,gap);
+            if(MenuControls::iconButton("恢复此组原色",88,scale,false,rowH)){
+                applyMixedColorToSpans(g.spans,std::nullopt,true);
+                if(selected){mixedColorSelectedKey.clear();mixedColorLockedSpans.clear();}
+            }
+        }
+        ImGui::PopID();
+    }
+}
+
+inline void MenuToolsPanel::drawMixedColorDock(float scale,float dockWidth){
+    const auto groups=collectMixedColorGroups();
+    const bool useMixed=!mixedColorUnifiedMode && !mixedColorLockedSpans.empty() && (groups.size()>1 || !mixedColorSelectedKey.empty());
+    if(!useMixed){
+        drawTextColor(scale,dockWidth);
+        return;
+    }
+    ImGui::BeginDisabled(textTab==3 || textTab==6);
+    const std::string targetTag=mixedColorSelectedKey.empty()?"mixed":mixedColorSelectedKey;
+    const EditorColorPicker::Target target{0,menuEpoch,revision+":mix:"+std::to_string(multiLayerFocus)+":"+targetTag,{0,int(mixedColorLockedSpans.size())}};
+    std::optional<EditorColorPicker::RGB> preview;
+    const auto gap=ImGui::GetStyle().ItemSpacing.x;
+    const float reserve=ImGui::GetFrameHeight()+2*menuControlHeight*scale+3*gap;
+    const float hexWidth=dockWidth>0?std::max(1.f,ImGui::GetContentRegionAvail().x-reserve):0.f;
+    const bool accepted=editorColors.draw("##混合文字颜色",mixedColorRgb,target,nullptr,hexWidth,&preview,dockWidth);
+    if(!multiText){
+        std::vector<std::array<int,2>> ranges;
+        ranges.reserve(mixedColorLockedSpans.size());
+        for(const auto& sp:mixedColorLockedSpans)ranges.push_back({sp.first,sp.last});
+        setInkPreviewRanges(preview,ranges);
+    }
+    if(accepted){
+        const auto rgb=EditorColorPicker::fromFloat(mixedColorRgb);
+        char hex[8]{};EditorColorPicker::format(hex,rgb);
+        mixedColorSelectedKey=hex;
+        applyMixedColorToSpans(mixedColorLockedSpans,rgb,true);
+    }
+    ImGui::SameLine();
+    if(MenuControls::iconButton("恢复当前混合色原值",88,scale)){
+        applyMixedColorToSpans(mixedColorLockedSpans,std::nullopt,true);
+        mixedColorSelectedKey.clear();mixedColorLockedSpans.clear();
+    }
+    ImGui::EndDisabled();
+}
+
 inline void MenuToolsPanel::drawTextColor(float scale,float dockWidth){
     ImGui::BeginDisabled(textTab==3 || textTab==6);
     const auto shown=currentStyle("color");
@@ -1108,14 +1387,15 @@ inline void MenuToolsPanel::drawParagraphInspector(float scale,ImVec2 extent) {
     ImGui::BeginGroup();
     ImGui::BeginChild("##layout-typography",{extent.x,dock?extent.y-height-gap.y:extent.y},ImGuiChildFlags_None,ImGuiWindowFlags_AlwaysVerticalScrollbar);
     if(tablePlaced || tableInspector || tableObject)drawTableTypography(scale);
+    if(showInk)drawMixedColorsSection(scale);
     drawTypography(scale,TypographyRegion::paragraph);
-    if(!tableObject && !revision.empty())drawListStyle(scale,true);
-    if(showInk && !dock)drawTextColor(scale,ImGui::GetContentRegionAvail().x);
+    if(!tableObject && !multiText && !revision.empty())drawListStyle(scale,true);
+    if(showInk && !dock)drawMixedColorDock(scale,ImGui::GetContentRegionAvail().x);
     ImGui::EndChild();
     if(dock){
         ImGui::BeginChild("##layout-ink",{extent.x,height},ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::Separator();
-        drawTextColor(scale,width);
+        drawMixedColorDock(scale,width);
         ImGui::EndChild();
     }
     ImGui::EndGroup();

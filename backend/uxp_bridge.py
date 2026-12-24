@@ -1175,14 +1175,14 @@ class UxpBridge(PhotoshopBridge):
             except ValueError as error:raise UxpResultUnknown('快捷键目标收据待核对；不重发') from error
         return {**self._captured_target,'instance_binding':self._captured_app}
 
-    def _bind_menu_target(self,target,focus_guard=None,*,canvas_tool=False,creation=False):
+    def _bind_menu_target(self,target,focus_guard=None,*,canvas_tool=False,creation=False,multi_layers=False):
         guard=focus_guard or self.focus_guard
         if guard:guard()
         if (not isinstance(target,dict) or not isinstance(target.get('session'),str) or not target['session'] or
             type(target.get('document_id')) is not int or target['document_id']<=0 or
             not isinstance(target.get('layer_ids'),list)):
             raise ValueError('Invalid frozen menu target')
-        if canvas_tool and len(target['layer_ids'])>1:
+        if (canvas_tool or multi_layers) and len(target['layer_ids'])>1:
             from .operation_target import validate_target
             validate_target(target)
         elif not ((canvas_tool or creation) and target['layer_ids']==[] and 'active_layer_id' in target and target['active_layer_id'] is None):
@@ -1407,7 +1407,23 @@ class UxpBridge(PhotoshopBridge):
     async def execute_text(self,target,params,action,before_dispatch=None,proof_history=None,proof_scale=1,proof_isolated=False):
         from .text_tools import replace_parameters,split_parameters
         if action not in ('text.replace','text.split','text.proof'):raise ValueError('无效的文字操作')
-        if action=='text.replace' and isinstance(params,dict) and params.get('new_text') is True:
+        multi_edits=False
+        if action=='text.replace' and isinstance(params,dict) and 'multi_edits' in params:
+            if proof_history is not None or set(params)!={'revision','multi_edits'}:
+                raise ValueError('批量文字参数无效')
+            revision=params['revision'];edits=params['multi_edits']
+            if (not isinstance(revision,str) or not 1<=len(revision)<=128 or
+                    not isinstance(edits,list) or not 1<=len(edits)<=64):
+                raise ValueError('批量文字参数无效')
+            checked=[]
+            for item in edits:
+                if not isinstance(item,dict) or type(item.get('layer_id')) is not int or item['layer_id']<=0:
+                    raise ValueError('批量文字目标图层无效')
+                body={k:v for k,v in item.items() if k!='layer_id'}
+                checked.append({'layer_id':item['layer_id'],**replace_parameters(body,allow_xmp=False)})
+            params={'revision':revision,'multi_edits':checked}
+            multi_edits=True
+        elif action=='text.replace' and isinstance(params,dict) and params.get('new_text') is True:
             from .text_object import table_position
             if proof_history is not None:raise ValueError('新建普通文字不使用旧图层草稿')
             params=dict(params);params.pop('new_text');position=table_position(params.pop('position',None))
@@ -1435,7 +1451,7 @@ class UxpBridge(PhotoshopBridge):
                 return json.dumps(response['result'])
             finally:self._uxp_worker_active=False
         try:
-            result=await self._execute_task(action,before_dispatch,capture=lambda:self._bind_menu_target(target),execute=write)
+            result=await self._execute_task(action,before_dispatch,capture=lambda:self._bind_menu_target(target,multi_layers=multi_edits),execute=write)
             if proof_frame:result['frame']=proof_frame
             return result
         except BaseException:

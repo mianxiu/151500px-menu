@@ -72,6 +72,37 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     const [current]=await batch([historyRequest()]);
     return current.ID===before.ID?xmp:null;
   }
+  function layerDescriptorCommand(documentId,layerId,withIndex=false) {
+    const fields=['layerID','name','layerKind','layerLocking','textKey'];
+    if(withIndex)fields.push('itemIndex');
+    return {_obj:'multiGet',_target:{_ref:[{_ref:'layer',_id:layerId},{_ref:'document',_id:documentId}]},
+      extendedReference:[fields],options:{failOnMissingProperty:false,failOnMissingElement:false},_options:{dialogOptions:'silent'}};
+  }
+  function checkMultiRow(layerId,row) {
+    if(!row||row.layerID!==layerId||row.layerKind!==3)throw Error('多选文字排版仅支持普通文字图层');
+    if(row.layerLocking&&Object.entries(row.layerLocking).some(([key,value])=>key!=='_obj'&&value===true))throw Error('请先解锁所有选中的文字图层');
+    if(!row.textKey||typeof row.textKey.textKey!=='string')throw Error('多选文字图层内容无效');
+    if(row.textKey.textKey.length>20000)throw Error('正文超过 20,000 个 UTF-16 代码单元');
+    if(JSON.stringify(row.textKey).length>524288)throw Error('文字样式描述超过 524,288 个 UTF-16 代码单元');
+    kernings(row.textKey);
+    const result=clone(row);
+    for(const key of ['textStyleRange','paragraphStyleRange'])result.textKey[key]=styleRuns(result.textKey,key);
+    return result;
+  }
+  async function multiDescriptors(target,stamp=null,withIndex=false) {
+    if(target?.session!==session||!Array.isArray(target.layer_ids)||target.layer_ids.length<2)throw Error('请选择至少两个文字图层');
+    if(target.layer_ids.length>64)throw Error('多选文字排版最多支持 64 个文字图层');
+    const reads=target.layer_ids.map(id=>layerDescriptorCommand(target.document_id,id,withIndex));
+    const rows=await batch(stamp?[historyRequest(),...reads,historyRequest()]:reads);
+    const items=stamp?rows.slice(1,1+reads.length):rows;
+    if(stamp){
+      if(!Number.isSafeInteger(rows[0].ID)||rows[0].ID!==rows[rows.length-1].ID)throw Error('读取期间画布已改变，请重新读取');
+      stamp.history=rows[0].ID;
+    }
+    const checked=items.map((row,i)=>checkMultiRow(target.layer_ids[i],row));
+    if(!sameTarget(await capture(),target))throw Error('文字目标已改变，请重新读取');
+    return checked;
+  }
   function descriptorCommands(target) {
     if(target?.session!==session||target.layer_ids.length!==1)throw Error('请单选一个文字图层');
     return [{_obj:'multiGet',_target:{_ref:ref(target)},extendedReference:[['layerID','name','layerKind','layerLocking','textKey']],options:{failOnMissingProperty:false,failOnMissingElement:false},_options:{dialogOptions:'silent'}},
@@ -781,6 +812,40 @@ function createTextTools(ps,session,capture,readTree,options={}) {
         canvas_history:row.history,canvas_reference_available:typeof ps.imaging?.getPixels==='function'||canProof(doc)};
     }
     const stamp=fast?{}:null;
+    if(target.layer_ids.length>1){
+      const multiStamp=stamp||{};
+      let rows;
+      started=now();
+      try {rows=await multiDescriptors(target,multiStamp,true);}
+      finally {if(trace)trace.descriptor_ms=Math.round(now()-started);}
+      rows.sort((a,b)=>(b.itemIndex??0)-(a.itemIndex??0));
+      const revision=session+':multi-text:'+String(++serial);
+      const byId=new Map(rows.map(row=>[row.layerID,clone({...row,itemIndex:undefined})]));
+      snapshot={target,rows:byId,revision,time:Date.now(),multi:true};
+      const doc=ps.app.activeDocument,supportsProof=canProof(doc);
+      if(trace)Object.assign(trace,{source_width:doc.width,source_height:doc.height,layers:rows.length});
+      return {
+        target,revision,multi_text:true,name:rows.length+' 个文字图层',text:'',resolution:doc.resolution,
+        typography_supported:true,style_scope_supported:true,typography_runs_supported:true,
+        advanced_typography:true,extended_typography:true,opentype_supported:true,
+        east_asian_paragraph_supported:rows.every(r=>supportsEastAsianParagraph(r.textKey)),
+        canvas_reference_available:typeof ps.imaging?.getPixels==='function'||supportsProof,
+        text_rgb:doc.mode===ps.constants.DocumentMode.RGB &&
+          doc.bitsPerChannel===ps.constants.BitsPerChannelType.EIGHT && doc.colorProfileName==='sRGB IEC61966-2.1',
+        canvas_history:multiStamp.history,
+        ...(fast?{fonts_available:true,...(fontCatalog?{fonts:fontCatalog}:{})}:
+          {fonts:(await availableFonts()).map(([family,style,id])=>[[family,style].filter(Boolean).join(' '),id])}),
+        layers:rows.map(row=>({
+          layer_id:row.layerID,
+          name:row.name||'',
+          text:row.textKey.textKey,
+          resolution:doc.resolution,
+          paragraph_alignment_supported:row.textKey.orientation?._value==='horizontal',
+          paragraph_indents_supported:canIndent(row.textKey),
+          style_source:{textStyleRange:row.textKey.textStyleRange,paragraphStyleRange:row.textKey.paragraphStyleRange,kerningRange:row.textKey.kerningRange||[]}
+        }))
+      };
+    }
     let row;
     started=now();
     try {row=await descriptor(target,true,stamp);}
@@ -1207,9 +1272,91 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     },{commandName:'新建普通文字',timeOut:0});}
     catch(error){if(uncertain){const unknown=Error('新建普通文字结果待核对');unknown.resultUnknown=true;throw unknown;}throw error;}
   }
+  async function replaceMulti(request,saved,params) {
+    if(request.command!=='text.replace'||request.proof_history!==undefined)throw Error('多选文字排版暂不支持此操作');
+    const edits=params?.multi_edits;
+    if(!Array.isArray(edits)||edits.length>64)throw Error('批量文字修改参数无效');
+    const seen=new Set();
+    for(const item of edits){
+      if(!item||typeof item!=='object'||!Number.isInteger(item.layer_id)||!saved.rows.has(item.layer_id)||seen.has(item.layer_id))
+        throw Error('批量文字目标图层无效');
+      seen.add(item.layer_id);
+    }
+    const tool=await ps.core.getActiveTool();
+    if(tool?.isModal!==false)throw Error('请先完成当前 Photoshop 工具编辑');
+    if(!edits.length){
+      const current=await multiDescriptors(request.target);
+      for(const row of current){
+        if(!same(clone({...row,itemIndex:undefined}),saved.rows.get(row.layerID)))throw Error('文字内容或样式已改变，请重新读取');
+      }
+      return {verified:true,count:0,layer_ids:[]};
+    }
+    let uncertain=false;
+    try{return await ps.core.executeAsModal(async context=>{
+      if(context.isCancelled||Date.now()>request.expires_at_ms)throw Error('文本操作已取消');
+      const doc=ps.app.activeDocument;
+      const beforeRows=await multiDescriptors(request.target);
+      const beforeById=new Map(beforeRows.map(r=>[r.layerID,clone({...r,itemIndex:undefined})]));
+      for(const [id,expected] of saved.rows.entries()){
+        if(!same(beforeById.get(id),expected))throw Error('文字内容或样式已改变，请重新读取');
+      }
+      const prepared=[];
+      for(const item of edits){
+        const before=beforeById.get(item.layer_id);
+        const wanted=plan(before.textKey,item,doc.resolution,doc.width);
+        const styles=plannedStyles(item);
+        if(wanted.value.textKey===before.textKey.textKey && !styles.length)continue;
+        prepared.push({layer_id:item.layer_id,before,wanted,styles});
+      }
+      if(!prepared.length)return {verified:true,count:0,layer_ids:[]};
+      const history=await context.hostControl.suspendHistory({documentID:request.target.document_id,name:'批量处理文字'});
+      let ending=false;
+      const selectOnly=id=>({_obj:'select',_target:[{_ref:'layer',_id:id}],makeVisible:false,_options:{dialogOptions:'silent'}});
+      const restoreSelection=()=>{
+        const ordered=[...request.target.layer_ids.filter(id=>id!==request.target.active_layer_id),request.target.active_layer_id];
+        return ordered.map((id,i)=>({_obj:'select',_target:[{_ref:'layer',_id:id}],makeVisible:false,
+          ...(i?{selectionModifier:{_enum:'selectionModifierType',_value:'addToSelection'}}:{}),_options:{dialogOptions:'silent'}}));
+      };
+      try{
+        for(let i=0;i<prepared.length;++i){
+          if(context.isCancelled||Date.now()>request.expires_at_ms)throw Error('文本操作已取消');
+          const {layer_id,before,wanted,styles}=prepared[i];
+          context.reportProgress?.({commandName:'写入文字 ('+(i+1)+'/'+prepared.length+')'});
+          const writeCmd=textWriteCommand(before.textKey)(wanted.value);
+          const readCmd=layerDescriptorCommand(request.target.document_id,layer_id);
+          const rows=await batch([selectOnly(layer_id),writeCmd,readCmd]);
+          const after=checkMultiRow(layer_id,rows[2]);
+          if(after.textKey.textKey!==wanted.value.textKey||
+             !stylesMatch(after.textKey,wanted.value,doc.resolution,styles.some(s=>s.fontPostScriptName)?undefined:before.textKey,wanted.origins,undefined,false,styles))
+            throw Error('批量文本或样式读回不一致');
+          if(!same(layout(after.textKey),layout({...before.textKey,...wanted.value})))
+            throw Error('批量文字框位置或尺寸读回不一致');
+        }
+        await batch(restoreSelection());
+        if(!sameTarget(await capture(),request.target))throw Error('批量写入后选区未能恢复');
+        if(context.isCancelled)throw Error('文本操作已取消');
+        ending=true;
+        await context.hostControl.resumeHistory(history,true);
+        snapshot=null;
+        return {verified:true,count:prepared.length,layer_ids:prepared.map(p=>p.layer_id)};
+      }catch(error){
+        try{
+          if(ending)throw error;
+          await context.hostControl.resumeHistory(history,false);
+          const afterRollback=await multiDescriptors(request.target);
+          for(const row of afterRollback){
+            if(!same(clone({...row,itemIndex:undefined}),beforeById.get(row.layerID)))throw Error('Multi text restore mismatch');
+          }
+        }catch(_){uncertain=true;}
+        throw error;
+      }
+    },{commandName:'批量处理文字',timeOut:0});}
+    catch(error){if(uncertain){const unknown=Error('批量文字恢复结果待核对');unknown.resultUnknown=true;throw unknown;}throw error;}
+  }
   async function replace(request) {
     const saved=snapshot,params=request.text;
-    if(!saved||params?.revision!==saved.revision||!sameTarget(saved.target,request.target)||Date.now()-saved.time>(Object.prototype.hasOwnProperty.call(params || {},'value')?1800000:60000))throw Error('文本预览已过期，请重新读取');
+    if(!saved||params?.revision!==saved.revision||!sameTarget(saved.target,request.target)||Date.now()-saved.time>(Object.prototype.hasOwnProperty.call(params || {},'value')||saved.multi?1800000:60000))throw Error('文本预览已过期，请重新读取');
+    if(saved.multi)return replaceMulti(request,saved,params);
     if(saved.newText)return replaceNewText(request,saved,params);
     const wanted=plan(saved.row.textKey,params,undefined,undefined,saved.nativeTextShape);
     const tagging=Object.prototype.hasOwnProperty.call(params,'list_xmp');

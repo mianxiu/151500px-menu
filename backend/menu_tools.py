@@ -277,7 +277,7 @@ class MenuTools:
         epoch=args.get('menu_epoch');value=args.get('params',{})
         if (type(epoch) is not int or epoch<=0 or not isinstance(value,dict) or set(value)!={'request','action','args'} or
                 type(value['request']) is not int or not 1<=value['request']<=2147483647 or
-                value['action'] not in ('layers.search','layers.focus','layers.edit-text','text.read','text.fonts','text.canvas','text.split','text.find','text.preview','text.proof','text.apply','text.write','text.vector','text.table','text.table.layout') or not isinstance(value['args'],dict)):
+                value['action'] not in ('layers.search','layers.focus','layers.edit-text','text.read','text.fonts','text.canvas','text.split','text.find','text.preview','text.proof','text.apply','text.write','text.multi.apply','text.vector','text.table','text.table.layout') or not isinstance(value['args'],dict)):
             raise ValueError('无效的Caps工具请求')
         async def guard(_target=None):
             if epoch != self.epoch:raise RuntimeError('工具会话已改变，本次未执行')
@@ -298,7 +298,7 @@ class MenuTools:
             self.last_request=value['request']
             initial=self.thumbnail_read
             self.thumbnail_read=None
-            if action in ('text.vector','text.table','text.apply','text.write','text.split'):
+            if action in ('text.vector','text.table','text.apply','text.write','text.multi.apply','text.split'):
                 loop=asyncio.get_running_loop()
                 def progress(message):
                     loop.call_soon_threadsafe(self.app.desktop.event,{**event,'type':'menu.tools.progress','message':message})
@@ -401,8 +401,8 @@ class MenuTools:
                         or type(background) is not bool):
                     raise ValueError('请重新读取当前排版目标')
                 reference=saved.get('canvas_reference_available') is True
-                if (saved.get('table_only') or saved.get('new_text')) and background:
-                    raise ValueError('放置新对象需要原画布')
+                if (saved.get('table_only') or saved.get('new_text') or saved.get('multi_text')) and background:
+                    raise ValueError('当前模式需要读取原画布')
                 canvas_conn=text_canvas.connection(self.app.runtime,self.app.desktop.target) if getattr(self.app,'runtime',None) else None
                 canvas_installed=getattr(getattr(self.app,'canvas_install',None),'inspection',{}).get('installation')=='installed'
                 # On PS 24.2+ where ps.imaging.getPixels is available and Generator is not connected,
@@ -418,7 +418,13 @@ class MenuTools:
                         await guard()
                         memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved)
                 else:
-                    memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved)
+                    try:
+                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved)
+                    except text_canvas.CanvasUnavailable as error:
+                        if isinstance(error,text_canvas.CanvasTargetChanged) or not canvas_conn:raise
+                        await guard()
+                        memory,result=await text_canvas.read(self.app.runtime,self.app.desktop.target,saved['target'],background=background,
+                                                             trace=(epoch,value['request']),legacy_bridge=self.app.bridge,installed=canvas_installed)
                 try:
                     stage='target'
                     await guard()
@@ -455,13 +461,14 @@ class MenuTools:
                 asyncio.get_running_loop().call_later(20,memory.close)
             elif action=='text.apply':result=await self.text.apply(params,menu_guard=guard)
             elif action=='text.write':result=await self.text.write(params,menu_guard=guard)
+            elif action=='text.multi.apply':result=await self.text.multi_apply(params,menu_guard=guard)
             elif action=='text.table.layout':
                 result=await self.text.table_layout(params)
                 await guard()
             elif action=='text.table':result=await self.text.table(params,menu_guard=guard)
             elif action=='text.vector':result=await self.text.vector(params,menu_guard=guard)
             else:result=await self.text.split(params,menu_guard=guard)
-            if action in ('text.apply','text.split','text.write','text.table','text.vector') and result.get('result'):
+            if action in ('text.apply','text.split','text.write','text.multi.apply','text.table','text.vector') and result.get('result'):
                 desktop=self.app.desktop
                 original=self.table_target if getattr(self,'new_text',False) else desktop.menu_layer_context or {}
                 current=desktop.layer_context
@@ -495,7 +502,7 @@ class MenuTools:
             if read_trace:
                 logging.info('Typeset epoch=%s request=%s action=%s stage=sent elapsed_ms=%d',
                              epoch,value['request'],action,(time.monotonic()-started)*1000)
-            if action in ('text.split','text.apply','text.write','text.vector','text.table','layers.focus'):
+            if action in ('text.split','text.apply','text.write','text.multi.apply','text.vector','text.table','layers.focus'):
                 await self.app.broadcast({'type':'notice','scope':'operation','ok':True,'message':result['message']})
             return result
         except Exception as error:
@@ -506,7 +513,7 @@ class MenuTools:
             if read_trace:
                 logging.info('Typeset epoch=%s request=%s action=%s stage=%s elapsed_ms=%d outcome=%s',
                              epoch,value['request'],action,stage,(time.monotonic()-started)*1000,state.get('canvas_state',type(error).__name__))
-            if value['action'] in ('text.split','text.apply','text.write','text.vector','text.table','layers.focus'):
+            if value['action'] in ('text.split','text.apply','text.write','text.multi.apply','text.vector','text.table','layers.focus'):
                 await self.app.broadcast({'type':'notice','scope':'operation','ok':False,'message':str(error)})
             return {'message':str(error),'error':str(error)}
         finally:self.pending=False

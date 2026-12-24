@@ -1461,8 +1461,68 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             frame(opposite,0,true,false,true);
             if(editor.tableCellDrag.snapshot || editor.tableRange.multiple() || editor.cells!=before || !editor.undoDrafts.empty())
                 throw std::runtime_error("The rectangle survived focus loss or changed the draft");
+            editor.selectTableCell(TableGrid::index(0,1),false);
+            if(editor.tableRangeLabel()!="B1")throw std::runtime_error("Single cell range label mismatch");
+            editor.tableRange={0,0,3,3};
+            if(editor.tableRangeLabel()!="A1:C3")throw std::runtime_error("Multi-cell range label mismatch");
+            editor.standaloneTable=true;editor.tableNativeColor=true;
+            if(!editor.tableNativeTrial())throw std::runtime_error("Native table wrap must be enabled by default on sRGB standalone tables");
+            {
+                const std::string key="0123456789abcdef0123456789abcdef";
+                HANDLE mapping=CreateFileMappingA(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,16,("Local\\151500px-menu-canvas-"+key).c_str());
+                if(!mapping)throw std::runtime_error("Failed to create BGRA reference canvas test mapping");
+                if(void* view=MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,16)){
+                    const unsigned char bgra[16]={10,20,30,255,40,50,60,255,70,80,90,255,100,110,120,255};
+                    std::memcpy(view,bgra,16);UnmapViewOfFile(view);
+                }
+                const bool accepted=editor.loadCanvas({{"mapping",key},{"width",2},{"height",2},{"reference",true},{"pixel_format","bgra"}});
+                const bool rejectedPng=editor.loadCanvas({{"mapping",key},{"width",2},{"height",2},{"reference",true},{"encoding","png"},{"bytes",16},{"pixel_format","bgra"}});
+                CloseHandle(mapping);
+                if(!accepted || rejectedPng)throw std::runtime_error("loadCanvas BGRA reference handling failed");
+                editor.clearPreview();
+            }
+            {
+                // Single-layer mixed-color individual editing + reset
+                MenuToolsPanel mixed;mixed.active=mixed.ready=true;mixed.mode="typeset";mixed.revision="mix:1";
+                mixed.scopedStyles=mixed.advancedTypography=mixed.textRgb=true;
+                mixed.setDraft("RedBlueRed");
+                mixed.styleDraft={};
+                mixed.styleDraft.source["color"]={{0,3,"#FF0000"},{3,7,"#0055FF"},{7,11,"#FF0000"}};
+                const auto groups=mixed.collectMixedColorGroups();
+                if(groups.size()!=2 || groups[0].hex!="#FF0000" || groups[0].spanCount!=2 || groups[1].hex!="#0055FF")
+                    throw std::runtime_error("Mixed color groups collection mismatch");
+                mixed.applyMixedColorToSpans(groups[0].spans,EditorColorPicker::RGB{16,180,96},true);
+                if(mixed.styleDraft.current("color",{0,3},MenuToolsPanel::displayStyle)!="#10B460" ||
+                   mixed.styleDraft.current("color",{7,10},MenuToolsPanel::displayStyle)!="#10B460" ||
+                   mixed.styleDraft.current("color",{3,7},MenuToolsPanel::displayStyle)!="#0055FF")
+                    throw std::runtime_error("Mixed color edit leaked into unrelated spans");
+                mixed.applyMixedColorToSpans(groups[0].spans,std::nullopt,true);
+                if(mixed.styleDraft.current("color",{0,3},MenuToolsPanel::displayStyle)!="#FF0000")
+                    throw std::runtime_error("Mixed color reset did not restore source color");
+                // Multi-selected text layers: cross-layer mixed color edit + undo
+                MenuToolsPanel multi;multi.active=multi.ready=true;multi.mode="typeset";multi.revision="multi:1";
+                multi.multiText=multi.scopedStyles=multi.advancedTypography=multi.textRgb=true;
+                MenuToolsPanel::MultiTextLayer l0,l1;
+                l0.layerId=10;l0.name="Title";l0.source=l0.sourceDisplay=l0.draftText=l0.styleAnchor="AB";
+                l0.styles.source["color"]={{0,1,"#FF0000"},{1,3,"#0055FF"}};
+                l1.layerId=11;l1.name="Sub";l1.source=l1.sourceDisplay=l1.draftText=l1.styleAnchor="CD";
+                l1.styles.source["color"]={{0,3,"#FF0000"}};
+                multi.multiLayers={l0,l1};multi.multiLayerFocus=-1;multi.refreshMultiAggregatedStyles();
+                const auto mg=multi.collectMixedColorGroups();
+                if(mg.size()!=2 || mg[0].hex!="#FF0000" || mg[0].layerCount!=2 || mg[0].spanCount!=2 || mg[1].layerCount!=1)
+                    throw std::runtime_error("Multi-layer mixed color aggregation mismatch");
+                multi.applyMixedColorToSpans(mg[0].spans,EditorColorPicker::RGB{20,160,80},true);
+                if(multi.multiModifiedCount()!=2 ||
+                   multi.multiLayers[0].styles.current("color",{0,1},MenuToolsPanel::displayStyle)!="#14A050" ||
+                   multi.multiLayers[0].styles.current("color",{1,2},MenuToolsPanel::displayStyle)!="#0055FF" ||
+                   multi.multiLayers[1].styles.current("color",{0,2},MenuToolsPanel::displayStyle)!="#14A050")
+                    throw std::runtime_error("Multi-layer mixed color apply failed");
+                multi.restoreDraft(false);
+                if(multi.multiModifiedCount()!=0)
+                    throw std::runtime_error("Multi-layer undo did not restore clean state");
+            }
             ImGui::ClearActiveID();
-            std::cout<<"Table headers and cell ranges passed: axis click, reorder, rectangle TSV, one Undo, and cancellation\n";
+            std::cout<<"Table headers, cell ranges, BGRA reference canvas, native wrap default, mixed colors, and multi-text passed\n";
         }
         for(bool navigationOnly:{true,false}){
             MenuToolsPanel editor;editor.active=editor.ready=true;editor.mode="typeset";editor.revision="box";
@@ -4338,8 +4398,15 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 layerKind=4;textSourceLayer=tableSourceLayer=false;
             }
             layerCount=2;numberFrame(ImGuiKey_None,false);
-            if(toolRow.right || toolEnabled(1))throw std::runtime_error("Multi-selection enabled single-text tools");
-            layerCount=1;layerLocked=true;numberFrame(ImGuiKey_None,false);
+            if(bool(toolRow.right)!=textMenu || toolEnabled(1)!=textMenu || (textMenu && std::strcmp(textToolLabel(),"批量文字排版")))
+                throw std::runtime_error("Multi-selected text layers must enable batch typeset only on valid panels");
+            layerKind=8;numberFrame(ImGuiKey_None,false);
+            if(toolRow.right || toolEnabled(1))throw std::runtime_error("Mixed multi-selection enabled text tools");
+            layerKind=5;textSourceLayer=true;numberFrame(ImGuiKey_None,false);
+            if(toolRow.right || toolEnabled(1))throw std::runtime_error("Multi-selected smart text objects enabled typeset");
+            layerKind=4;textSourceLayer=false;layerLocked=true;numberFrame(ImGuiKey_None,false);
+            if(toolEnabled(1))throw std::runtime_error("Locked multi-selected text enabled typeset");
+            layerCount=1;numberFrame(ImGuiKey_None,false);
             if(toolEnabled(1))throw std::runtime_error("Locked text enabled split");
             layerLocked=false;
         }

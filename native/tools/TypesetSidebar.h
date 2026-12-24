@@ -135,8 +135,231 @@ inline const char* MenuToolsPanel::splitDraftBlockReason()const{
     if(!splitTypographySupported && hasStyles())return "当前执行插件不支持带样式拆分，请更新插件";
     return nullptr;
 }
+inline void MenuToolsPanel::syncActiveMultiLayerToSlot(){
+    if(!multiText || multiLayerFocus<0 || multiLayerFocus>=int(multiLayers.size()))return;
+    auto& layer=multiLayers[multiLayerFocus];
+    layer.draftText=draft;
+    layer.styleAnchor=styleAnchor;
+    layer.styles=styleDraft;
+    refreshMultiAggregatedStyles();
+}
+
+inline void MenuToolsPanel::loadMultiLayerSlot(int index){
+    if(!multiText)return;
+    syncActiveMultiLayerToSlot();
+    mixedColorSelectedKey.clear();mixedColorLockedSpans.clear();
+    if(index<0 || index>=int(multiLayers.size())){
+        multiLayerFocus=-1;
+        draft[0]='\0';styleDraft={};styleAnchor.clear();
+        selectionStart=selectionEnd=lastSelectionStart=lastSelectionEnd=cursorPos=0;
+        refreshMultiAggregatedStyles();
+        editorStyleRange={-1,-1,-1,-1};
+        ++draftBufferId;
+        return;
+    }
+    multiLayerFocus=index;
+    const auto& layer=multiLayers[index];
+    std::snprintf(draft,sizeof(draft),"%s",layer.draftText.c_str());
+    styleAnchor=layer.draftText;
+    styleDraft=layer.styles;
+    sourceStyles=layer.sourceStyles;
+    paragraphAlignmentSupported=layer.paragraphAlignmentSupported;
+    paragraphIndentsSupported=layer.paragraphIndentsSupported;
+    selectionStart=selectionEnd=lastSelectionStart=lastSelectionEnd=cursorPos=0;
+    editorStyleRange={-1,-1,-1,-1};
+    ++draftBufferId;
+}
+
+inline void MenuToolsPanel::refreshMultiAggregatedStyles(){
+    if(!multiText || multiLayerFocus>=0)return;
+    bool alignOk=false,indentOk=false;
+    for(const auto& layer:multiLayers){
+        if(!layer.included)continue;
+        alignOk|=layer.paragraphAlignmentSupported;
+        indentOk|=layer.paragraphIndentsSupported;
+    }
+    paragraphAlignmentSupported=alignOk;
+    paragraphIndentsSupported=indentOk;
+    Json agg=Json::object();
+    const char* keys[]={"fontPostScriptName","size","leading","tracking","baselineShift","horizontalScale","verticalScale",
+        "spaceBefore","spaceAfter","startIndent","endIndent","firstLineIndent","align","color"};
+    for(const char* key:keys)agg[key]=currentStyle(key);
+    sourceStyles=std::move(agg);
+}
+
+inline int MenuToolsPanel::multiModifiedCount()const{
+    int count=0;
+    for(const auto& layer:multiLayers)if(layer.dirty())++count;
+    return count;
+}
+
+inline int MenuToolsPanel::multiIncludedCount()const{
+    int count=0;
+    for(const auto& layer:multiLayers)if(layer.included)++count;
+    return count;
+}
+
+inline void MenuToolsPanel::submitMultiTextApply(){
+    if(!multiText || pending || revision.empty())return;
+    syncActiveMultiLayerToSlot();
+    Json edits=Json::array();
+    for(const auto& layer:multiLayers){
+        if(!layer.dirty())continue;
+        const auto units=[&](int bytes){
+            return bytes>0?MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,layer.draftText.data(),
+                std::min(bytes,int(layer.draftText.size())),nullptr,0):0;
+        };
+        Json item{{"layer_id",layer.layerId},{"draft",layer.draftText}};
+        auto runs=layer.styles.serialize(int(layer.draftText.size()),units);
+        if(!runs.empty())item["typography_runs"]=std::move(runs);
+        edits.push_back(std::move(item));
+    }
+    if(edits.empty())return;
+    submit("text.multi.apply",Json{{"revision",revision},{"edits",std::move(edits)}});
+}
+
+inline void MenuToolsPanel::drawMultiTextBody(float scale,bool available){
+    if(revision.empty()){
+        MenuTextStyle note(MenuTextRole::Secondary);
+        ImGui::TextWrapped("%s",error.empty()?"正在读取选中的文字图层…":error.c_str());
+        return;
+    }
+    const float rowH=menuControlHeight*scale;
+    const float gap=menuCompactGap*scale;
+    MenuControls::sectionHeading("已选文字图层",scale,false);
+    const std::string allLabel="全部图层（"+std::to_string(multiIncludedCount())+"/"+std::to_string(multiLayers.size())+"）";
+    requireText(allLabel);
+    const float fullW=ImGui::GetContentRegionAvail().x;
+    const bool allHit=multiLayerFocus<0
+        ? MenuControls::primaryButton(allLabel.c_str(),fullW,true)
+        : MenuControls::button(allLabel.c_str(),scale,false,rowH,fullW);
+    if(allHit && multiLayerFocus>=0)loadMultiLayerSlot(-1);
+
+    ImGui::BeginDisabled(!available);
+    const float halfW=std::max(1.f,(fullW-gap)*.5f);
+    if(MenuControls::button("全选",scale,false,rowH,halfW)){
+        for(auto& layer:multiLayers)layer.included=true;
+        mixedColorSelectedKey.clear();mixedColorLockedSpans.clear();
+        refreshMultiAggregatedStyles();editorStyleRange={-1,-1,-1,-1};
+    }
+    ImGui::SameLine(0,gap);
+    if(MenuControls::button("反选",scale,false,rowH,halfW)){
+        for(auto& layer:multiLayers)layer.included=!layer.included;
+        mixedColorSelectedKey.clear();mixedColorLockedSpans.clear();
+        refreshMultiAggregatedStyles();editorStyleRange={-1,-1,-1,-1};
+    }
+    ImGui::EndDisabled();
+
+    ImGui::Separator();
+    for(int i=0;i<int(multiLayers.size());++i){
+        auto& layer=multiLayers[i];
+        ImGui::PushID(i);
+        bool checked=layer.included;
+        if(MenuControls::check("##inc",checked)){
+            layer.included=checked;
+            if(multiLayerFocus<0){
+                mixedColorSelectedKey.clear();mixedColorLockedSpans.clear();
+                refreshMultiAggregatedStyles();editorStyleRange={-1,-1,-1,-1};
+            }
+        }
+        ImGui::SameLine(0,gap);
+        const std::string colorShown=layer.styles.current("color",{0,int(layer.draftText.size())+1},displayStyle);
+        const auto parsedRgb=colorShown.size()==7 && colorShown[0]=='#'?EditorColorPicker::parse(colorShown.c_str()):std::nullopt;
+        const bool selected=(multiLayerFocus==i);
+        std::string title=layer.name.empty()?("图层 "+std::to_string(i+1)):layer.name;
+        if(layer.dirty())title+=" · 已改";
+        requireText(title);
+        const float swatchReserve=parsedRgb?(rowH+gap):0.f;
+        const float btnW=std::max(1.f,ImGui::GetContentRegionAvail().x-swatchReserve);
+        const bool hit=selected
+            ? MenuControls::primaryButton(title.c_str(),btnW,true)
+            : MenuControls::button(title.c_str(),scale,false,rowH,btnW);
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)){
+            std::string tip=layer.name+"\n"+compactSampleText(layer.draftText,0,int(layer.draftText.size()),24);
+            tip+="\n颜色："+colorShown;
+            if(layer.dirty())tip+="\n包含未应用修改";
+            MenuControls::tip(tip.c_str(),scale);
+        }
+        if(parsedRgb){
+            ImGui::SameLine(0,gap);
+            if(MenuControls::colorButton("##lcol",EditorColorPicker::ink(*parsedRgb),{rowH,rowH}))loadMultiLayerSlot(i);
+        }
+        if(hit)loadMultiLayerSlot(selected?-1:i);
+        ImGui::PopID();
+    }
+}
+
+inline void MenuToolsPanel::drawMultiTextCanvas(float scale,bool available,ImVec2 extent,ImU32 pasteboardColor){
+    const float gap=menuPanelGap*scale;
+    const float rowH=menuControlHeight*scale;
+    const float previewH=thumbnail?std::floor(std::min(extent.y*.42f,std::max(120.f*scale,extent.y*.36f))):0.f;
+    if(thumbnail && previewH>16.f){
+        const auto p=ImGui::GetCursorScreenPos();
+        const ImVec2 end={p.x+extent.x,p.y+previewH};
+        auto* draw=ImGui::GetWindowDrawList();
+        draw->AddRectFilled(p,end,pasteboardColor,ImGui::GetStyle().FrameRounding);
+        const float fit=std::min((extent.x-8.f*scale)/std::max(1.f,thumbnailSize.x),
+                                 (previewH-8.f*scale)/std::max(1.f,thumbnailSize.y));
+        const ImVec2 imgSize={thumbnailSize.x*fit,thumbnailSize.y*fit};
+        const ImVec2 imgMin={p.x+(extent.x-imgSize.x)*.5f,p.y+(previewH-imgSize.y)*.5f};
+        draw->AddImage((ImTextureID)(intptr_t)thumbnail,imgMin,{imgMin.x+imgSize.x,imgMin.y+imgSize.y});
+        ImGui::Dummy({extent.x,previewH});
+    }
+    const float workH=std::max(rowH*2,extent.y-(previewH>0.f?previewH+gap:0.f));
+    ImGui::BeginChild("##multi-text-workspace",{extent.x,workH},ImGuiChildFlags_Borders,ImGuiWindowFlags_AlwaysVerticalScrollbar);
+    if(multiLayerFocus>=0 && multiLayerFocus<int(multiLayers.size())){
+        const auto& layer=multiLayers[multiLayerFocus];
+        if(MenuControls::button("← 返回全部图层",scale))loadMultiLayerSlot(-1);
+        ImGui::SameLine(0,gap);
+        MenuControls::detailLine(("当前编辑图层："+layer.name).c_str(),scale);
+        ImGui::Separator();
+        const float editorH=std::max(120.f*scale,ImGui::GetContentRegionAvail().y-gap);
+        fallbackDraftActive=drawDraft(editorH,scale);
+        markEditable(available);
+    }else{
+        MenuControls::detailLine("可在左侧直接修改混合颜色（各色独立或统一），或点击下方任意图层单独编辑正文与局部样式。",scale);
+        ImGui::Separator();
+        for(int i=0;i<int(multiLayers.size());++i){
+            const auto& layer=multiLayers[i];
+            ImGui::PushID(i);
+            const std::string colorShown=layer.styles.current("color",{0,int(layer.draftText.size())+1},displayStyle);
+            const std::string header=(layer.included?"[参与] ":"[跳过] ")+layer.name+(layer.dirty()?" · 已修改":"");
+            requireText(header);
+            const float availW=ImGui::GetContentRegionAvail().x;
+            const float editW=ImGui::CalcTextSize("编辑此层").x+2*ImGui::GetStyle().FramePadding.x+8.f*scale;
+            if(MenuControls::button("编辑此层",scale,false,rowH,editW))loadMultiLayerSlot(i);
+            ImGui::SameLine(0,menuCompactGap*scale);
+            MenuControls::detailLine((header+" · 颜色："+colorShown).c_str(),scale);
+            const std::string preview=compactSampleText(layer.draftText,0,int(layer.draftText.size()),64);
+            requireText(preview);
+            {
+                MenuTextStyle bodyRole(MenuTextRole::Body);
+                ImGui::TextWrapped("%s",preview.empty()?"（空文本）":preview.c_str());
+            }
+            if(i+1<int(multiLayers.size()))ImGui::Separator();
+            ImGui::PopID();
+        }
+        markEditable(available);
+    }
+    ImGui::EndChild();
+}
+
 inline void MenuToolsPanel::drawTypesetAction(float scale,bool available,bool alignRight){
     if(revision.empty())return;
+    if(multiText){
+        const float actionWidth=alignRight?ImGui::GetContentRegionAvail().x:0.f;
+        const int modified=multiModifiedCount();
+        const bool eligible=available && !pending && modified>0 && canvasState!=CanvasState::stale && !composingText();
+        const std::string label=modified>0?("应用到 "+std::to_string(modified)+" 个文字图层"):"应用批量修改";
+        const char* reason=!available?"当前 Photoshop 目标不可用":pending?"正在写回文字…":
+            modified==0?"暂无未应用改动":"请检查输入状态";
+        const auto& io=ImGui::GetIO();
+        const bool keyboard=eligible && !io.KeyAlt && !io.KeySuper && io.KeyCtrl && !io.KeyShift &&
+            !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) &&
+            (ImGui::IsKeyPressed(ImGuiKey_Enter,false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter,false));
+        if(MenuControls::primaryButton(label.c_str(),actionWidth,eligible,reason) || keyboard)submitMultiTextApply();
+        return;
+    }
     const bool table=textTab==6 || (mode=="typeset" && tablePlaced),split=textTab==3 && !table;
     const bool splitWithTable=table && textTab==3 && !tableObject;
     const bool combined=table && !tableObject && (draft!=sourceDisplay || hasStyles() || draftListChanged || (resultKind=="replace" && resultValue!=sourceDisplay));
@@ -147,6 +370,7 @@ inline void MenuToolsPanel::drawTypesetAction(float scale,bool available,bool al
         table?(combined?"应用文字和表格":tableObject?"更新表格":"创建独立表格"):
         split?(vectorObject?"拆成多个智能对象":"拆成多个文字层"):original?"写回原文字层":vectorObject?"更新矢量智能对象":"生成矢量智能对象";
     const bool previewBusy=pending && pendingAction=="text.preview";
+    const bool wrapLayoutBusy=pending && pendingAction=="text.table.layout";
     const bool previewReady=!pending && !textDirty && !planId.empty();
     const bool canQueuePreview=!table && (!pending || previewBusy) && directTextTool<0 && !splitWithTable &&
         fontCandidate.empty() && fontPreview.empty() && !revision.empty() && canvasState!=CanvasState::stale &&
@@ -154,7 +378,12 @@ inline void MenuToolsPanel::drawTypesetAction(float scale,bool available,bool al
         (split?(!vectorObject || objectSplitSupported) && !splitBlock && (splitMode==0 || separator[0]):
             (kerningEdits.empty() || textTab==0) && (!textKindChanged() || textTab==0));
     const bool toolPreviewReady=!table || !usesCanvasResult() || (!textDirty && !planId.empty());
-    const bool eligible=available && directTextTool<0 && toolPreviewReady && !splitWithTable && (table?(!pending && canWriteTable(available) && (!combined || (!vectorObject && !planId.empty() && resultKind=="replace"))):
+    const bool canQueueWrapTable=table && tableWrap && tableNativeTrial() && !tableEditing && tableRowDrag.edge==0 &&
+        !tableGrip && !tableMoving && tableColumnDrag<0 && tableWrapError.empty() &&
+        (tableWrapNeedsLayout() || wrapLayoutBusy || (tableNativeCurrent() && !tableNativePresented)) &&
+        canWriteTable(available);
+    const bool eligible=available && directTextTool<0 && toolPreviewReady && !splitWithTable && (table?
+        ((!pending && canWriteTable(available) && (!combined || (!vectorObject && !planId.empty() && resultKind=="replace"))) || canQueueWrapTable):
         (canQueuePreview && ((previewReady && resultKind==(split?"split":"replace")) || textDirty || previewBusy)));
     const auto commitOrQueue=[&](const char* commitAction,Json extraArgs=Json()){
         if(!pending && !textDirty && !planId.empty() && resultKind==(split?"split":"replace")){
@@ -167,13 +396,14 @@ inline void MenuToolsPanel::drawTypesetAction(float scale,bool available,bool al
             if(!pending){textDirty=false;submit("text.preview",textParams());}
         }
     };
-    const char* reason=!available?"当前 Photoshop 目标不可用":pending && !previewBusy?"正在处理上一项请求":
+    const char* reason=!available?"当前 Photoshop 目标不可用":pending && !previewBusy && !wrapLayoutBusy?"正在处理上一项请求":
         splitWithTable?"请退出拆分模式，或撤下待创建的表格":!fontCandidate.empty() || !fontPreview.empty()?"请先确认或移开字体试用":
         !table && !draft[0]?"正文不能为空":table && !tablePlaced?"请先将表格放入画布":
         table && tableMode && std::none_of(cells.begin(),cells.end(),[](const auto& row){
             return std::any_of(row.begin(),row.end(),tableCellHasInk);})?"请先输入至少一个标签":
         table && tableWrap && !tableNativeTrial()?"当前画布无法核对自动换行表格的预览":
-        table && tableWrap && (!tableNativeCurrent() || !tableNativePresented)?"请先生成并查看当前自动换行预览":
+        table && tableWrap && !tableWrapError.empty()?tableWrapError.c_str():
+        table && tableWrap && tableEditing?"请先结束当前单元格编辑":
         table && !canWriteTable(available)?"请检查表格尺寸并输入有效内容":
         split && vectorObject && !objectSplitSupported?"此文字对象需要核对可拆分的文字源":splitBlock?splitBlock:
         split && !pending && !textDirty && planId.empty() && !error.empty()?error.c_str():planId.empty()?"等待预览结果计算完成":
@@ -229,12 +459,17 @@ inline void MenuToolsPanel::drawTypesetAction(float scale,bool available,bool al
         (ImGui::IsKeyPressed(ImGuiKey_Enter,false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter,false));
     if(MenuControls::primaryButton(label,actionWidth,eligible,reason) || keyboard){
         if(table){
-            auto args=tableArguments();
-            if(tableWrap){
-                args["layout_id"]=tableNativeLayoutId;
-                tableNativeLayoutId.clear();tableNativePresented=false;
-            }else if(combined)args["plan_id"]=planId;
-            submit("text.table",std::move(args));
+            if(tableWrap && (!tableNativeCurrent() || !tableNativePresented)){
+                tableWrapCommitPending=true;
+                if(!pending && tableWrapNeedsLayout())requestTableNativeLayout();
+            }else{
+                auto args=tableArguments();
+                if(tableWrap){
+                    args["layout_id"]=tableNativeLayoutId;
+                    tableNativeLayoutId.clear();tableNativePresented=false;tableWrapCommitPending=false;
+                }else if(combined)args["plan_id"]=planId;
+                submit("text.table",std::move(args));
+            }
         }
         else{
             Json extra=newText?Json{{"position",{textOrigin.x,textOrigin.y}}}:Json();
@@ -245,6 +480,11 @@ inline void MenuToolsPanel::drawTypesetAction(float scale,bool available,bool al
 
 inline std::string MenuToolsPanel::textStatus()const {
     if(!error.empty())return textTab==3 && mode!="typeset"?error+"；仍可写回当前文字":error;
+    if(multiText){
+        if(pending && pendingAction=="text.multi.apply")return "正在批量写回文字…";
+        const int modified=multiModifiedCount();
+        return "多选 "+std::to_string(multiLayers.size())+" 个文字图层 · 已改 "+std::to_string(modified)+" 层（一次撤销）";
+    }
     if(!fontCandidate.empty() || !fontPreview.empty())return "字体预览 · 点击候选可选定";
     if(pending && pendingAction=="text.preview")return "正在自动预览 · 可继续编辑，尚未写入PS";
     if(pending && (pendingAction=="text.write" || pendingAction=="text.apply" || pendingAction=="text.vector"))return pendingAction=="text.apply" && resultKind=="split"?"正在拆成多个图层…":pendingAction=="text.vector" || vectorObject?"正在生成矢量文字对象…":"正在写回文字…";

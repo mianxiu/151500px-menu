@@ -16,7 +16,8 @@ def input_report(desktop):
     age=max(0,round((time.monotonic()-health[0])*1000)) if health else None
     state=('blocked' if getattr(desktop,'hook_blocked',False) else
            'stopped' if not running else 'starting' if not desktop.ready.is_set() else
-           'awaiting-health' if health is None else 'stale' if age>3500 else
+           'awaiting-health' if health is None else
+           'stale' if age>3500 or (health[1].get('hook_pump_age_ms') or 0)>=1000 else
            'maintenance-failed' if health[1].get('renew_ok') is False else 'reporting')
     focus=dict(getattr(getattr(desktop,'input_focus',None),'report',{}))
     ime=dict(getattr(getattr(desktop,'input_language',None),'report',{}))
@@ -36,7 +37,7 @@ def input_report(desktop):
         'second_channel_attached':attached,
         'second_channel':pick(ime,('frame_binding','second_channel_threads','tsf_state','policy_himc_null')),
         'hook_events':event_log.recent(30) if event_log else [],
-        'health':pick(health[1] if health else {},('scan_us','renew_us','timer_gap_ms','hook_thread_gap_ms','hook_gap_in_next_ms','hook_gap_other_ms','control_thread_gap_ms','since_last_renew_ms','dedicated_hook_thread','power_throttling_disabled','callback_peak_us','keyboard_peak_us','pointer_peak_us','next_hook_peak_us','dropped_total','renew_ok','renew_attempted','input_epoch')),
+        'health':pick(health[1] if health else {},('scan_us','renew_us','timer_gap_ms','hook_pump_age_ms','hook_thread_gap_ms','hook_gap_in_next_ms','hook_gap_other_ms','control_thread_gap_ms','since_last_renew_ms','dedicated_hook_thread','power_throttling_disabled','callback_peak_us','keyboard_peak_us','pointer_peak_us','next_hook_peak_us','dropped_total','renew_ok','renew_attempted','input_epoch')),
         'configuration':{'sent':desktop.native_sequence,'applied':desktop.native_applied_sequence,
                          'acknowledged':running and desktop.native_sequence>0 and desktop.native_applied_sequence>=desktop.native_sequence},
         'trace_active':bool(getattr(desktop,'diagnostic_trace',False)),

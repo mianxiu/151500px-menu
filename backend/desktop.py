@@ -1632,9 +1632,11 @@ class Desktop:
                     if selected_text is not None and (not fresh(value) or any(
                         value.get(key)!=self.layer_context.get(key) for key in ('session','document_id','layer_ids','kind','locked'))):
                         raise RuntimeError('文字选择已改变，请重新定位')
-                    if (value.get('kind') not in ('text','smart') or len(value.get('layer_ids',[]))!=1 or value.get('locked')
+                    layer_count=len(value.get('layer_ids',[]))
+                    multi_text=mode=='typeset' and value.get('kind')=='text' and 2<=layer_count<=64
+                    if (value.get('kind') not in ('text','smart') or (layer_count!=1 and not multi_text) or value.get('locked')
                             or value.get('kind')=='smart' and value.get('text_source') is not True):
-                        raise RuntimeError('请单选未锁定的文字图层或文字对象后打开文本工具')
+                        raise RuntimeError('请单选未锁定的文字图层或文字对象，或多选未锁定的文字图层后打开文本工具')
                     if selected_text is not None:self.menu_layer_context=dict(value)
                 self.hold_active=False;self.menu_tools_active=True
                 self.text_tool_owner=self.target if mode in ('split','typeset','table','new-text') else None

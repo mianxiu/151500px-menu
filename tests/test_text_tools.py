@@ -465,3 +465,57 @@ class TextToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received['styles']['size'],'14')
         snapshot['box_size']=None
         self.assertNotIn('box_font_pixels',await tools.read({}))
+
+    async def test_multi_text_read_and_mixed_color_batch_apply(self):
+        target={'session':'s','document_id':1,'active_layer_id':10,'layer_ids':[10,11]}
+        raw1={
+            'textStyleRange':[
+                {'from':0,'to':2,'textStyle':{'fontPostScriptName':'Alpha','size':{'_unit':'pointsUnit','_value':18},'color':{'_obj':'RGBColor','red':255,'grain':0,'blue':0}}},
+                {'from':2,'to':5,'textStyle':{'fontPostScriptName':'Alpha','size':{'_unit':'pointsUnit','_value':18},'color':{'_obj':'RGBColor','red':0,'grain':85,'blue':255}}},
+            ],
+            'paragraphStyleRange':[{'from':0,'to':5,'paragraphStyle':{'align':{'_enum':'alignmentType','_value':'left'}}}],
+        }
+        raw2={
+            'textStyleRange':[
+                {'from':0,'to':4,'textStyle':{'fontPostScriptName':'Alpha','size':{'_unit':'pointsUnit','_value':14},'color':{'_obj':'RGBColor','red':255,'grain':0,'blue':0}}},
+            ],
+            'paragraphStyleRange':[{'from':0,'to':4,'paragraphStyle':{'align':{'_enum':'alignmentType','_value':'left'}}}],
+        }
+        snapshot={
+            'multi_text':True,'text':'','name':'2 个文字图层','revision':'s:multi:1','target':target,
+            'resolution':72,'typography_supported':True,'style_scope_supported':True,'typography_runs_supported':True,
+            'advanced_typography':True,'extended_typography':True,'opentype_supported':True,'text_rgb':True,
+            'layers':[
+                {'layer_id':10,'name':'标题','text':'限时特惠','resolution':72,'paragraph_alignment_supported':True,'paragraph_indents_supported':False,'style_source':raw1},
+                {'layer_id':11,'name':'副标','text':'抢购中','resolution':72,'paragraph_alignment_supported':True,'paragraph_indents_supported':False,'style_source':raw2},
+            ],
+        }
+        execute=AsyncMock(return_value={'result':'{"verified":true,"count":2,"layer_ids":[10,11]}','message':'已处理'})
+        bridge=SimpleNamespace(transport=SimpleNamespace(call=Mock(return_value={'session':'s','text':snapshot})),
+                               execute_text=execute,busy=False,layer_context={'kind':'text','layer_ids':[10,11]})
+        app=SimpleNamespace(bridge=bridge,operation_lock=asyncio.Lock(),broadcast=AsyncMock(),
+                            desktop=SimpleNamespace(focus_search_result=Mock(),layer_context={}))
+        tools=TextTools(app);tools.available=Mock()
+        received=await tools.read({})
+        self.assertTrue(received['multi_text'])
+        self.assertEqual(len(received['layers']),2)
+        self.assertEqual(received['styles']['color'],'混合')
+        self.assertEqual(received['styles']['fontPostScriptName'],'Alpha')
+        self.assertEqual(received['layers'][0]['styles']['color'],'混合')
+        self.assertEqual(received['layers'][1]['styles']['color'],'#FF0000')
+        self.assertNotIn('style_source',received['layers'][0])
+        res=await tools.multi_apply({
+            'revision':'s:multi:1',
+            'edits':[
+                {'layer_id':10,'draft':'限时特惠','typography_runs':[{'range':[0,2],'color':[16,180,96]}]},
+                {'layer_id':11,'draft':'抢购中','typography_runs':[{'range':[0,4],'color':[16,180,96]}]},
+            ],
+        })
+        self.assertIn('result',res)
+        execute.assert_awaited_once()
+        dispatched_target,dispatched_params,dispatched_cmd=execute.await_args.args
+        self.assertEqual(dispatched_target,target)
+        self.assertEqual(dispatched_cmd,'text.replace')
+        self.assertEqual(len(dispatched_params['multi_edits']),2)
+        self.assertEqual(dispatched_params['multi_edits'][0]['typography_runs'],[{'color':[16,180,96],'range':[0,2]}])
+        self.assertEqual(dispatched_params['multi_edits'][1]['typography_runs'],[{'color':[16,180,96],'range':[0,4]}])

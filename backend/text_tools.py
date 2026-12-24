@@ -490,11 +490,47 @@ class TextTools:
                           and (model['schema']!=1 or snapshot.get('proof_size')==[canvas['width'],canvas['height']]))
                 snapshot.update(object_proof=eligible,proof_available=eligible,proof_encoding='png',
                                 isolated_proof=eligible and snapshot.get('isolated_proof') is True)
+            multi=isinstance(snapshot,dict) and snapshot.get('multi_text') is True
             if (not isinstance(snapshot,dict) or not isinstance(snapshot.get('text'),str) or len(snapshot['text'])>20000 or
                     not isinstance(snapshot.get('revision'),str) or not 1<=len(snapshot['revision'])<=128 or
                     not isinstance(snapshot.get('name'),str) or len(snapshot['name'])>2000):
                 raise RuntimeError('文字读取结果不完整')
             target=validate_target(snapshot.get('target'))
+            if multi:
+                layers=snapshot.get('layers')
+                if (not 2<=len(target['layer_ids'])<=64 or snapshot['target'].get('session')!=result.get('session') or
+                        not isinstance(layers,list) or len(layers)!=len(target['layer_ids']) or
+                        {item.get('layer_id') for item in layers if isinstance(item,dict)}!=set(target['layer_ids'])):
+                    raise RuntimeError('多选文字读取会话不一致')
+                public_layers=[]
+                layer_summaries=[]
+                for item in layers:
+                    if (not isinstance(item,dict) or not isinstance(item.get('text'),str) or len(item['text'])>20000 or
+                            not isinstance(item.get('name'),str) or not isinstance(item.get('style_source'),dict)):
+                        raise RuntimeError('多选文字图层数据不完整')
+                    res=item.get('resolution',snapshot.get('resolution',72))
+                    ranges=style_ranges(item['style_source'],res)
+                    summary=summarize_ranges(ranges)
+                    layer_summaries.append(summary)
+                    public_layers.append({
+                        'layer_id':item['layer_id'],
+                        'name':item['name'],
+                        'text':item['text'],
+                        'resolution':res,
+                        'paragraph_alignment_supported':bool(item.get('paragraph_alignment_supported')),
+                        'paragraph_indents_supported':bool(item.get('paragraph_indents_supported')),
+                        'styles':summary,
+                        'style_ranges':ranges,
+                    })
+                self.snapshot=snapshot
+                public={key:value for key,value in snapshot.items() if key not in ('layers','style_source')}
+                public['layers']=public_layers
+                agg={}
+                if layer_summaries:
+                    for key,first in layer_summaries[0].items():
+                        agg[key]=first if all(s.get(key)==first for s in layer_summaries[1:]) else '混合'
+                public['styles']=agg
+                return {**public,'message':f'已读取 {len(public_layers)} 个文字图层；预览不会修改PS'}
             if len(target['layer_ids'])!=1 or snapshot['target'].get('session')!=result.get('session'):
                 raise RuntimeError('文字读取会话不一致')
             if snapshot.get('proof_available') and snapshot.get('proof_encoding')!='png':
@@ -617,6 +653,76 @@ class TextTools:
         if not isinstance(args,dict) or set(args) not in ({'revision','draft'},{'revision','draft','list_options'}):raise ValueError('无效的文字写回参数')
         result=await self.preview({**args,'operation':'edit'})
         return await self.apply({'revision':args['revision'],'plan_id':result['plan_id']},menu_guard)
+
+    async def multi_apply(self,args,menu_guard=None):
+        self.available()
+        snapshot=self.snapshot
+        if (not isinstance(args,dict) or set(args)!={'revision','edits'} or
+                not snapshot or snapshot.get('multi_text') is not True or args['revision']!=snapshot['revision']):
+            raise ValueError('多选文字读取已过期，请重新读取')
+        edits=args['edits']
+        if not isinstance(edits,list) or not 1<=len(edits)<=64:
+            raise ValueError('请提供 1 至 64 项批量文字修改')
+        by_id={item['layer_id']:item for item in snapshot['layers']}
+        seen=set()
+        prepared=[]
+        for entry in edits:
+            if not isinstance(entry,dict) or not {'layer_id','draft'}<=set(entry)<={'layer_id','draft','typography_runs'}:
+                raise ValueError('批量文字修改条目无效')
+            layer_id=entry['layer_id']
+            if type(layer_id) is not int or layer_id not in by_id or layer_id in seen:
+                raise ValueError('批量文字目标图层无效')
+            seen.add(layer_id)
+            layer=by_id[layer_id]
+            draft=entry['draft']
+            if not isinstance(draft,str) or units(draft)>20000 or '\0' in draft or not normalize(draft):
+                raise ValueError('文字内容不能为空，且上限为 20000 字符')
+            plan=compute(layer['text'],{'revision':snapshot['revision'],'draft':draft,'operation':'edit'})
+            styles=[]
+            if 'typography_runs' in entry and entry['typography_runs']:
+                styles=typography_runs(entry['typography_runs'])
+                layer_caps={
+                    **snapshot,
+                    'paragraph_alignment_supported':bool(layer.get('paragraph_alignment_supported')),
+                    'paragraph_indents_supported':bool(layer.get('paragraph_indents_supported')),
+                    'list_xmp':'',
+                }
+                for style in styles:
+                    validate_style_scope(style,layer_caps,{'operation':'edit'})
+                styles=map_typography(styles,normalize(draft),plan.get('draft_origins'))
+            if plan['value']==layer['text'] and not styles:
+                continue
+            item={
+                'layer_id':layer_id,
+                'revision':snapshot['revision'],
+                'value':plan['value'],
+                'origins':plan['origins'],
+                'count':plan['count'],
+            }
+            if styles:item['typography_runs']=styles
+            prepared.append(item)
+        if not prepared:
+            return {'verified':True,'count':0,'message':'没有需要写回的文字改动'}
+        app=self.app
+        async with app.operation_lock:
+            await app.broadcast({'type':'operation','busy':True,'action':'text.replace'})
+            try:
+                if menu_guard:
+                    await menu_guard()
+                    await asyncio.to_thread(app.desktop.focus_search_result,keep_menu=True)
+                else:
+                    await asyncio.to_thread(app.desktop.focus_search_result)
+                result=await app.bridge.execute_text(
+                    snapshot['target'],
+                    {'revision':snapshot['revision'],'multi_edits':prepared},
+                    'text.replace',
+                    before_dispatch=menu_guard,
+                )
+                self.snapshot=None;self.plan=None;self.table_layout_plan=self.table_layout_request=None
+                app.desktop.layer_context=dict(app.bridge.layer_context)
+                return result
+            finally:
+                await app.broadcast({'type':'operation','busy':app.bridge.busy})
 
     def _table_parameters(self,args, *, extra=()):
         allowed={'revision','cells','position','layout','style',*extra}

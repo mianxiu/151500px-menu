@@ -19,6 +19,12 @@ class DiagnosticTests(unittest.IsolatedAsyncioTestCase):
             r=input_report(d);self.assertEqual(r['state'],'reporting');self.assertFalse(r['configuration']['acknowledged'])
             self.assertEqual(r['events'],[]);self.assertEqual(r['health_age_ms'],1000)
             self.assertEqual({key:r['health'][key] for key in peaks},peaks)
+            d.hook_health[1]['hook_pump_age_ms']=1000
+            r=input_report(d)
+            self.assertEqual(r['state'],'stale')
+            self.assertEqual(r['health']['hook_pump_age_ms'],1000)
+            d.hook_health[1]['hook_pump_age_ms']=99
+            self.assertEqual(input_report(d)['state'],'reporting')
         with patch('backend.diagnostics.time.monotonic',return_value=104):self.assertEqual(input_report(d)['state'],'stale')
         d.native.poll.return_value=0;self.assertEqual(input_report(d)['state'],'stopped')
         self.assertFalse(input_report(d)['configuration']['acknowledged'])

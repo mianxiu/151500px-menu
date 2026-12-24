@@ -14,7 +14,7 @@ from backend.menu_tools import MenuTools, document_view_from_gradient
 from backend.text_tools import TextTools
 from backend.layer_search import LayerSearch
 from backend.desktop import Desktop, typeset_bounds
-from backend.text_canvas import CanvasUnavailable, connection, read as read_canvas, valid_text_frame
+from backend.text_canvas import CanvasTargetChanged, CanvasUnavailable, connection, read as read_canvas, valid_text_frame
 from backend.paths import ROOT
 
 
@@ -175,6 +175,30 @@ class MenuToolsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result,{'history':34,'reference':True,'revision':'r'})
             reference.assert_called_once_with(self.app.bridge,saved)
         self.assertIs(self.tools.text.snapshot,saved)
+
+    async def test_standalone_table_reference_fallback_to_generator_and_stale_guard(self):
+        self.app.runtime='test';self.app.desktop.target=1;self.app.bridge=Mock()
+        target={'session':'s','document_id':1,'active_layer_id':2,'layer_ids':[2]}
+        saved={'target':target,'table_only':True,'revision':'r','canvas_history':34,'canvas_reference_available':True}
+        self.tools.table_only=True
+        self.tools.text.snapshot=saved
+        memory=Mock()
+        read=AsyncMock(return_value=(memory,{'history':34,'background':False,'pixel_format':'bgra'}))
+        with patch('backend.menu_tools.text_canvas.connection',return_value={'version':4}), \
+             patch('backend.menu_tools.text_canvas.read_reference',side_effect=CanvasUnavailable('modal busy',state='limited')), \
+             patch('backend.menu_tools.text_canvas.read',new=read):
+            result=await self.tools.request(self.request('text.canvas',args={'revision':'r','background':False}))
+            self.assertEqual(result,{'history':34,'background':False,'pixel_format':'bgra','reference':True,'revision':'r'})
+        read.assert_awaited_once()
+        # A stale target must never silently fall back to Generator.
+        read.reset_mock()
+        with patch('backend.menu_tools.text_canvas.connection',return_value={'version':4}), \
+             patch('backend.menu_tools.text_canvas.read_reference',side_effect=CanvasTargetChanged()), \
+             patch('backend.menu_tools.text_canvas.read',new=read):
+            result=await self.tools.request(self.request('text.canvas',request=2,args={'revision':'r','background':False}))
+            self.assertIn('error',result)
+            self.assertEqual(self.app.desktop.event.call_args.args[0]['canvas_state'],'stale')
+            read.assert_not_awaited()
 
     async def test_canvas_history_uses_existing_revision_and_rejects_an_edit(self):
         self.app.runtime='test';self.app.desktop.target=1

@@ -305,10 +305,10 @@ static bool returnInputsIdle() {
         !(GetAsyncKeyState(VK_RBUTTON)&0x8000) && !(GetAsyncKeyState(VK_MBUTTON)&0x8000);
 }
 static bool canExecute() {return !menuToolsVisible() && !maskPreviewStarted && (panelKind==4?homepageCapable && !taskBusy:allowed) && !busyFeedback && !inputFocused && panelKind!=3;}
-static bool hasTextToolTarget(){return layerAware && (layerKind==4 || (layerKind==5 && textSourceLayer)) && layerCount==1;}
+static bool hasTextToolTarget(){return layerAware && ((layerKind==4 && layerCount>=1 && layerCount<=64) || (layerKind==5 && textSourceLayer && layerCount==1));}
 static bool gradientMapMenuTarget(){return gradientMapMenuEpoch!=0 && gradientMapMenuEpoch==menuEpoch &&
     panelKind==2 && capsReady && layerAware && layerKind==7 && layerCount==1 && !layerLocked && !layerBackground && canExecute();}
-static const char* textToolLabel(){return layerKind==5?(tableSourceLayer?"编辑表格":"文字源"):"文字排版";}
+static const char* textToolLabel(){return layerKind==5?(tableSourceLayer?"编辑表格":"文字源"):(layerCount>1?"批量文字排版":"文字排版");}
 static bool toolEnabled(int i) {return canExecute() && panelKind!=4 && (i==0?layerSearchReady:textSplitReady && hasTextToolTarget() && !layerLocked);}
 static bool emptyCanvasReady=false,emptyCanvasSelection=false;
 static bool shapeToolsVisible() {
