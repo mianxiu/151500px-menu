@@ -23,7 +23,7 @@ SETTINGS.update({f'shortcuts.{key}': str for key in SHORTCUTS})
 
 ACTIONS = {
     'recovery.configure', 'recovery.reconnect', 'recovery.force',
-    'status', 'photoshop.start', 'service.restart', 'service.restart.desktop', 'service.quit', 'language.set',
+    'status', 'photoshop.start', 'service.restart', 'service.restart.desktop', 'service.restart.clean', 'service.quit', 'language.set',
     'uxp.install', 'uxp.enable', 'uxp.disable', 'uxp.repair-registration', 'uxp.apply-language',
     'uxp.rollback', 'plugin.rollback', 'uxp.uninstall', 'plugin.uninstall', 'uxp.auto', 'filter.auto',
     'filter.authorize', 'canvas.auto', 'canvas.authorize', 'extensions.install_all', 'input.service.remove', 'plugin.check', 'plugin.download', 'plugin.install',

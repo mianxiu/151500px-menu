@@ -1151,8 +1151,10 @@ class Application(web.Application):
             self.require_update_idle()
             async with self.operation_lock:
                 self.updating=True
+                reopen_control=bool(self.control.process and self.control.process.poll() is None)
                 try:
-                    result=await self.application_updates.prepare_install(self.port,self.headless,self.no_desktop)
+                    result=await self.application_updates.prepare_install(
+                        self.port,self.headless,self.no_desktop,open_control=reopen_control)
                 except Exception:
                     self.updating=False
                     raise
@@ -1940,23 +1942,31 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             await asyncio.to_thread(close_idle)
         except Exception:
             logging.exception('COM worker cleanup failed')
+        try:
+            from .text_plan import _close_evaluator
+            await asyncio.to_thread(_close_evaluator)
+        except Exception:
+            logging.exception('Text plan worker cleanup failed')
         await app.photoshop_launcher.close()
         await app.bridge.close()
-        if app.restart_requested:
+        if app.restart_requested or app.updating:
             try:
                 from .clean_restart import cleanup_transient_state, terminate_lingering_app_helpers
-                pending = getattr(getattr(app.bridge, 'transport', None), 'pending', None)
-                has_pending = bool(pending and (pending.value or pending.error))
-                uxp_storage = getattr(getattr(app.bridge, 'transport', None), 'storage', None)
-                summary = await asyncio.to_thread(
-                    cleanup_transient_state, app.runtime, uxp_storage, has_pending_write=has_pending
-                )
+                summary = None
+                if app.restart_requested:
+                    pending = getattr(getattr(app.bridge, 'transport', None), 'pending', None)
+                    has_pending = bool(pending and (pending.value or pending.error))
+                    uxp_storage = getattr(getattr(app.bridge, 'transport', None), 'storage', None)
+                    summary = await asyncio.to_thread(
+                        cleanup_transient_state, app.runtime, uxp_storage, has_pending_write=has_pending
+                    )
                 killed = []
                 if os.name == 'nt' and getattr(sys, 'frozen', False):
                     killed = await asyncio.to_thread(terminate_lingering_app_helpers, Path(sys.executable).parent)
-                logging.info('Clean restart teardown complete: %s lingering_helpers=%s', summary, killed)
+                logging.info('Shutdown helper teardown complete: updating=%s summary=%s lingering_helpers=%s',
+                             app.updating, summary, killed)
             except Exception:
-                logging.exception('Clean restart teardown failed')
+                logging.exception('Shutdown helper teardown failed')
     if app.restart_requested:
         return {'open_control': reopen_control, 'via_desktop': bool(getattr(app, 'restart_via_desktop', False))}
 

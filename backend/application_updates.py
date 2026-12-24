@@ -457,6 +457,8 @@ class ApplicationUpdates:
             if type(self.data.get(field,0)) not in (int,float):self.data[field]=0
         if self.data.get('phase') in ('checking','downloading'):
             self.data.update(phase='error',message='上次检查或下载已中断，可重新操作；未安装更新')
+        if self.data.get('phase')=='installing':
+            self._recover_stuck_install()
         self.data.setdefault('phase','idle')
         self.data.setdefault('message','尚未检查 GitHub 正式版本')
         self.progress=0
@@ -465,6 +467,43 @@ class ApplicationUpdates:
         self.closing=threading.Event()
         self.on_checked = None
         self.install_preparing = False
+
+    def _helper_alive(self, job_folder):
+        if os.name!='nt':return False
+        try:
+            from .clean_restart import _find_app_process_pids
+            return bool(_find_app_process_pids(job_folder,exclude_pids=(os.getpid(),),allowed_names=('update-host.exe',)))
+        except Exception:
+            return False
+
+    def _recover_stuck_install(self):
+        job=self.data.get('job')
+        job_folder=self.root/job if isinstance(job,str) and re.fullmatch(r'[0-9a-f]{32}',job) else None
+        installation=None
+        job_meta=None
+        if job_folder:
+            try:installation=json.loads((job_folder/'result.json').read_text('utf-8'))
+            except (OSError,ValueError):pass
+            try:job_meta=json.loads((job_folder/'job.json').read_text('utf-8'))
+            except (OSError,ValueError):pass
+        if isinstance(installation,dict) and installation.get('phase') in ('completed','rolled-back','error'):
+            self.data['phase']=installation['phase']
+            self.data['message']=installation.get('message') or self.data.get('message','')
+            if installation.get('error'):self.data['error']=installation['error']
+            if installation['phase']=='completed':self.data.pop('staged',None)
+            return
+        if isinstance(job_meta,dict) and job_meta.get('new_version')==self.current:
+            self.data['phase']='completed'
+            self.data['message']='应用更新完成，启动入口已就绪；UXP 安装状态请在插件管理中查看'
+            self.data['error']=''
+            self.data.pop('staged',None)
+            return
+        if job_folder and self._helper_alive(job_folder):
+            return
+        self.data['phase']='error'
+        self.data['message']='上次自动重启安装未完成，可重新点击安装并重启后台'
+        if not self.data.get('error'):
+            self.data['error']='更新助手已退出且未返回完成结果，请检查更新记录或重试'
 
     def change(self, **fields):
         with self.lock:
@@ -971,17 +1010,17 @@ class ApplicationUpdates:
         if self.schedule:self.schedule.cancel();await asyncio.gather(self.schedule,return_exceptions=True)
         if self.worker:await asyncio.gather(self.worker,return_exceptions=True)
 
-    async def prepare_install(self, port, headless, no_desktop):
+    async def prepare_install(self, port, headless, no_desktop, open_control=False):
         if os.name!='nt' or not getattr(sys,'frozen',False):raise RuntimeError('应用更新安装仅支持打包后的 Windows EXE')
         if self.worker and not self.worker.done():raise RuntimeError('请等待检查或下载完成')
         if self.install_preparing or self.snapshot()['phase']=='installing':raise RuntimeError('应用更新正在安装')
         self.install_preparing=True
         try:
-            return await self._prepare_install(port,headless,no_desktop)
+            return await self._prepare_install(port,headless,no_desktop,open_control=open_control)
         finally:
             self.install_preparing=False
 
-    async def _prepare_install(self, port, headless, no_desktop):
+    async def _prepare_install(self, port, headless, no_desktop, open_control=False):
         staged=self.snapshot().get('staged')
         if not staged:raise ValueError('请先下载并校验更高版本更新')
         is_onedir=staged.get('layout')=='onedir'
@@ -1010,16 +1049,19 @@ class ApplicationUpdates:
             await asyncio.to_thread(shutil.copytree,stage_folder/'_internal',folder/'_internal')
         job={'schema':1,'id':folder.name,'runtime':str(self.runtime),'target':str(target),
              'old_sha256':sha256(target),'old_version':self.current,'new_sha256':staged['sha256'],
-             'new_version':staged['version'],'pids':ids,'port':port,'headless':headless,'no_desktop':no_desktop}
+             'new_version':staged['version'],'pids':ids,'port':port,'headless':headless,'no_desktop':no_desktop,
+             'open_control':bool(open_control)}
         if is_onedir:
             job['layout']='onedir'
             job['internal_sha256']=staged['internal_sha256']
         atomic_json(folder/'job.json',job)
-        with system_dll_search():
+        clean_env={k:v for k,v in os.environ.items() if k!='_MEIPASS2' and not k.startswith('_PYI_')}
+        clean_env['PYINSTALLER_RESET_ENVIRONMENT']='1'
+        stderr_path=folder/'helper-stderr.log'
+        with system_dll_search(), stderr_path.open('wb') as stderr_file:
             process=subprocess.Popen([str(helper),'--apply-update',str(folder/'job.json')],cwd=str(folder),
-                                     stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                                     env={**os.environ,'PYINSTALLER_RESET_ENVIRONMENT':'1'},
-                                     creationflags=subprocess.CREATE_NO_WINDOW)
+                                     stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=stderr_file,
+                                     env=clean_env,creationflags=subprocess.CREATE_NO_WINDOW)
         for _ in range(600):
             if (folder/'helper-ready.json').exists():
                 ready=json.loads((folder/'helper-ready.json').read_text('utf-8'))
@@ -1027,7 +1069,20 @@ class ApplicationUpdates:
                     self.change(phase='installing',job=folder.name,message='正在正常退出后台，安装后自动重新连接',error='')
                     return {'message':'正在正常退出后台，安装后自动重新连接'}
                 raise RuntimeError(ready.get('error','更新助手未就绪'))
-            if process.poll() is not None:raise RuntimeError('更新助手启动失败；当前服务保持运行')
+            if process.poll() is not None:
+                detail=''
+                for candidate in (folder/'helper-ready.json', folder/'result.json'):
+                    try:
+                        payload=json.loads(candidate.read_text('utf-8'))
+                        detail=payload.get('error') or payload.get('message') or ''
+                        if detail:break
+                    except (OSError,ValueError):pass
+                if not detail:
+                    try:detail=stderr_path.read_text('utf-8',errors='replace').strip()[:240]
+                    except OSError:pass
+                if detail:
+                    raise RuntimeError(f'更新助手启动失败（{detail}）；当前服务保持运行')
+                raise RuntimeError('更新助手启动失败；当前服务保持运行')
             await asyncio.sleep(.05)
         # Helper has a bounded wait and never replaces an active process.
         raise RuntimeError('更新助手启动超时；当前服务保持运行')

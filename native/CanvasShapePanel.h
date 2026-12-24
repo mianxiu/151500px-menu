@@ -156,6 +156,11 @@ struct CanvasShapePanel {
         send(action,params);
         setOpacity(0.f);
     }
+    bool applyByEnter(){
+        if(!current() || !loaded || !shapeToolsEnabled() || !valid() || paints.gradientDragging)return false;
+        apply();
+        return true;
+    }
     // The opening right-click and a fast pass over the new panel are not
     // choices. A press in the panel arms exit immediately, even during a
     // drag. For hover alone require a settled point away from the opener.
@@ -232,7 +237,7 @@ struct CanvasShapePanel {
         ImGui::SameLine();
         if(MenuControls::button("取消",scale,true)){holdFinished=true;send("hide");}
         ImGui::SameLine(0,2*gap);
-        ImGui::TextDisabled("在画布上拖动绘制   Esc 取消");
+        ImGui::TextDisabled("在画布上拖动绘制   Enter 应用   Esc 取消");
     }
     void drawDock(ImVec2 pos,ImVec2 size){
         MenuControls::PanelStyle compact(scale,true);
@@ -309,6 +314,15 @@ struct CanvasShapePanel {
             return;
         }
         if(paints.patterns.empty() && !canvasPatterns.empty())paints.patterns=canvasPatterns;
+        const auto& io=ImGui::GetIO();
+        if(!ImGui::IsAnyItemActive() && !io.WantTextInput && !io.KeyMods &&
+           !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) &&
+           (ImGui::IsKeyPressed(ImGuiKey_Enter,false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter,false)) &&
+           applyByEnter()){
+            GImGui->NavActivateId=GImGui->NavActivateDownId=GImGui->NavActivatePressedId=0;
+            publishExit(false);
+            return;
+        }
         if(dock!=Dock::compact){
             if(gradient())drawDock(pos,size);
             if(!gradient() || !current()){publishExit(false);return;}
@@ -357,7 +371,7 @@ struct CanvasShapePanel {
         lineControls(x+pad+inner);
         ImGui::SetCursorScreenPos({x+pad,row+h+gap});
         MenuTextStyle small(MenuTextRole::Secondary);
-        ImGui::TextDisabled("%s",valid()?"移出后绘制   Esc 取消":"请选择填充或描边");
+        ImGui::TextDisabled("%s",valid()?"移出后绘制   Enter 应用   Esc 取消":"请选择填充或描边");
         ImGui::PopID();
     }
 };

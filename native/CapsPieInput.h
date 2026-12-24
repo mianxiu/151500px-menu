@@ -72,6 +72,7 @@ static void setHoldMode(bool enabled) {
     if(ImGui::GetCurrentContext())ImGui::ClearActiveID();
     pieStarted=0;pieAnimating=enabled;
     stopShapeEyedrop();
+    shapeMenuSurface.clear();
     ringAngleReady=false;shapeReturning=false;hoverReturnConfirmed=false;shapeHoverReady=false;shapeHoverBounds={};shapePanelOpen=shapeAutoExpanded=false;shapeModeBounds={};shapeModeRows={};
     shapeHoverEntry=shapeHoverMode=shapePressedEntry=-1;
     clipboardChoice={};

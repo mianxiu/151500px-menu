@@ -73,8 +73,13 @@ struct GlobalSettingsPanel {
                 }
             }
             if(!error.empty())ImGui::TextWrapped("%s",error.c_str());
+            const auto& io=ImGui::GetIO();
+            const bool enterSave=!pending && draft!=original && !ImGui::IsAnyItemActive() && !io.WantTextInput && !io.KeyMods &&
+                GImGui->OpenPopupStack.Size==1 &&
+                (ImGui::IsKeyPressed(ImGuiKey_Enter,false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter,false));
             ImGui::BeginDisabled(draft==original);
-            if(MenuControls::button("保存",scale)){
+            if(MenuControls::button("保存",scale) || enterSave){
+                if(enterSave)GImGui->NavActivateId=GImGui->NavActivateDownId=GImGui->NavActivatePressedId=0;
                 Json changes=Json::object();
                 for(const auto& [key,value]:draft.items())if(original.at(key)!=value)changes[key]=value;
                 if(changes.contains("shortcuts")){

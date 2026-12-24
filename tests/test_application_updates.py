@@ -921,4 +921,115 @@ class UpdateAsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(updater.snapshot()['phase'], 'ready')
             self.assertIn((updates.API_TAG + 'v0.4.120', ()), opened)
 
+    def test_replace_and_replace_directory_tolerate_stale_update_siblings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target_exe = root / '151500px-menu.exe'
+            target_exe.write_bytes(b'old-exe')
+            (root / '151500px-menu.exe.update-new').write_bytes(b'stale-tmp')
+            source_exe = root / 'candidate.exe'
+            source_exe.write_bytes(b'new-exe')
+            replace(source_exe, target_exe)
+            self.assertEqual(target_exe.read_bytes(), b'new-exe')
+
+            target_dir = root / '_internal'
+            target_dir.mkdir()
+            (target_dir / 'old.dll').write_bytes(b'old')
+            stale_old = root / '_internal.update-old'
+            stale_old.mkdir()
+            (stale_old / 'leftover.dll').write_bytes(b'leftover')
+            stale_new = root / '_internal.update-new'
+            stale_new.mkdir()
+            (stale_new / 'partial.dll').write_bytes(b'partial')
+            source_dir = root / 'stage_internal'
+            source_dir.mkdir()
+            (source_dir / 'new.dll').write_bytes(b'new')
+            replace_directory(source_dir, target_dir)
+            self.assertEqual((target_dir / 'new.dll').read_bytes(), b'new')
+            self.assertFalse((target_dir / 'old.dll').exists())
+            self.assertFalse(stale_old.exists())
+            self.assertFalse(stale_new.exists())
+
+    def test_stuck_installing_phase_recovers_on_startup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            job_id = uuid.uuid4().hex
+            job_dir = root / 'application-updates' / job_id
+            job_dir.mkdir(parents=True)
+            atomic_json(job_dir / 'job.json', {'new_version': '0.4.120'})
+            atomic_json(job_dir / 'result.json', {'phase': 'waiting', 'message': '等待退出'})
+            atomic_json(root / 'application-update.json', {
+                'auto_check': True, 'phase': 'installing', 'job': job_id,
+                'message': '正在退出后台', 'staged': {'folder': str(job_dir), 'version': '0.4.120', 'sha256': 'a' * 64},
+            })
+            # Case 1: New version IS running -> mark completed and drop staged.
+            upgraded = ApplicationUpdates(root, '0.4.120')
+            self.assertEqual(upgraded.snapshot()['phase'], 'completed')
+            self.assertNotIn('staged', upgraded.snapshot())
+            # Case 2: Old version restarted with dead helper -> mark error so user can retry.
+            atomic_json(root / 'application-update.json', {
+                'auto_check': True, 'phase': 'installing', 'job': job_id,
+                'message': '正在退出后台',
+            })
+            with patch.object(ApplicationUpdates, '_helper_alive', return_value=False):
+                recovered = ApplicationUpdates(root, '0.4.119')
+            self.assertEqual(recovered.snapshot()['phase'], 'error')
+            self.assertIn('未完成', recovered.snapshot()['message'])
+
+    def test_update_helper_launch_prefers_desktop_explorer_and_passes_open_control(self):
+        import backend.update_helper as helper
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / '151500px-menu.exe'
+            target.write_bytes(b'exe')
+            data = {'port': 15151, 'runtime': directory, 'headless': True, 'no_desktop': False, 'open_control': True}
+            with patch('backend.update_helper.launch_via_desktop_explorer', return_value=True) as explorer, \
+                 patch('backend.update_helper.subprocess.Popen') as popen:
+                proc = helper.launch(target, data)
+            explorer.assert_called_once()
+            self.assertIn('--open-control', explorer.call_args.args[1])
+            popen.assert_not_called()
+            self.assertIsInstance(proc, helper._DesktopLaunched)
+
+            with patch('backend.update_helper.launch_via_desktop_explorer', return_value=False), \
+                 patch('backend.update_helper.subprocess.Popen', return_value=Mock()) as popen, \
+                 patch.dict('os.environ', {'_MEIPASS2': 'stale', '_PYI_APPLICATION_HOME_DIR': 'stale'}):
+                helper.launch(target, data)
+            env = popen.call_args.kwargs['env']
+            self.assertEqual(env['PYINSTALLER_RESET_ENVIRONMENT'], '1')
+            self.assertNotIn('_MEIPASS2', env)
+            self.assertNotIn('_PYI_APPLICATION_HOME_DIR', env)
+
+    def test_apply_cleans_lingering_helpers_after_main_service_exits(self):
+        from backend.update_helper import apply
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            job_dir = runtime / 'application-updates' / uuid.uuid4().hex
+            job_dir.mkdir(parents=True)
+            app_dir = runtime / 'app'
+            app_dir.mkdir()
+            target = app_dir / '151500px-menu.exe'
+            target.write_bytes(b'old')
+            source = job_dir / '151500px-menu.exe'
+            source.write_bytes(b'new')
+            job = {
+                'id': job_dir.name, 'runtime': str(runtime), 'old_sha256': sha256(target),
+                'new_sha256': sha256(source), 'old_version': '0.4.119', 'new_version': '0.4.120',
+                'pids': [123], 'port': 15163, 'headless': True, 'no_desktop': True, 'open_control': True,
+            }
+            health = io.BytesIO(json.dumps({
+                'app': 'photoshop-menu', 'version': '0.4.120', 'executable': str(target), 'pid': 999, 'ready': True,
+            }).encode())
+            with patch('backend.update_helper.validate_job', return_value=(job, job_dir, target, source)), \
+                 patch('backend.update_helper.open_processes', return_value=(SimpleNamespace(CloseHandle=Mock()), [1])), \
+                 patch('backend.update_helper.wait_processes'), \
+                 patch('backend.update_helper.wait_for_app_processes', return_value=[456]) as wait_helpers, \
+                 patch('backend.update_helper.terminate_lingering_app_helpers', return_value=[456]) as kill_helpers, \
+                 patch('backend.update_helper.executable_version', return_value='0.4.120'), \
+                 patch('backend.update_helper.launch', return_value=SimpleNamespace(poll=lambda: None)), \
+                 patch('backend.update_helper.build_opener', return_value=SimpleNamespace(open=Mock(return_value=health))):
+                apply(job_dir / 'job.json')
+            wait_helpers.assert_called_once()
+            kill_helpers.assert_called_once()
+            self.assertEqual(json.loads((job_dir / 'result.json').read_text('utf-8'))['phase'], 'completed')
+
 

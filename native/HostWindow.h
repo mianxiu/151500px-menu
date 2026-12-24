@@ -827,6 +827,7 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         } else {
             shapeEditor.rememberChanges();
             stopShapeEyedrop();
+            shapeMenuSurface.clear();
             busyMenuWake=false;
             // Keep the composition surface attached while the HWND hides.
             // The next frame selects transparent pie or opaque regular mode.
@@ -881,6 +882,15 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
        (!ImGui::GetCurrentContext() || (!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId)))) {
         send("hide");
         return 0;
+    }
+    // Apply all Tab edits on unmodified Enter when not editing a text/number input or popup.
+    if(!gradientWindow && msg==WM_KEYDOWN && wp==VK_RETURN && (lp&0x40000000L)==0 &&
+       IsWindowVisible(hwnd) && holdMode && !menuTools.active &&
+       !(GetKeyState(VK_CONTROL)&0x8000) && !(GetKeyState(VK_MENU)&0x8000) &&
+       !(GetKeyState(VK_SHIFT)&0x8000) && !(GetKeyState(VK_LWIN)&0x8000) && !(GetKeyState(VK_RWIN)&0x8000) &&
+       ImGui::GetCurrentContext() && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput &&
+       !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId)) {
+        if(holdFinished || canvasShape.applyByEnter() || applyShapeByEnter())return 0;
     }
     queueButtonPosition(hwnd,msg,lp);
     if (ImGui_ImplWin32_WndProcHandler(hwnd,msg,wp,lp)) return true;

@@ -128,6 +128,7 @@ static std::string normalized(std::string value) {
 }
 static ImVec2 basicLabelExtent(int index);
 static float basicTextOffset();
+static void setOpacity(float opacity);
 #include "ShapeColorEditor.h"
 static void drawMenuRingBackground(ImDrawList* draw,ImVec2 center,float scale) {
     draw->AddCircle(center,15.5f*scale,tint(ImGuiCol_WindowBg),40,7*scale);

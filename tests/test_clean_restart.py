@@ -132,6 +132,8 @@ class CleanRestartDispatchTests(unittest.IsolatedAsyncioTestCase):
             app.desktop.hide.assert_called_once_with(restore=False)
             bridge.dismiss_pending.assert_awaited_once()
             self.assertTrue(app.restart_requested and app.restart_via_desktop and app.restart_clean)
+            from backend.manager_protocol import ACTIONS
+            self.assertIn('service.restart.clean', ACTIONS)
             await bridge.close()
 
 

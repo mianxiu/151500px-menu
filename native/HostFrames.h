@@ -142,9 +142,20 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 const bool heartbeat=GImGui->PlatformImeData.WantTextInput || shapeHoverWaiting ||
                     (menuToolsVisible() && menuTools.needsIdleTick()) ||
                     (gradientWindow && GetForegroundWindow()==window && ImGui::IsAnyItemActive());
-                const DWORD wake=MsgWaitForMultipleObjectsEx(0,nullptr,heartbeat?125:INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+                // While the Tab color editor is open and uncaptured, the pointer
+                // may enter the Photoshop canvas outside our popup HWND without
+                // delivering WM_MOUSEMOVE. Poll cursor eligibility at 16ms and
+                // only re-render when eyedropper state actually transitions.
+                const bool canvasSampleWatch=!gradientWindow && !shapeEyedropActive && shapeCanvasSampleEligible();
+                const DWORD timeout=canvasSampleWatch?16:(heartbeat?125:INFINITE);
+                const DWORD wake=MsgWaitForMultipleObjectsEx(0,nullptr,timeout,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
                 if(wake==WAIT_FAILED)throw std::runtime_error("Idle menu wait failed");
-                if(wake==WAIT_TIMEOUT)frameDirty=true;
+                if(wake==WAIT_TIMEOUT){
+                    if(canvasSampleWatch){
+                        syncShapeCanvasSample();
+                        if(heartbeat)frameDirty=true;
+                    }else frameDirty=true;
+                }
                 continue;
             }
             if (FAILED(device->GetDeviceRemovedReason()) || !hostSurface.target) {

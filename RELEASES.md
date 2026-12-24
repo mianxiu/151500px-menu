@@ -1,5 +1,28 @@
 # 发行记录
 
+## 0.4.764（UXP 0.3.268，目录版）
+
+- 新增回车（`Enter`／小键盘 `Enter`）应用所有 `Tab` 面板更改：在图层 `Tab` 颜色／渐变／图案／描边／单层与批量蒙版编辑器（含画布吸色激活状态下）、画布右键形状工具预设面板（紧凑纯色／图案与停靠渐变）及菜单内全局设置弹窗中，非文本编辑且无弹窗时按回车直接停止取色并提交全部更改（重复回车不会二次提交）。
+- 修复自动重启安装后台失效与残留状态卡死问题：
+  - 后台因应用更新退出时同步显式关闭 `text_plan` 工作进程并清理同目录残留原生组件（`MenuHost.exe`、`HotkeyHost.exe`、`ControlHost.exe`），更新助手在等待主进程退出后先等待并清理目标目录内的残留子进程，避免 `_internal` 或主程序被占用导致替换失败。
+  - 目录／主程序替换改用带随机后缀的临时名并自动清理旧 `.update-old`／`.update-new` 残留，避免杀毒软件短暂占用旧目录后永久阻断后续更新。
+  - 更新助手启动新版后台时优先通过桌面 Explorer（Medium IL）拉起，并在更新前管理窗口打开时透传 `--open-control` 自动重开管理窗口；清理 PyInstaller 继承环境变量，记录 `helper.log`／`helper-stderr.log` 诊断日志；后台重启时自动恢复停留在 `installing` 的卡死状态。
+  - 修复原生管理窗口中「彻底重启后台」（`service.restart.clean`）缺少协议白名单与断开预期标记的问题。
+- 修复 `Tab` 颜色面板自动吸色范围不准与闪烁问题：
+  - 将 `shapeMenuSurfaceHit` 改为基于上一帧最终实际绘制控件的已提交快照，彻底消除编辑态隐藏饼菜单后原中心区域与 `holdRows`/`labelRows` 产生的隐形死区及逐帧闪烁；移除原先过宽的 96px 跨控件走廊，仅保留真实相邻面板间的窄缝保护，并在 `WM_MOUSEMOVE` 离开画布时同步释放捕获。
+  - 穿透透明菜单检测底层画布时跳过 `OWL.ShadowView` 阴影窗与本进程辅助窗口，并补齐鼠标移出菜单窗口外（如 4K 缩放下画布左侧或从图层面板返回画布）时的 16ms 游标唤醒，使整个 Photoshop 画布均可可靠触发自动吸色（同时支持内联渐变色标吸色）。
+
+### 实测范围
+
+- 原生 `MenuHost.exe --self-test` 在正常优先级与双核低于正常优先级（`BelowNormal`）下均通过（新增覆盖编辑态隐藏饼菜单中心穿透、非编辑态中心命中、以及画布吸色态按 `Enter` 停止吸色并单次提交的回归测试）。
+- 66 项受影响 Python 单元测试（`test_application_updates`、`test_clean_restart`、`test_packaging`、`test_menu_ui_contract`）全部通过。
+- 在隔离目录完成真实冻结版 `0.4.763 → 0.4.764` 自动重启安装端到端验证（人为制造残留 `MenuHost.exe --glyph-outlines-daemon` 占用 `_internal` 与旧 `.update-old`/`.update-new` 临时目录）：`update-host.exe` 在 6 秒内清理残留进程、完成替换并启动 `0.4.764`，`/api/health` 返回 `version: 0.4.764`、`ready: true`，`result.json` 为 `completed`。
+- 本次构建在受限工作区沙箱内完成，未直接写入 `AppData\Local\PhotoshopMenu\app` 替换本机运行目录；实机 Photoshop 前台 `Tab` 吸色跨区移动、回车提交及经本机安装目录直接触发自动更新仍待在用户桌面会话中复验。
+
+### 安装
+
+本次更新仅涉及后台与 `MenuHost.exe`，已加载 `0.4.762` 及以上的 `InputContext.dll` 与 UXP `0.3.268` 时无需重启 Photoshop 即可更新后台。[手动下载后端 ZIP](https://github.com/mianxiu/151500px-menu/releases/download/v0.4.764/151500px-menu-Backend-0.4.764.zip)后，按[安装说明](https://github.com/mianxiu/151500px-menu/wiki/Installation)完整解压并保留同级 `_internal` 文件夹。
+
 ## 0.4.763（UXP 0.3.268，目录版）
 
 - 将独立字形轮廓组件 `GlyphOutlineHost.exe` 合并为 `MenuHost.exe` 的 `--glyph-outlines`／`--glyph-outlines-daemon` 子命令（复用已有的 DirectWrite／Direct2D 与 JSON 运行库，`MenuHost.exe` 仅增加约 67 KB，移除约 1.25 MB 独立可执行文件），减少组件数量与重复静态库。

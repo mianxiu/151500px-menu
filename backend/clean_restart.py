@@ -20,7 +20,8 @@ TRANSIENT_UXP_READ_FILES = (
     'input-tool-response.json',
 )
 
-OWNED_HELPER_NAMES = frozenset(('menuhost.exe', 'hotkeyhost.exe'))
+OWNED_HELPER_NAMES = frozenset(('menuhost.exe', 'hotkeyhost.exe', 'controlhost.exe'))
+APP_EXECUTABLE_NAMES = frozenset(('151500px-menu.exe', 'photoshopmenu.exe'))
 
 
 def _unlink_quiet(path):
@@ -107,13 +108,13 @@ def cleanup_transient_state(runtime, uxp_storage=None, *, has_pending_write=Fals
     }
 
 
-def terminate_lingering_app_helpers(app_dir, *, exclude_pids=(), wait_seconds=1.5):
-    """Terminate only verified lingering MenuHost.exe / HotkeyHost.exe processes
-    whose executable resides strictly inside app_dir."""
+def _find_app_process_pids(app_dir, *, exclude_pids=(), allowed_names=OWNED_HELPER_NAMES):
+    """Return PIDs of live processes whose executable resides strictly inside app_dir."""
     if os.name != 'nt' or not app_dir:
         return []
     root = Path(app_dir).resolve()
     excluded = {os.getpid(), *(int(p) for p in exclude_pids if p)}
+    names = frozenset(n.lower() for n in allowed_names)
 
     class PROCESSENTRY32W(ctypes.Structure):
         _fields_ = [
@@ -140,10 +141,6 @@ def terminate_lingering_app_helpers(app_dir, *, exclude_pids=(), wait_seconds=1.
     kernel.OpenProcess.restype = W.HANDLE
     kernel.QueryFullProcessImageNameW.argtypes = (W.HANDLE, W.DWORD, W.LPWSTR, ctypes.POINTER(W.DWORD))
     kernel.QueryFullProcessImageNameW.restype = W.BOOL
-    kernel.TerminateProcess.argtypes = (W.HANDLE, W.UINT)
-    kernel.TerminateProcess.restype = W.BOOL
-    kernel.WaitForSingleObject.argtypes = (W.HANDLE, W.DWORD)
-    kernel.WaitForSingleObject.restype = W.DWORD
     kernel.CloseHandle.argtypes = (W.HANDLE,)
 
     snap = kernel.CreateToolhelp32Snapshot(0x00000002, 0)
@@ -156,11 +153,69 @@ def terminate_lingering_app_helpers(app_dir, *, exclude_pids=(), wait_seconds=1.
         ok = kernel.Process32FirstW(snap, ctypes.byref(entry))
         while ok:
             pid = int(entry.th32ProcessID)
-            if pid not in excluded and entry.szExeFile.lower() in OWNED_HELPER_NAMES:
+            if pid not in excluded and entry.szExeFile.lower() in names:
                 candidates.append(pid)
             ok = kernel.Process32NextW(snap, ctypes.byref(entry))
     finally:
         kernel.CloseHandle(snap)
+
+    matched = []
+    for pid in candidates:
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            continue
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = W.DWORD(len(buf))
+            if not kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                continue
+            exe_path = Path(buf.value).resolve()
+            if exe_path.name.lower() not in names:
+                continue
+            try:
+                exe_path.relative_to(root)
+            except ValueError:
+                continue
+            matched.append(pid)
+        except OSError:
+            continue
+        finally:
+            kernel.CloseHandle(handle)
+    return matched
+
+
+def wait_for_app_processes(app_dir, *, exclude_pids=(), timeout=3.0, include_exe_names=()):
+    """Wait briefly for child helpers/workers inside app_dir to exit on their own."""
+    allowed = OWNED_HELPER_NAMES | frozenset(n.lower() for n in include_exe_names)
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    remaining = _find_app_process_pids(app_dir, exclude_pids=exclude_pids, allowed_names=allowed)
+    while remaining and time.monotonic() < deadline:
+        time.sleep(0.1)
+        remaining = _find_app_process_pids(app_dir, exclude_pids=exclude_pids, allowed_names=allowed)
+    return remaining
+
+
+def terminate_lingering_app_helpers(app_dir, *, exclude_pids=(), wait_seconds=1.5, include_exe_names=()):
+    """Terminate only verified lingering helper/worker processes whose executable
+    resides strictly inside app_dir."""
+    if os.name != 'nt' or not app_dir:
+        return []
+    root = Path(app_dir).resolve()
+    allowed = OWNED_HELPER_NAMES | frozenset(n.lower() for n in include_exe_names)
+    candidates = _find_app_process_pids(root, exclude_pids=exclude_pids, allowed_names=allowed)
+    if not candidates:
+        return []
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = (W.DWORD, W.BOOL, W.DWORD)
+    kernel.OpenProcess.restype = W.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = (W.HANDLE, W.DWORD, W.LPWSTR, ctypes.POINTER(W.DWORD))
+    kernel.QueryFullProcessImageNameW.restype = W.BOOL
+    kernel.TerminateProcess.argtypes = (W.HANDLE, W.UINT)
+    kernel.TerminateProcess.restype = W.BOOL
+    kernel.WaitForSingleObject.argtypes = (W.HANDLE, W.DWORD)
+    kernel.WaitForSingleObject.restype = W.DWORD
+    kernel.CloseHandle.argtypes = (W.HANDLE,)
 
     terminated = []
     # PROCESS_TERMINATE (0x0001) | SYNCHRONIZE (0x00100000) | PROCESS_QUERY_LIMITED_INFORMATION (0x1000)
@@ -176,7 +231,7 @@ def terminate_lingering_app_helpers(app_dir, *, exclude_pids=(), wait_seconds=1.
             if not kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
                 continue
             exe_path = Path(buf.value).resolve()
-            if exe_path.name.lower() not in OWNED_HELPER_NAMES:
+            if exe_path.name.lower() not in allowed:
                 continue
             try:
                 exe_path.relative_to(root)

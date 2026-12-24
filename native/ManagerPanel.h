@@ -339,7 +339,8 @@ class Panel {
         if(action=="package.preview" || action=="plugin.download")rememberPackage(data);
         if(action=="logs.read")logText=text(valueAt(data,{"text"}));
         if(action=="service.quit" || action=="service.restart" || action=="service.restart.desktop" ||
-           action=="application.update.install" || (action=="recovery.force" && yes(valueAt(data,{"restarting"}))))
+           action=="service.restart.clean" || action=="application.update.install" ||
+           (action=="recovery.force" && yes(valueAt(data,{"restarting"}))))
             expectingDisconnect=true;
         if(action=="photoshop.com.status"){
             comVersions.clear();

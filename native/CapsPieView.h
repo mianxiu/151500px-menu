@@ -910,6 +910,43 @@ static void drawPie() {
     const bool showTip=!pieAnimating && !holdFinished && !inputFocused && !ImGui::IsAnyItemActive() && (ownEditorTip || canExecute());
     const int displayed=!preview.empty()?(showTip?tipAction:-1):hoverTip.update(tipAction,tipFamily(tipAction),GetTickCount64(),tipGapAt(hoverTip.shown,cursor),showTip);
     if(displayed>=0)drawActionTip(displayed);else tipVisual.reset();
+    // Commit ONLY controls that are actually visible on this frame so canvas
+    // eyedropping matches the rendered UI with zero ghost/corridor dead zones.
+    shapeMenuSurface.clear();
+    const LONG surfacePad=LONG(std::ceil(2*scale));
+    const LONG seamGap=LONG(std::ceil((menuPanelGap+quickGroupGap+2)*scale));
+    shapeMenuSurface.addRect(shapeEditor.channelBounds,surfacePad);
+    shapeMenuSurface.addRect(shapeEditor.bounds,surfacePad);
+    shapeMenuSurface.addRect(shapeEditor.maskBounds,surfacePad);
+    shapeMenuSurface.addRect(shapeModeBounds,surfacePad);
+    shapeMenuSurface.addRect(gradientPasteBounds,surfacePad);
+    shapeMenuSurface.addRect(settingsButtonBounds,surfacePad);
+    shapeMenuSurface.addHSeam(shapeModeBounds,shapeEditor.bounds,seamGap,surfacePad);
+    shapeMenuSurface.addHSeam(shapeEditor.channelBounds,shapeEditor.bounds,seamGap,surfacePad);
+    shapeMenuSurface.addVSeam(shapeEditor.channelBounds,shapeModeBounds,seamGap,surfacePad);
+    shapeMenuSurface.addVSeam(shapeEditor.bounds,shapeEditor.maskBounds,seamGap,surfacePad);
+    if(!editing){
+        shapeMenuSurface.addRect(toolRow,surfacePad);
+        shapeMenuSurface.addRect(tableToolRow,surfacePad);
+        shapeMenuSurface.addRect(newTextToolRow,surfacePad);
+        shapeMenuSurface.addRect(gradientMapToolRow,surfacePad);
+        shapeMenuSurface.addRect(gradientStyleGroup,surfacePad);
+        for(const auto& r:holdRows)shapeMenuSurface.addRect(r,surfacePad);
+        for(const auto& r:labelRows)shapeMenuSurface.addRect(r,surfacePad);
+        for(const auto& r:quickRows)shapeMenuSurface.addRect(r,surfacePad);
+        for(const auto& r:capsRows)shapeMenuSurface.addRect(r,surfacePad);
+        for(const auto& r:shapeToolRows)shapeMenuSurface.addRect(r,surfacePad);
+        shapeMenuSurface.addVSeam(shapeEditor.bounds,capsRows[10],seamGap,surfacePad);
+        shapeMenuSurface.addHSeam(shapeEditor.maskBounds,capsRows[10],seamGap,surfacePad);
+        const auto titleSize=ImGui::CalcTextSize(panelTitle());
+        const float titleX=roundf(captionX(titleSize.x)),titleY=roundf(pieCenter.y-40*scale);
+        shapeMenuSurface.addRect({LONG(titleX),LONG(titleY),LONG(std::ceil(titleX+titleSize.x)),LONG(std::ceil(titleY+titleSize.y))},surfacePad);
+    }
+    if(!editing || previewWorking){
+        shapeMenuSurface.ringVisible=true;
+        shapeMenuSurface.ringCenter=pieCenter;
+        shapeMenuSurface.ringRadius=19.f*scale+float(surfacePad);
+    }
     syncShapeCanvasSample();
 }
 static void drawBusyFeedback() {

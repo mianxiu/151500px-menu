@@ -10,9 +10,73 @@ import subprocess
 import sys
 import time
 from urllib.request import build_opener, ProxyHandler
+import uuid
 from .application_updates import HASH, directory_sha256, executable_version, sha256, version
+from .clean_restart import terminate_lingering_app_helpers, wait_for_app_processes
 from .paths import system_dll_search
+from .process_integrity import launch_via_desktop_explorer
 from .settings import atomic_json
+
+
+def _clean_env():
+    env = {k: v for k, v in os.environ.items() if k != '_MEIPASS2' and not k.startswith('_PYI_')}
+    env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    return env
+
+
+def _target_running(target):
+    if os.name != 'nt':
+        return False
+    target = Path(target).resolve()
+    from .clean_restart import _find_app_process_pids
+    return bool(_find_app_process_pids(target.parent, exclude_pids=(os.getpid(),), allowed_names=(target.name.lower(),)))
+
+
+class _DesktopLaunched:
+    """Monitor handle for a target launched asynchronously via Desktop Explorer."""
+    def __init__(self, target, grace_seconds=8.0):
+        self.target = Path(target).resolve()
+        self.started_at = time.monotonic()
+        self.grace_seconds = float(grace_seconds)
+
+    def poll(self):
+        if _target_running(self.target):
+            return None
+        if time.monotonic() - self.started_at < self.grace_seconds:
+            return None
+        return 1
+
+
+def _cleanup_stale_siblings(target_dir, prefix):
+    """Best-effort cleanup of leftover .update-old/.update-new siblings when target exists."""
+    parent = Path(target_dir).parent
+    if not parent.is_dir():
+        return
+    for entry in list(parent.iterdir()):
+        if not entry.name.startswith(prefix):
+            continue
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _rmtree_retry(path, attempts=10, delay=0.15):
+    path = Path(path)
+    for idx in range(attempts):
+        if not path.exists():
+            return True
+        try:
+            shutil.rmtree(path)
+            return True
+        except OSError:
+            if idx + 1 < attempts:
+                time.sleep(delay)
+    shutil.rmtree(path, ignore_errors=True)
+    return not path.exists()
 
 
 def validate_job(path, executable):
@@ -33,6 +97,7 @@ def validate_job(path, executable):
         raise ValueError('更新进程无效')
     if type(data['port']) is not int or not 1<=data['port']<=65535:raise ValueError('更新端口无效')
     if any(type(data[name]) is not bool for name in ('headless','no_desktop')):raise ValueError('启动选项无效')
+    if 'open_control' in data and type(data['open_control']) is not bool:raise ValueError('启动选项无效')
     source=folder/'151500px-menu.exe'
     if sha256(source)!=data['new_sha256'] or executable_version(source)!=data['new_version']:
         raise ValueError('新应用文件校验失败')
@@ -82,50 +147,64 @@ def wait_processes(kernel, handles, seconds=45):
 
 
 def replace(source, target):
-    temporary=target.with_name(target.name+'.update-new')
-    if temporary.exists():raise RuntimeError('已有待处理的更新临时文件，请检查后再更新')
-    shutil.copy2(source,temporary)
+    target = Path(target)
+    if target.exists():
+        _cleanup_stale_siblings(target, target.name + '.update-new')
+    temporary = target.with_name(f'{target.name}.update-new-{uuid.uuid4().hex[:8]}')
+    shutil.copy2(source, temporary)
     try:
-        if sha256(temporary)!=sha256(source):raise ValueError('复制应用校验失败')
-        deadline=time.monotonic()+15
+        if sha256(temporary) != sha256(source):
+            raise ValueError('复制应用校验失败')
+        deadline = time.monotonic() + 20
         while True:
-            try:os.replace(temporary,target);return
+            try:
+                os.replace(temporary, target)
+                return
             except PermissionError:
-                if time.monotonic()>=deadline:raise
+                if time.monotonic() >= deadline:
+                    raise
                 time.sleep(.1)
-    finally:temporary.unlink(missing_ok=True)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def replace_directory(source_dir, target_dir):
-    source_dir=Path(source_dir);target_dir=Path(target_dir)
-    temp_new=target_dir.with_name(target_dir.name+'.update-new')
-    temp_old=target_dir.with_name(target_dir.name+'.update-old')
-    if temp_new.exists() or temp_old.exists():
-        raise RuntimeError('已有待处理的目录更新临时文件，请检查后再更新')
-    expected_sha=directory_sha256(source_dir)
-    shutil.copytree(source_dir,temp_new)
-    moved_old=False
+    source_dir = Path(source_dir); target_dir = Path(target_dir)
+    if target_dir.exists():
+        _cleanup_stale_siblings(target_dir, target_dir.name + '.update-new')
+        _cleanup_stale_siblings(target_dir, target_dir.name + '.update-old')
+    token = uuid.uuid4().hex[:8]
+    temp_new = target_dir.with_name(f'{target_dir.name}.update-new-{token}')
+    temp_old = target_dir.with_name(f'{target_dir.name}.update-old-{token}')
+    expected_sha = directory_sha256(source_dir)
+    shutil.copytree(source_dir, temp_new)
+    moved_old = False
     try:
-        if directory_sha256(temp_new)!=expected_sha:raise ValueError('复制运行目录校验失败')
-        deadline=time.monotonic()+15
+        if directory_sha256(temp_new) != expected_sha:
+            raise ValueError('复制运行目录校验失败')
+        deadline = time.monotonic() + 20
         while True:
             try:
                 if target_dir.exists() and not moved_old:
-                    os.rename(target_dir,temp_old);moved_old=True
-                os.rename(temp_new,target_dir)
+                    os.rename(target_dir, temp_old); moved_old = True
+                os.rename(temp_new, target_dir)
                 break
             except PermissionError:
-                if time.monotonic()>=deadline:raise
+                if time.monotonic() >= deadline:
+                    raise
                 time.sleep(.1)
         if moved_old and temp_old.exists():
-            shutil.rmtree(temp_old,ignore_errors=True)
+            _rmtree_retry(temp_old)
     except Exception:
         if moved_old and temp_old.exists() and not target_dir.exists():
-            try:os.rename(temp_old,target_dir)
-            except OSError:pass
+            try:
+                os.rename(temp_old, target_dir)
+            except OSError:
+                pass
         raise
     finally:
-        if temp_new.exists():shutil.rmtree(temp_new,ignore_errors=True)
+        if temp_new.exists():
+            _rmtree_retry(temp_new)
 
 
 def update_receipt(runtime, target, old_hash, new_hash, new_version):
@@ -140,9 +219,14 @@ def launch(target, data):
     command=[str(target),'--port',str(data['port']),'--data-dir',data['runtime']]
     if data['headless']:command.append('--headless')
     if data['no_desktop']:command.append('--no-desktop')
+    if data.get('open_control'):command.append('--open-control')
+    if os.name=='nt' and not data['no_desktop']:
+        with system_dll_search():
+            if launch_via_desktop_explorer(target,subprocess.list2cmdline(command[1:]),target.parent):
+                return _DesktopLaunched(target)
     with system_dll_search():
         return subprocess.Popen(command,cwd=str(target.parent),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,env={**os.environ,'PYINSTALLER_RESET_ENVIRONMENT':'1'},
+                                stderr=subprocess.DEVNULL,env=_clean_env(),
                                 creationflags=subprocess.CREATE_NO_WINDOW)
 
 
@@ -152,8 +236,16 @@ def health_matches(health, target, expected):
 
 
 def apply(path):
-    folder=Path(path).resolve().parent;handles=[];kernel=None;changed=False;process=None;old_exited=False
-    def report(phase,message,**extra):atomic_json(folder/'result.json',{'phase':phase,'message':message,**extra})
+    folder=Path(path).resolve().parent;handles=[];kernel=None;changed=False;process=None;old_exited=False;data=None
+    def log_note(text):
+        try:
+            with (folder/'helper.log').open('a',encoding='utf-8') as stream:
+                stream.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {text}\n')
+        except OSError:
+            pass
+    def report(phase,message,**extra):
+        log_note(f'[{phase}] {message}')
+        atomic_json(folder/'result.json',{'phase':phase,'message':message,**extra})
     try:
         data,folder,target,source=validate_job(path,sys.executable)
         kernel,handles=open_processes(data['pids'],target)
@@ -161,6 +253,15 @@ def apply(path):
         atomic_json(folder/'helper-ready.json',{'id':data['id'],'ready':True})
         wait_processes(kernel,handles)
         old_exited=True
+        # Release file locks from any child helper/worker processes strictly inside
+        # target.parent (MenuHost, HotkeyHost, ControlHost, text/COM workers) after
+        # the old main backend has exited. Never touch Photoshop or this updater.
+        remaining=wait_for_app_processes(target.parent,exclude_pids=(os.getpid(),),timeout=3.0,
+                                         include_exe_names=(target.name.lower(),))
+        if remaining:
+            killed=terminate_lingering_app_helpers(target.parent,exclude_pids=(os.getpid(),),wait_seconds=2.0,
+                                                   include_exe_names=(target.name.lower(),))
+            log_note(f'cleaned lingering target processes remaining={remaining} killed={killed}')
         if sha256(target)!=data['old_sha256']:raise ValueError('运行入口在等待期间已改变，未安装更新')
         if sha256(source)!=data['new_sha256'] or executable_version(source)!=data['new_version']:
             raise ValueError('暂存应用在等待期间已改变，未安装更新')
@@ -195,6 +296,7 @@ def apply(path):
             time.sleep(.5)
         raise RuntimeError('新后台尚未确认启动及桌面组件就绪，检查更新记录；不会强制结束进程')
     except Exception as error:
+        log_note(f'exception: {type(error).__name__}: {error}')
         if not (folder/'helper-ready.json').exists():
             atomic_json(folder/'helper-ready.json',{'id':folder.name,'ready':False,'error':str(error)[:600]})
         # Restore only when the new entry is not running. Never force-stop it.
@@ -209,7 +311,7 @@ def apply(path):
                     if backup_internal.is_dir():
                         replace_directory(backup_internal,target_internal)
                     elif target_internal.exists():
-                        shutil.rmtree(target_internal)
+                        _rmtree_retry(target_internal)
                 saved=folder/'previous-offline-install.json'
                 if saved.exists():shutil.copy2(saved,Path(data['runtime'])/'offline-install.json')
                 launch(target,data)

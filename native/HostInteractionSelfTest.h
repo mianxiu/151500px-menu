@@ -3375,12 +3375,26 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     if(!beginShapeEyedrop())throw std::runtime_error("Eyedropper did not arm");
     // Transparent space inside the menu window must NOT count as a menu surface,
     // so auto canvas sampling works right up to the visible color panel edge.
+    // While in exclusive/dirty editing mode (pie hidden), the former pie center
+    // must NOT remain an invisible dead zone.
     const POINT panelInside{(shapeEditor.bounds.left+shapeEditor.bounds.right)/2,(shapeEditor.bounds.top+shapeEditor.bounds.bottom)/2};
     const POINT pieInside{LONG(pieCenter.x),LONG(pieCenter.y)};
     RECT menuWinRect{};GetWindowRect(window,&menuWinRect);
     const POINT glassCorner{menuWinRect.left+4,menuWinRect.bottom-4};
-    if(!shapeMenuSurfaceHit(panelInside) || !shapeMenuSurfaceHit(pieInside) || shapeMenuSurfaceHit(glassCorner))
-        throw std::runtime_error("shapeMenuSurfaceHit misclassified visible controls vs transparent backdrop");
+    if(!shapeMenuSurfaceHit(panelInside) || shapeMenuSurfaceHit(pieInside) || shapeMenuSurfaceHit(glassCorner))
+        throw std::runtime_error("shapeMenuSurfaceHit misclassified visible controls vs hidden pie/transparent backdrop");
+    {
+        // When the pie is visible (auto-expanded, clean), both the color panel
+        // and the visible pie center ring must register as menu surfaces, while
+        // transparent glass outside them remains open for canvas sampling.
+        const bool savedAuto=shapeAutoExpanded,savedDirty=shapeEditor.dirty,savedPreview=maskPreviewStarted;
+        shapeAutoExpanded=true;shapeEditor.dirty=false;maskPreviewStarted=false;
+        numberFrame(ImGuiKey_None,false);
+        if(!shapeMenuSurfaceHit(panelInside) || !shapeMenuSurfaceHit(pieInside) || shapeMenuSurfaceHit(glassCorner))
+            throw std::runtime_error("shapeMenuSurfaceHit lost visible pie center or misclassified transparent backdrop");
+        shapeAutoExpanded=savedAuto;shapeEditor.dirty=savedDirty;maskPreviewStarted=savedPreview;
+        numberFrame(ImGuiKey_None,false);
+    }
     {
         // Failed mask.preview must clear lastPreview, degrade livePreview to draft-only,
         // and surface interactionError without corrupting taskFailed/taskHasResult.
@@ -3450,6 +3464,23 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     procedure(window,WM_APP+22,0,0);procedure(window,WM_APP+22,0,0);
     if(!holdFinished || testedActions.size()!=localActions+1 || testedShapePaint!=localDraft || testedMaskEvents.size()!=localEvents)
         throw std::runtime_error("Local draft explicit confirmation did not submit exactly once");
+    // Enter applies all Tab color/mask edits, including when canvas eyedropping is armed.
+    taskBusy=busyFeedback=false;allowed=capable=true;
+    shapeEditor.prepare(localCollapse);setHoldMode(true);expandCurrentShapeFill();numberFrame(ImGuiKey_None,false);
+    shapeEditor.current()["rgb"]={12,96,210};shapeEditor.changed();numberFrame(ImGuiKey_None,false);
+    if(!beginShapeEyedrop())throw std::runtime_error("Eyedropper did not arm before Enter apply test");
+    shapeCanvasSample=true;
+    const auto enterActions=testedActions.size();const auto enterDraft=shapeEditor.draft;
+    const bool enterWasVisible=IsWindowVisible(window)!=FALSE;
+    if(!enterWasVisible)ShowWindow(window,SW_SHOWNOACTIVATE);
+    if(procedure(window,WM_KEYDOWN,VK_RETURN,0)!=0 || !holdFinished || shapeEyedropActive ||
+       testedActions.size()!=enterActions+1 || testedShapePaint!=enterDraft)
+        throw std::runtime_error("Enter key did not stop eyedropper and apply Tab shape changes");
+    procedure(window,WM_KEYUP,VK_RETURN,0);
+    if(procedure(window,WM_KEYDOWN,VK_RETURN,0)!=0 || testedActions.size()!=enterActions+1)
+        throw std::runtime_error("Second Enter key double-submitted Tab shape changes");
+    procedure(window,WM_KEYUP,VK_RETURN,0);
+    if(!enterWasVisible)ShowWindow(window,SW_HIDE);
     taskBusy=busyFeedback=false;allowed=capable=true;shapeEditor.prepare(shapeFixture);setHoldMode(true);
     shapePanelOpen=true;numberFrame(ImGuiKey_None,false);
     std::cout<<"Screen eyedropper and hover regression passed: neutral corridor, drag release hold, actual desktop pixel, WndProc consumed icon click, cancel/stale/failed read rejection\n";

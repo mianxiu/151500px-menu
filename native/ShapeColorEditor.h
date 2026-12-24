@@ -524,68 +524,72 @@ static bool beginShapeEyedrop() {
 static bool applyShapeSample(COLORREF pixel) {
     const bool valid=shapeEyedropActive && pixel!=CLR_INVALID && shapeEyedropAllowed() && menuEpoch==shapeEyedropEpoch &&
         shapeEditor.channel==shapeEyedropChannel && shapeEditor.stop==shapeEyedropStop && shapeEditor.draft.value("revision",std::string())==shapeEyedropRevision;
-    // Keep the canvas capture between solid samples. Releasing it on every
+    // Keep the canvas capture between canvas samples. Releasing it on every
     // mouse-up lets Photoshop briefly replace the pipette and take the next click.
-    const bool continuous=valid && shapeCanvasSample && shapeEditor.current().value("kind","")=="solid";
+    const auto kind=shapeEditor.current().value("kind","");
+    const bool continuous=valid && shapeCanvasSample && (kind=="solid" || (kind=="gradient" && !shapeEditor.gradients[shapeEditor.channel].editingOpacity()));
     if(continuous)shapeEyedropDown=false;
     else stopShapeEyedrop();
     if(!valid)return false;
-    auto& p=shapeEditor.current();const auto kind=p.value("kind","");
     if(kind!="solid" && kind!="gradient")return false;
     shapeEditor.setRgb(Json::array({GetRValue(pixel),GetGValue(pixel),GetBValue(pixel)}));
     return true;
 }
+static bool shapeEnterApplyAllowed() {
+    return shapeEditor.ready() && !pieAnimating && !holdFinished && !gradientLaunching &&
+        !shapeEyedropDown && !shapeEditor.gradientDragging &&
+        (shapeEditor.valid() || (!shapeEditor.dirty && !maskPreviewStarted));
+}
+static bool applyShapeByEnter() {
+    if(!shapeEnterApplyAllowed())return false;
+    stopShapeEyedrop();
+    commitShapeDraft();
+    holdFinished=true;pieReady=false;setOpacity(0.f);
+    return true;
+}
 static RECT settingsButtonBounds{};
-// True when `at` lies over any visible menu/panel control (or tight internal
-// corridor between adjacent controls) of our overlay window.
+// Committed snapshot of ONLY the controls actually rendered on screen in the
+// last completed pie frame. Reading this snapshot avoids mid-frame races where
+// holdRows/labelRows are briefly populated before `if (editing)` clears them.
+struct ShapeMenuSurface {
+    std::vector<RECT> rects;
+    bool ringVisible=false;
+    ImVec2 ringCenter{};
+    float ringRadius=0.f;
+    void clear(){rects.clear();ringVisible=false;ringRadius=0.f;}
+    void addRect(const RECT& r,LONG margin=0){
+        if(IsRectEmpty(&r))return;
+        rects.push_back({r.left-margin,r.top-margin,r.right+margin,r.bottom+margin});
+    }
+    void addHSeam(const RECT& a,const RECT& b,LONG maxGap,LONG pad){
+        if(IsRectEmpty(&a) || IsRectEmpty(&b))return;
+        const LONG gapLeft=std::min(a.right,b.right),gapRight=std::max(a.left,b.left);
+        if(gapRight<=gapLeft || gapRight-gapLeft>maxGap)return;
+        const LONG top=std::max(a.top,b.top),bottom=std::min(a.bottom,b.bottom);
+        if(bottom<=top)return;
+        rects.push_back({gapLeft-pad,top-pad,gapRight+pad,bottom+pad});
+    }
+    void addVSeam(const RECT& a,const RECT& b,LONG maxGap,LONG pad){
+        if(IsRectEmpty(&a) || IsRectEmpty(&b))return;
+        const LONG gapTop=std::min(a.bottom,b.bottom),gapBottom=std::max(a.top,b.top);
+        if(gapBottom<=gapTop || gapBottom-gapTop>maxGap)return;
+        const LONG left=std::max(a.left,b.left),right=std::min(a.right,b.right);
+        if(right<=left)return;
+        rects.push_back({left-pad,gapTop-pad,right+pad,gapBottom+pad});
+    }
+    bool hit(POINT at) const {
+        for(const auto& box:rects)if(PtInRect(&box,at))return true;
+        if(ringVisible && ringRadius>0.f){
+            const double dx=double(at.x)-ringCenter.x,dy=double(at.y)-ringCenter.y;
+            if(dx*dx+dy*dy<=double(ringRadius)*double(ringRadius))return true;
+        }
+        return false;
+    }
+};
+static ShapeMenuSurface shapeMenuSurface;
 static bool shapeMenuSurfaceHit(POINT at){
     if(ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId))return true;
-    const LONG pad=LONG(std::ceil(6*scale));
-    auto rectHit=[&](const RECT& r,LONG margin=0){
-        if(IsRectEmpty(&r))return false;
-        const RECT box{r.left-margin,r.top-margin,r.right+margin,r.bottom+margin};
-        return PtInRect(&box,at)!=FALSE;
-    };
-    auto hBridge=[&](const RECT& a,const RECT& b,LONG maxGap){
-        if(IsRectEmpty(&a) || IsRectEmpty(&b))return false;
-        const LONG gapLeft=std::min(a.right,b.right),gapRight=std::max(a.left,b.left);
-        if(gapRight<=gapLeft || gapRight-gapLeft>maxGap)return false;
-        const RECT box{gapLeft-pad,std::min(a.top,b.top)-pad,gapRight+pad,std::max(a.bottom,b.bottom)+pad};
-        return PtInRect(&box,at)!=FALSE;
-    };
-    auto vBridge=[&](const RECT& a,const RECT& b,LONG maxGap){
-        if(IsRectEmpty(&a) || IsRectEmpty(&b))return false;
-        const LONG gapTop=std::min(a.bottom,b.bottom),gapBottom=std::max(a.top,b.top);
-        if(gapBottom<=gapTop || gapBottom-gapTop>maxGap)return false;
-        const RECT box{std::min(a.left,b.left)-pad,gapTop-pad,std::max(a.right,b.right)+pad,gapBottom+pad};
-        return PtInRect(&box,at)!=FALSE;
-    };
-    if(rectHit(shapeEditor.channelBounds,pad) || rectHit(shapeEditor.bounds,pad) ||
-       rectHit(shapeEditor.maskBounds,pad) || rectHit(shapeModeBounds,pad) ||
-       rectHit(gradientPasteBounds,pad) || rectHit(settingsButtonBounds,pad))return true;
-    if(rectHit(toolRow,pad) || rectHit(tableToolRow,pad) || rectHit(newTextToolRow,pad) ||
-       rectHit(gradientMapToolRow,pad) || rectHit(gradientStyleGroup,pad))return true;
-    for(const auto& r:holdRows)if(rectHit(r,pad))return true;
-    for(const auto& r:labelRows)if(rectHit(r,pad))return true;
-    for(const auto& r:quickRows)if(rectHit(r,pad))return true;
-    for(const auto& r:capsRows)if(rectHit(r,pad))return true;
-    for(const auto& r:shapeToolRows)if(rectHit(r,pad))return true;
-    const double dx=double(at.x)-pieCenter.x,dy=double(at.y)-pieCenter.y;
-    if(dx*dx+dy*dy<=double(44*scale)*double(44*scale))return true;
-    const RECT centreHeading{LONG(pieCenter.x-44*scale),LONG(pieCenter.y-46*scale),LONG(pieCenter.x+44*scale),LONG(pieCenter.y+24*scale)};
-    if(PtInRect(&centreHeading,at))return true;
-    // Preserve internal corridors between adjacent menu/editor panels so crossing
-    // from the pie/quick controls to the color panel, mask sliders, or Smart
-    // Object button never triggers canvas sampling.
-    const LONG hCorridor=LONG(std::ceil(96*scale));
-    const LONG vCorridor=LONG(std::ceil(32*scale));
-    if(hBridge(shapeModeBounds,shapeEditor.bounds,hCorridor) ||
-       hBridge(shapeEditor.channelBounds,shapeEditor.bounds,hCorridor))return true;
-    for(const auto& r:quickRows)if(hBridge(r,shapeEditor.bounds,hCorridor))return true;
-    if(vBridge(shapeEditor.bounds,shapeEditor.maskBounds,vCorridor) ||
-       vBridge(shapeEditor.bounds,capsRows[10],vCorridor) ||
-       hBridge(shapeEditor.maskBounds,capsRows[10],vCorridor))return true;
-    return false;
+    return shapeMenuSurface.hit(at);
 }
 static HWND shapeDeepestChildAt(HWND root,POINT screenAt){
     HWND current=root;
@@ -599,9 +603,14 @@ static HWND shapeDeepestChildAt(HWND root,POINT screenAt){
     return current;
 }
 static HWND shapeWindowUnderMenu(POINT at,HWND owner){
+    const DWORD selfPid=GetCurrentProcessId();
     for(HWND top=GetWindow(window,GW_HWNDNEXT);top;top=GetWindow(top,GW_HWNDNEXT)){
         if(!IsWindowVisible(top) || IsIconic(top))continue;
         if(GetWindowLongPtrW(top,GWL_EXSTYLE)&WS_EX_TRANSPARENT)continue;
+        DWORD topPid=0;
+        GetWindowThreadProcessId(top,&topPid);
+        if(topPid==selfPid)continue;
+        if(GradientNavigation::windowClass(top,L"OWL.ShadowView"))continue;
         DWORD cloaked=0;
         if(SUCCEEDED(DwmGetWindowAttribute(top,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked)continue;
         RECT bounds{};
@@ -642,6 +651,16 @@ static bool shapeCanvasRedrawing(POINT at){
 static void pickShapeScreenPixel(POINT at){
     if(!applyShapeSample(readScreenSample(at)))notice="屏幕取色失败，请重试";
 }
+static bool shapeCanvasSampleEligible(){
+    if(pieAnimating || gradientLaunching || !shapePanelVisible() || shapeEditor.batchMask ||
+       shapeEditor.nativePaint() || ImGui::IsAnyItemActive() || ImGui::IsAnyMouseDown() ||
+       ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) ||
+       GetForegroundWindow()!=window)return false;
+    const auto kind=shapeEditor.current().value("kind",std::string());
+    if(kind=="solid")return shapeHoverMode<=0;
+    if(kind=="gradient")return shapeHoverMode==1 && !shapeEditor.gradients[shapeEditor.channel].editingOpacity();
+    return false;
+}
 static void updateShapeCanvasSample(){
     POINT at{};
     if(!GetCursorPos(&at))return;
@@ -653,15 +672,20 @@ static void updateShapeCanvasSample(){
         }else if(!shapeEyedropDown && !shapeCanvasRedrawing(at))stopShapeEyedrop();
         return;
     }
-    if(shapeEyedropActive || pieAnimating || gradientLaunching || !shapePanelVisible() || shapeEditor.batchMask ||
-       shapeEditor.nativePaint() || shapeEditor.current().at("kind")!="solid" || shapeHoverMode>0 ||
-       ImGui::IsAnyItemActive() || ImGui::IsAnyMouseDown() || ImGui::GetIO().WantTextInput ||
-       ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) || GetForegroundWindow()!=window)return;
+    if(shapeEyedropActive || !shapeCanvasSampleEligible())return;
     if(shapeCanvasPixel(at) && beginShapeEyedrop())shapeCanvasSample=true;
 }
 static bool shapeEyedropMessage(UINT msg,WPARAM wp,LPARAM lp) {
     if(!shapeEyedropActive)return false;
     if(!shapeEyedropAllowed()){stopShapeEyedrop();return false;}
+    if(shapeCanvasSample && msg==WM_MOUSEMOVE && !shapeEyedropDown){
+        POINT at{};
+        if(GetCursorPos(&at) && !shapeCanvasPixel(at) && !shapeCanvasRedrawing(at)){
+            stopShapeEyedrop();
+            frameDirty=true;
+            return false;
+        }
+    }
     if(shapeCanvasSample && (msg==WM_SETCURSOR || msg==WM_LBUTTONDOWN || msg==WM_LBUTTONUP)){
         POINT at{};GetCursorPos(&at);
         if(!shapeCanvasPixel(at)){
@@ -680,7 +704,7 @@ static bool shapeEyedropMessage(UINT msg,WPARAM wp,LPARAM lp) {
     }
     if(msg==WM_SETCURSOR){SetCursor(gradientCanvas.sampleCursor());return true;}
     if(msg==WM_CAPTURECHANGED || msg==WM_CANCELMODE){stopShapeEyedrop();return false;}
-    // Esc must continue to the existing menu cancellation/rollback path.
+    // Esc and Enter must continue to the existing menu cancel/apply paths.
     if(msg==WM_KEYDOWN && wp==VK_ESCAPE){stopShapeEyedrop();return false;}
     if(msg==WM_RBUTTONDOWN || msg==WM_RBUTTONUP){stopShapeEyedrop();return true;}
     if(msg==WM_LBUTTONDOWN){shapeSampleAfterRedraw=false;shapeEyedropDown=true;return true;}
@@ -1339,9 +1363,19 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
 }
 static void drawShapeEditor(const RECT& anchor) {
     shapeTipCandidate=-1;shapeTipRows={};gradientPasteBounds={};
+    // Enter applies all Tab color/mask edits when not typing in a text field or popup.
+    const auto& io=ImGui::GetIO();
+    if(!ImGui::IsAnyItemActive() && !io.WantTextInput && !io.KeyMods &&
+       !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) &&
+       (ImGui::IsKeyPressed(ImGuiKey_Enter,false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter,false)) &&
+       shapeEnterApplyAllowed()){
+        GImGui->NavActivateId=GImGui->NavActivateDownId=GImGui->NavActivatePressedId=0;
+        applyShapeByEnter();
+        return;
+    }
     // If canvas sampling was active and the pointer returned onto the previous
-    // frame's visible panel/menu controls, release capture before drawing so
-    // the color panel renders interactive on this frame without flicker.
+    // frame's committed visible panel/menu controls, release capture before
+    // drawing so the color panel renders interactive on this frame without flicker.
     if(shapeCanvasSample){
         POINT cursor{};
         if(GetCursorPos(&cursor) && shapeMenuSurfaceHit(cursor))stopShapeEyedrop();
