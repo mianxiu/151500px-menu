@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.270';
+const probeVersion = '0.3.271';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -1010,6 +1010,7 @@ async function probe(reason) {
         (request.command==='shape.preview'||request.command==='layer.frame'&&request.frame_preview===true)?{
           stage:async(name,seq)=>{await executionStage(name,seq);const stage=progressStage(name);if(stage)await previewProgress(stage,0,0,seq);},
           gradientView:request.gradient_view_v1===true && hostVersion==='24.0.1' && legacyPreview,
+          reportEffectWriteMismatch:diagnostic=>{response.effect_write_diagnostic=diagnostic;},
           progress:previewProgress,
           read:boundedPreviewRead(async()=>{
             if(Date.now()-lastHeartbeat>=1000)await publishHeartbeat(folder,'mask-preview',1000,{phase:'preview'});
