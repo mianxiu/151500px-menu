@@ -1,5 +1,28 @@
 # 发行记录
 
+## 0.4.769（UXP 0.3.272，目录版）
+
+合入 [PR #7](https://github.com/mianxiu/151500px-menu/pull/7)：
+
+- **PS 24.1+ / 25.x 图层渐变叠加实时预览（UXP 0.3.271+）**：
+  - 在 RGB 8/16 位文档且宿主提供 `ps.core.redrawDocument` 时，图层效果渐变预览直接经 `shape.preview` 与逐帧重绘执行（含取消回滚、错误回滚与提交重绘），不再依赖旧版滤镜桥。
+- **反引号（`` ` ``）快捷键与受支持按键下拉选择**：
+  - 后端与 `HotkeyHost` 新增反引号（`` ` `` / `VK_OEM_3`）作为受支持的单键及组合触发键（支持按住唤出、松开固定、输入框保护与渐变编辑确认）。
+  - 管理界面快捷键页新增一键「设为 `` ` ``」按钮，并将自由文本输入改为「前缀 + 触发键」两段式下拉选择，避免输入不支持的键位报错。
+- **Tab 漏键及 `Shift+Tab` 恢复后自动勾选「选项」和「工具」栏（UXP 0.3.272）**：
+  - 新增 `restoreTabChrome`（动态解析 `Window -> Options / Tools` 命令并核验实时原生勾选状态；仅在未勾选且可用时进入模态勾选，已勾选时零模态开销）。
+  - 新增 `auto_restore_tab_chrome` 设置（默认开启）与 `ui.restore_tab_chrome` 动作：主唤出键为 `Tab` 且发生漏键、钩子恢复或 `Shift+Tab` 时空闲防抖自动恢复；管理界面新增开关与一键「勾选选项/工具」按钮。
+
+### 更新方法
+
+请先保存文档并正常退出 Photoshop，更新后台与内置 UXP（`0.3.272`）后再启动 Photoshop。确认后台为 `0.4.769`，实际加载的 UXP 为 `0.3.272`。[下载后台完整包](https://github.com/mianxiu/151500px-menu/releases/download/v0.4.769/151500px-menu-Backend-0.4.769.zip)后请完整解压，保留同级 `_internal` 文件夹。详见[安装说明](https://github.com/mianxiu/151500px-menu/wiki/Installation)。
+
+### 验证范围
+
+- 自动构建与测试：`HotkeyHost.exe`、`MenuHost.exe` 与 PyInstaller 目录包编译通过；UI 契约 10/10、`HotkeyHost.exe` 全套原生自测（正常与 `--low`）、`MenuHost.exe --self-test`（正常与双核低优先级）、328 项 Python 单测及 4 项 Node UXP 单测（含 `test-uxp-tab-chrome.cjs`、`test-uxp-gradient-effect.cjs`）全部通过。
+- 本机实机验收（Windows Photoshop 24.0.1，UXP `0.3.272`，正常与双核低优先级对照）：核验进程完整性均为 `medium`、`ui.restore_tab_chrome` 在 PS 24.0.1 实时读取并核验「选项」与「工具」勾选状态（正常 `37.0 ms`、双核低优先级 `81.6 ms`），以及反引号 `` ` `` 快捷键与 `auto_restore_tab_chrome` 配置往返保存生效。
+- 未覆盖范围：PS 24.1+ / 25.x 上 `redrawDocument` 真实图层渐变实时拖动预览、实体键盘按 `` ` `` 唤出与真实漏键后触发 `performMenuCommand` 重新勾选仍在高版本宿主桌面环境中待复验。
+
 ## 0.4.768（UXP 0.3.270，目录版）
 
 - **完整表格控件与画布读取修复**：
