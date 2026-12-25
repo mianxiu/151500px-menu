@@ -23,9 +23,9 @@
 #include "ShapeDrawInput.h"
 #include "TextThumbnailObserver.h"
 
-enum Action { None, Toggle, Hide, Select, Color, Top, Bottom, Context, Dismiss, Ready, Error, Configured, PanelClick, HoldBegin, HoldRelease, HoldCancel, HoldPin, CapsTrace, HookHealth, CapsState, ActivationTrace, SelectAbove, SelectBelow, MoveUp, MoveDown, CopyShapeFill, CopyStyle, CopyFillStyle, PasteStyle, EditStyle, TriggerTrace, ExtendAbove, ExtendBelow, ConvertSmartObject, HoldReveal, SearchLayers, LanguageProtect, LanguageActivity, LanguageEditEnd, SearchTrace, FrameLayers, FrameCommit, FrameRestore, CycleScreenMode, TextThumbnail, TextThumbnailTrace, CutMove, CancelLayerMove, CapsTipShow, CapsTipHide, HookReconciled, HookDeaf, HookMissedInPs, RenameLayer, RecoverTab, LayerTab };
-static const char* names[] = {"", "toggle", "hide", "select", "color", "moveToTop", "moveToBottom", "context", "dismiss", "hooks", "configuration", "settings", "panel.click", "hold_begin", "hold_release", "hold_cancel", "hold_pin", "caps.trace", "hook.health", "caps.state", "activation.trace", "selectAbove", "selectBelow", "moveUp", "moveDown", "copyShapeFill", "copyStyle", "copyFillStyle", "pasteStyle", "editStyle", "trigger.trace", "extendAbove", "extendBelow", "convertSmartObject", "hold_reveal", "tools.search", "input.language.protect", "input.language.activity", "input.language.edit_end", "search.trace", "layer.frame", "layer.frame.commit", "layer.frame.restore", "view.screenMode", "text.thumbnail", "text.thumbnail.trace", "cutMove", "layer.move.cancel", "caps.tip.show", "caps.tip.hide", "hook.reconciled", "hook.deaf", "hook.missed_in_ps", "renameLayer", "recover_tab", "layer.tab"};
-static_assert(std::size(names) == static_cast<size_t>(LayerTab) + 1, "Action enum and names[] must stay aligned");
+enum Action { None, Toggle, Hide, Select, Color, Top, Bottom, Context, Dismiss, Ready, Error, Configured, PanelClick, HoldBegin, HoldRelease, HoldCancel, HoldPin, CapsTrace, HookHealth, CapsState, ActivationTrace, SelectAbove, SelectBelow, MoveUp, MoveDown, CopyShapeFill, CopyStyle, CopyFillStyle, PasteStyle, EditStyle, TriggerTrace, ExtendAbove, ExtendBelow, ConvertSmartObject, HoldReveal, SearchLayers, LanguageProtect, LanguageActivity, LanguageEditEnd, SearchTrace, FrameLayers, FrameCommit, FrameRestore, CycleScreenMode, TextThumbnail, TextThumbnailTrace, CutMove, CancelLayerMove, CapsTipShow, CapsTipHide, HookReconciled, HookDeaf, HookMissedInPs, RenameLayer, RecoverTab, LayerTab, TabChromeCheck };
+static const char* names[] = {"", "toggle", "hide", "select", "color", "moveToTop", "moveToBottom", "context", "dismiss", "hooks", "configuration", "settings", "panel.click", "hold_begin", "hold_release", "hold_cancel", "hold_pin", "caps.trace", "hook.health", "caps.state", "activation.trace", "selectAbove", "selectBelow", "moveUp", "moveDown", "copyShapeFill", "copyStyle", "copyFillStyle", "pasteStyle", "editStyle", "trigger.trace", "extendAbove", "extendBelow", "convertSmartObject", "hold_reveal", "tools.search", "input.language.protect", "input.language.activity", "input.language.edit_end", "search.trace", "layer.frame", "layer.frame.commit", "layer.frame.restore", "view.screenMode", "text.thumbnail", "text.thumbnail.trace", "cutMove", "layer.move.cancel", "caps.tip.show", "caps.tip.hide", "hook.reconciled", "hook.deaf", "hook.missed_in_ps", "renameLayer", "recover_tab", "layer.tab", "tab.chrome_check"};
+static_assert(std::size(names) == static_cast<size_t>(TabChromeCheck) + 1, "Action enum and names[] must stay aligned");
 struct Binding { Action action=None; std::array<int,6> keys{}; int count=0; };
 static ShapeDrawInput shapeDraw;
 // Compiled by the settings reader, never by the low-level callback. A custom
@@ -2426,6 +2426,12 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         if(input.vkCode=='F' && !blocked && !repeat && down && commandScope) {
             recordPassedFrame(input.time,GetAncestor(foreground,GA_ROOTOWNER),(keys.frameChord() || keys.screenChord()) && (!keys.held[VK_SHIFT] || !IsWindowVisible(config.overlay)),keys.held[VK_SHIFT] && !keys.held[VK_CONTROL],keys.screenChord());
         }
+        if(key==VK_TAB && down && !repeat && !blocked && commandScope &&
+           localConfig.primary.toggle==VK_TAB && !localConfig.textInput &&
+           !localConfig.editorInput && !localConfig.menuTools &&
+           keys.held[VK_SHIFT] && !keys.held[VK_CONTROL] && !keys.held[VK_MENU]) {
+            emit(TabChromeCheck);
+        }
         if(!processScope)pendingEditEnd=0;
         const bool inputEvent=input.vkCode=='F' || input.vkCode==VK_RETURN || input.vkCode==VK_ESCAPE || input.vkCode==VK_TAB || input.vkCode==VK_F2;
         const bool psInput=inputEvent && photoshopInputFocus(foreground,hasLiveGui?&liveGui:nullptr);
@@ -3160,6 +3166,12 @@ static void writeActions() {
             }
             if (action==CapsTipShow || action==CapsTipHide) {
                 line=std::string("{\"type\":\"caps.tip\",\"visible\":")+(action==CapsTipShow?"true":"false")+"}\n";
+                DWORD written=0;
+                if (!WriteFile(output,line.data(),static_cast<DWORD>(line.size()),&written,nullptr) || written!=line.size()) {stop();return;}
+                continue;
+            }
+            if (action==TabChromeCheck) {
+                line="{\"type\":\"tab.chrome_check\",\"reason\":\"shift_tab\"}\n";
                 DWORD written=0;
                 if (!WriteFile(output,line.data(),static_cast<DWORD>(line.size()),&written,nullptr) || written!=line.size()) {stop();return;}
                 continue;

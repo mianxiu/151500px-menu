@@ -1220,3 +1220,20 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.bridge.busy)
         self.assertEqual(self.bridge.tasks.snapshot()['items'][0]['state'],'result-unknown')
         with self.assertRaises(RuntimeError):await self.bridge.execute('label.blue')
+
+    async def test_restore_tab_chrome_checks_uxp_version_and_returns_receipt(self):
+        root = Path(self.temp.name)
+        self.bridge.transport.folder = root
+        (root / 'probe-last.json').write_text(json.dumps({'probe_version': '0.3.271', 'session': 'test'}), 'utf-8')
+        with self.assertRaisesRegex(RuntimeError, '0\\.3\\.272'):
+            await self.bridge.restore_tab_chrome()
+        self.bridge.transport.call.assert_not_called()
+
+        (root / 'probe-last.json').write_text(json.dumps({'probe_version': '0.3.272', 'session': 'test'}), 'utf-8')
+        self.bridge.transport.call.side_effect = None
+        self.bridge.transport.call.return_value = {
+            'tab_chrome': {'checked': True, 'restored': ['options', 'tools'], 'options_checked': True, 'tools_checked': True}
+        }
+        res = await self.bridge.restore_tab_chrome()
+        self.bridge.transport.call.assert_called_once_with('inspect', restore_tab_chrome=True, timeout=3.0)
+        self.assertEqual(res['restored'], ['options', 'tools'])

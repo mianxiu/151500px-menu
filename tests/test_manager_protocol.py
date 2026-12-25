@@ -145,3 +145,13 @@ class ManagerProtocolTests(unittest.IsolatedAsyncioTestCase):
         protocol_shortcuts = {k: v for k, v in shortcuts.items() if k not in ('moveUp', 'moveDown')}
         reply = await self.protocol.request('settings.shortcuts.validate', {'shortcuts': protocol_shortcuts})
         self.assertEqual(reply, {'issues': {}})
+
+    async def test_auto_restore_tab_chrome_setting_and_manual_action(self):
+        legacy = {k: v for k, v in DEFAULTS.items() if k != 'auto_restore_tab_chrome'}
+        self.assertTrue(validate(legacy)['auto_restore_tab_chrome'])
+        self.assertFalse(validate({**legacy, 'auto_restore_tab_chrome': False})['auto_restore_tab_chrome'])
+        await self.protocol.request('settings.patch', {'settings': {'auto_restore_tab_chrome': False}})
+        self.assertEqual(self.app.dispatch.await_args.args[0], 'settings.save')
+        self.assertFalse(self.app.dispatch.await_args.args[1]['settings']['auto_restore_tab_chrome'])
+        await self.protocol.request('ui.restore_tab_chrome', {})
+        self.assertEqual(self.app.dispatch.await_args.args[0], 'ui.restore_tab_chrome')

@@ -1287,6 +1287,8 @@ class Panel {
                 const auto path=chooseFile(owner,false,L"json",nullptr);
                 if(!path.empty())submit("settings.shortcuts.import",{{"path",path}});
             }
+            ImGui::SameLine();
+            action({"勾选选项/工具","Check Options/Tools"},"ui.restore_tab_chrome",idle());
             if(currentToggle=="capslock"){
                 shortcutIssueLine({"当前唤出键为旧版 capslock，建议切换为默认 tab（CapsLock 作为组合前缀）。",
                     "Open key is legacy 'capslock'. Recommended default is 'tab' (CapsLock as combo prefix)."});
@@ -1427,6 +1429,8 @@ class Panel {
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);compactSwitchCell("right_click_hide",{"在菜单内右键收起","Right-click to dismiss"});
                         ImGui::TableSetColumnIndex(1);compactSwitchCell("open_control_on_start",{"启动时打开后台管理","Open manager on launch"});
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);compactSwitchCell("auto_restore_tab_chrome",{"Tab 漏键自动勾选选项/工具","Auto-check Options & Tools"});
                         ImGui::EndTable();
                     }
                 });

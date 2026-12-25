@@ -16,13 +16,13 @@ MAX_RESPONSE = 8 * 1024 * 1024
 SHORTCUTS = {'toggle', 'hide', 'select', 'color', 'moveToTop', 'moveToBottom', 'selectAbove',
              'selectBelow', 'extendAbove', 'extendBelow', 'copyShapeFill', 'copyStyle', 'pasteStyle', 'editStyle',
              'convertSmartObject', 'cutMove', 'renameLayer'}
-SETTINGS = dict.fromkeys(('enabled', 'ime_hook', 'shortcut_corner_tip', 'right_click_hide', 'remote_compatibility', 'open_control_on_start'), bool)
+SETTINGS = dict.fromkeys(('enabled', 'ime_hook', 'shortcut_corner_tip', 'auto_restore_tab_chrome', 'right_click_hide', 'remote_compatibility', 'open_control_on_start'), bool)
 SETTINGS.update(dict.fromkeys(('render_mode', 'gradient_layer_tint', 'update_url'), str))
 SETTINGS.update(dict.fromkeys(('menu_width', 'menu_height'), int))
 SETTINGS.update({f'shortcuts.{key}': str for key in SHORTCUTS})
 
 ACTIONS = {
-    'recovery.configure', 'recovery.reconnect', 'recovery.force',
+    'recovery.configure', 'recovery.reconnect', 'recovery.force', 'ui.restore_tab_chrome',
     'status', 'photoshop.start', 'service.restart', 'service.restart.desktop', 'service.restart.clean', 'service.quit', 'language.set',
     'uxp.install', 'uxp.enable', 'uxp.disable', 'uxp.repair-registration', 'uxp.apply-language',
     'uxp.rollback', 'plugin.rollback', 'uxp.uninstall', 'plugin.uninstall', 'uxp.auto', 'filter.auto',

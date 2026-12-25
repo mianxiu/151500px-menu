@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 DEFAULT_GRADIENT_TINT = '#58c778'
 DEFAULTS = {"enabled": True, "menu_width": 360, "menu_height": 300, "render_mode":"cpu", "remote_compatibility": False,
             "gradient_layer_tint": DEFAULT_GRADIENT_TINT, "gradient_direct_overlay": True,
-            "shortcut_corner_tip": True,
+            "shortcut_corner_tip": True, "auto_restore_tab_chrome": True,
             "right_click_open": False, "ime_hook": True,
             "right_click_hide": False, "open_control_on_start": False, "update_url": "",
             "shortcuts": {"toggle": "tab", "hide": "esc", "select": "capslock+a",
@@ -74,7 +74,8 @@ def validate(data):
     if isinstance(data,dict):
         data={k:v for k,v in data.items() if k!='t_key_hook'}
         data={"render_mode":"cpu","remote_compatibility":False,"ime_hook":DEFAULTS['ime_hook'],"gradient_layer_tint":DEFAULT_GRADIENT_TINT,
-              "gradient_direct_overlay":DEFAULTS['gradient_direct_overlay'],"shortcut_corner_tip":DEFAULTS['shortcut_corner_tip'],**data}
+              "gradient_direct_overlay":DEFAULTS['gradient_direct_overlay'],"shortcut_corner_tip":DEFAULTS['shortcut_corner_tip'],
+              "auto_restore_tab_chrome":DEFAULTS['auto_restore_tab_chrome'],**data}
     if not isinstance(data, dict) or set(data) != set(DEFAULTS):
         raise ValueError("设置字段不完整或包含未知字段")
     result = copy.deepcopy(data)
@@ -83,7 +84,7 @@ def validate(data):
         raise ValueError('渐变图层高亮颜色必须为六位十六进制 RGB')
     result['gradient_layer_tint'] = tint.lower()
     if result['render_mode'] not in ('auto','gpu','cpu'):raise ValueError('渲染模式必须为自动、GPU或CPU')
-    for key in ("enabled", "right_click_open", "right_click_hide", "open_control_on_start", "remote_compatibility", "gradient_direct_overlay", "ime_hook", "shortcut_corner_tip"):
+    for key in ("enabled", "right_click_open", "right_click_hide", "open_control_on_start", "remote_compatibility", "gradient_direct_overlay", "ime_hook", "shortcut_corner_tip", "auto_restore_tab_chrome"):
         if type(result[key]) is not bool:
             raise ValueError("开关必须为布尔值")
     # Retain the field for existing settings clients, but never take over PS's menu.

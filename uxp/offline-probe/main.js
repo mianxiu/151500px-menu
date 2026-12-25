@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.271';
+const probeVersion = '0.3.272';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -880,6 +880,7 @@ async function probe(reason) {
         request={...request,text:input.params};
       }
       if(request.operation==='inspect'&&request.layer_view_inspect===true)response.layer_view=await labels.inspectLayerView();
+      else if(request.operation==='inspect'&&request.restore_tab_chrome===true)response.tab_chrome=await labels.restoreTabChrome();
       else if(request.operation==='inspect'&&request.layer_move!==undefined){
         if(!moveGuard)moveGuard=require('./src/labels-sort.js').createMoveGuard(require('photoshop'));
         response.layer_move=await moveGuard.inspect(request,labels.inspectLayerMove);

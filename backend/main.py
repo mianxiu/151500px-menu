@@ -231,6 +231,7 @@ class Application(web.Application):
         self.canvas_lock = asyncio.Lock()
         self.canvas_installing = False
         self._dialog_tasks=set()
+        self._tab_chrome_task=None
         self.recent_documents = RecentDocuments()
         self.label_palette = LabelPalette()
         self.application_updates = ApplicationUpdates(self.runtime)
@@ -1040,6 +1041,54 @@ class Application(web.Application):
             await finish(str(error),close=choice is not None)
             raise
 
+    def schedule_restore_tab_chrome(self, reason='auto', delay=0.22):
+        if (self.closing or self.updating or self.stability.active or self.photoshop_launcher.active
+                or not self.preferences.data.get('enabled', True)
+                or not self.preferences.data.get('auto_restore_tab_chrome', True)
+                or (self.preferences.data.get('shortcuts') or {}).get('toggle') != 'tab'
+                or not isinstance(self.bridge, UxpBridge)):
+            return
+        previous = getattr(self, '_tab_chrome_task', None)
+        if previous and not previous.done():
+            previous.cancel()
+        async def _run():
+            try:
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                await self.restore_tab_chrome(reason=reason, manual=False)
+            except asyncio.CancelledError:
+                return
+            except Exception as error:
+                logging.info('Auto restore Options/Tools skipped (%s): %s', reason, error)
+        self._tab_chrome_task = asyncio.create_task(_run())
+
+    async def restore_tab_chrome(self, *, reason='manual', manual=True):
+        if not isinstance(self.bridge, UxpBridge):
+            if manual:
+                raise RuntimeError('勾选选项/工具栏需要 UXP 插件')
+            return {'checked': False, 'skipped': 'no-uxp'}
+        if not manual:
+            if (self.closing or self.updating or self.stability.active or self.photoshop_launcher.active
+                    or not self.preferences.data.get('enabled', True)
+                    or not self.preferences.data.get('auto_restore_tab_chrome', True)
+                    or (self.preferences.data.get('shortcuts') or {}).get('toggle') != 'tab'):
+                return {'checked': False, 'skipped': 'disabled'}
+            if self.operation_lock.locked() or self.bridge.busy or getattr(self.bridge, '_queue', []):
+                return {'checked': False, 'skipped': 'busy'}
+        elif self.operation_lock.locked() or self.bridge.busy or getattr(self.bridge, '_queue', []):
+            raise RuntimeError('请等待当前 Photoshop 操作完成后再勾选选项/工具栏')
+        async with self.operation_lock:
+            result = await self.bridge.restore_tab_chrome()
+        restored = result.get('restored') or []
+        if restored:
+            labels = {'options': '选项', 'tools': '工具'}
+            joined = '、'.join(f'「{labels.get(k, k)}」' for k in restored)
+            message = f'已重新勾选 {joined}'
+            logging.info('Restored Photoshop chrome panels (%s): %s', reason, restored)
+        else:
+            message = '「选项」和「工具」已处于勾选状态'
+        return {'message': message, 'tab_chrome': result}
+
     async def dispatch(self, action, args, *, clipboard_context=None):
         if action in ('panel.open','panel.context','panel.toggle','panel.hold_begin','panel.recover_tab','menu.tools.open',
                       'layers.focus','action.execute','document.new','text.replace','text.split','stability.start'):
@@ -1555,12 +1604,17 @@ class Application(web.Application):
         if action == "control.open":
             async with self.panel_lock:
                 return await asyncio.to_thread(self.control.open, asyncio.get_running_loop())
+        if action == "ui.restore_tab_chrome":
+            return await self.restore_tab_chrome(
+                reason=(args or {}).get("reason", "manual"),
+                manual=not bool((args or {}).get("auto")),
+            )
         if action == "menu.settings.save":
             if not self.desktop or not self.desktop.visible or args.get("menu_epoch") != self.desktop.menu_epoch:
                 raise RuntimeError("请从当前 Caps 菜单保存设置")
             changes = args.get("params")
             allowed = {"enabled", "right_click_hide", "gradient_direct_overlay", "gradient_layer_tint",
-                       "remote_compatibility", "render_mode", "shortcuts", "shortcut_corner_tip"}
+                       "remote_compatibility", "render_mode", "shortcuts", "shortcut_corner_tip", "auto_restore_tab_chrome"}
             if not isinstance(changes, dict) or not changes or changes.keys() - allowed:
                 raise ValueError("无效的全局菜单设置")
             if "shortcuts" in changes:
@@ -1689,6 +1743,9 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
                 async with app.panel_lock:
                     if app.desktop and not app.closing and not app.updating and not app.stability.active:
                         await asyncio.to_thread(app.desktop.layer_tab,event_args['params'])
+                return
+            if action=='ui.restore_tab_chrome':
+                app.schedule_restore_tab_chrome((event_args.get('params') or {}).get('reason','auto'))
                 return
             mapping = {"toggle": "panel.toggle", "context": "panel.context", "open": "panel.open", "hide": "panel.hide", "dismiss": "panel.dismiss", "hold_begin": "panel.hold_begin", "hold_release": "panel.hold_release", "hold_cancel": "panel.hold_cancel", "control": "control.open", "quit": "service.quit"}
             mapping['service.restart'] = 'service.restart'

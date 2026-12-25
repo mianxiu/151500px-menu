@@ -28,6 +28,7 @@ from . import gradient_map_diagnostic
 
 SMART_CLIPBOARD_VERSION = (0, 3, 179)
 DIRECT_CLIPBOARD_VERSION = (0, 3, 212)
+TAB_CHROME_VERSION = (0, 3, 272)
 SMART_PASTE = 'clipboard.smartPaste'
 READ_ONLY_PAINT_COPY = frozenset(('shape.copyFill','shape.copyStroke','shape.copyStrokeColor','shape.copyPaint'))
 DIRECT_CAPS=frozenset(('selectAbove','selectBelow','extendAbove','extendBelow','copyStyle','pasteStyle'))
@@ -1903,6 +1904,17 @@ class UxpBridge(PhotoshopBridge):
         if self.execution_guard:self.execution_guard()
         return await self._execute_task('document.recent',before_dispatch,
             capture=self._capture_new_target,execute=lambda action:self._execute_new_document(preset))
+
+    async def restore_tab_chrome(self):
+        """Ensure Photoshop's Window > Options and Window > Tools checkboxes are checked."""
+        _, heartbeat = await asyncio.to_thread(self._observe_transport)
+        if version(heartbeat.get('probe_version')) < TAB_CHROME_VERSION:
+            raise RuntimeError('自动勾选选项/工具栏需要 UXP 0.3.272 或更高版本')
+        response = await asyncio.to_thread(self.transport.call, 'inspect', restore_tab_chrome=True, timeout=3.0)
+        result = response.get('tab_chrome')
+        if not isinstance(result, dict) or result.get('checked') is not True:
+            raise RuntimeError('未收到 Photoshop 选项/工具栏状态回执')
+        return result
 
     def replace_scripts(self,scripts):
         # Existing script-package UI stays readable; JSX never controls UXP.
