@@ -691,8 +691,13 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     if(index<0 || !overlays && !state.gradient)return {available:false,diagnostic};
     const revision='effect-'+(++effectRevision);
     effectObservation={revision,history:state.history,signature:state.signature,target:valueKey(expected),stack:!!stack,creating,canClear,names,conversion};
+    const nativePaint=p=>!!p?.native || p?.stops?.some(s=>s?.native);
+    const livePreview=typeof ps.core.redrawDocument==='function' &&
+      state.doc.mode===ps.constants.DocumentMode.RGB &&
+      [ps.constants.BitsPerChannelType.EIGHT,ps.constants.BitsPerChannelType.SIXTEEN].includes(state.doc.bitsPerChannel) &&
+      !(overlays?overlays.some(nativePaint):nativePaint(state.gradient));
     let documentPath='';try {if(typeof state.doc.path==='string')documentPath=state.doc.path;}catch(_){}
-    return {available:true,revision,...(conversion?{convert_fill_revision:convertRevision}:{}),gradient:overlays?overlays[index]:state.gradient,target:expected,
+    return {available:true,revision,...(livePreview?{live_preview:true}:{}),...(conversion?{convert_fill_revision:convertRevision}:{}),gradient:overlays?overlays[index]:state.gradient,target:expected,
       ...(names?{overlay_names:stack.list.map(item=>item.gradient.name || '')}:{}),
       ...(stack?{stack:stack.rows,...(creating?{creating:true}:canClear?{can_clear:true}:{})}:{}),
       ...(overlays?{overlays,overlay_index:index,multi_edit:overlays.length>1,reorder:overlays.length>1 && overlays.every(Boolean)}:{}),
@@ -914,8 +919,10 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
   }
   async function applyEffect(request,reportWriteMismatch,io=null) {
     const preview=request.command==='shape.preview',expected=request.target;
-    if(preview && (!legacyPreview || !io?.gradientView || request.gradient_view_v1!==true ||
-       typeof ps.core.redrawDocument==='function' || request.paint.mask))throw Error('叠加渐变预览能力未确认');
+    const redrawMode=preview && !request.gradient_view_v1 && typeof ps.core.redrawDocument==='function';
+    if(preview && (request.paint.mask || !io ||
+       (!redrawMode && (!legacyPreview || !io?.gradientView || request.gradient_view_v1!==true ||
+        typeof ps.core.redrawDocument==='function'))))throw Error('叠加渐变预览能力未确认');
     const value=preview?{revision:request.paint.revision,gradient:request.paint.fill,index:request.effect_index}:request.effect_gradient;
     const index=value?.index===undefined?0:value.index;
     if(!Number.isInteger(index) || index<0 || index>=32)throw Error('叠加渐变位置无效');
@@ -937,7 +944,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         cached.signature!==before.signature || cached.target!==valueKey(expected))throw Error('叠加渐变已改变，请重新打开编辑器');
       if(!current())throw Error('叠加渐变请求已取消或过期');
       const identity={documentID:expected.document_id,layerID:expected.active_layer_id};
-      const refreshView=preview?gradientView(identity):null;
+      const refreshView=preview && !redrawMode?gradientView(identity):null;
       if(refreshView)await refreshView();
       const beforePath=effectHistoryPath(before.doc);
       if(beforePath.active!==before.history)throw Error('叠加渐变历史已改变，请重新打开编辑器');
@@ -1057,15 +1064,18 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           stats=await previewMask(context,request,{revision:value.revision},before.doc,before.anchor,identity,{...io,refreshView},frame);
           if(stats.cancelled || live.signature===before.signature){
             historyOpen=false;uncertain=true;
+            const touched=live.signature!==before.signature;
             await context.hostControl.resumeHistory(history,false);
+            if(redrawMode && touched)await ps.core.redrawDocument({documentID:expected.document_id});
             if(!await verifyEffectHistory(expected,index,before,beforePath,null,context))throw Error('叠加渐变恢复未确认');
             uncertain=false;
-            if(stats.rotation_exit)await refreshView.handoff(context,stats);
+            if(stats.rotation_exit && refreshView)await refreshView.handoff(context,stats);
             return {verified:true,cancelled:!!stats.cancelled,rollback_verified:true,count:0,placement_moves:0,target:expected,preview:stats};
           }
         }else await frame({fill:value.gradient});
         uncertain=true;historyOpen=false;effectObservation=null;
         await context.hostControl.resumeHistory(history,true);
+        if(redrawMode)await ps.core.redrawDocument({documentID:expected.document_id});
         if(!preview && !current() || !await verifyEffectHistory(expected,index,before,beforePath,live,context))
           throw Error('叠加渐变提交后无法确认一次撤销的历史状态');
         uncertain=false;
@@ -1075,6 +1085,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           uncertain=true;
           try {
             await context.hostControl.resumeHistory(history,false);
+            if(redrawMode)await ps.core.redrawDocument({documentID:expected.document_id});
             uncertain=!await verifyEffectHistory(expected,index,before,beforePath,null,context);
           } catch(_) {} // Keep uncertainty if rollback or readback is unavailable.
         }

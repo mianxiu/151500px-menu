@@ -557,6 +557,8 @@ class Desktop:
             while not self.stop.wait(delay):
                 try:
                     self._spawn_native()
+                    if exit_code == 4 and (self.settings.get('shortcuts') or {}).get('toggle') == 'tab':
+                        self.notify({'action': 'ui.restore_tab_chrome', 'params': {'reason': 'deaf-restart'}})
                     break
                 except OSError:
                     logging.exception("Native hotkey restart failed")
@@ -664,6 +666,8 @@ class Desktop:
                         next_hook_peak_us=event.get('next_hook_peak_us'),
                         renew_ok=event.get('renew_ok'))
                     logging.warning('Native hook deafness detected: %s', event)
+                    if (self.settings.get('shortcuts') or {}).get('toggle') == 'tab':
+                        self.notify({'action': 'ui.restore_tab_chrome', 'params': {'reason': 'hook.deaf'}})
                 elif event.get('type') == 'hook.missed_in_ps':
                     self.hook_last_missed_in_ps = self.hook_event_log.append(
                         'hook.missed_in_ps', vk=event.get('vk', 20), key_time_ms=event.get('key_time_ms'),
@@ -671,8 +675,13 @@ class Desktop:
                         next_hook_peak_us=event.get('next_hook_peak_us'),
                         renew_requested=event.get('renew_requested'))
                     logging.warning('Photoshop UI thread observed unclaimed key (H-10/D-1): %s', event)
+                    if event.get('vk') == 9 and (self.settings.get('shortcuts') or {}).get('toggle') == 'tab':
+                        self.notify({'action': 'ui.restore_tab_chrome', 'params': {'reason': 'hook.missed_in_ps'}})
                     if callable(self.status_changed):
                         self.status_changed()
+                elif event.get('type') == 'tab.chrome_check':
+                    if (self.settings.get('shortcuts') or {}).get('toggle') == 'tab':
+                        self.notify({'action': 'ui.restore_tab_chrome', 'params': {'reason': event.get('reason', 'shift_tab')}})
                 elif event.get('type') == 'caps.tip':
                     self.update_shortcut_tip(bool(event.get('visible')))
                 elif event.get('type') == 'caps.restore':
@@ -2219,7 +2228,7 @@ class Desktop:
         # ordinary hold path. PS may still be finishing that preceding key.
         finishing=bool(not stage_panel and hold and not activate and trigger_tick and
                        panel.get('input_focused') and panel.get('kind')=='text' and
-                       self.settings.get('shortcuts',{}).get('toggle')=='tab')
+                       self.settings.get('shortcuts',{}).get('toggle') in ('tab','`'))
         if finishing:
             self.gui.EnableWindow(self.hwnd,False)
             try:

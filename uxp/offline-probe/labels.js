@@ -3,6 +3,7 @@ const {extendedLabelColors,selectionKind,selectionQuickMask,nativeSelectionConte
 const {validateStyle,createToolStyle}=require('./src/shape-tool-style.js');
 const createLayerSearch=require('./src/search.js');
 const createLayerView=require('./src/layer-view.js');
+const createTabChrome=require('./src/tab-chrome.js');
 const createInterfacePreferences=require('./src/interface-preferences.js');
 const createTextTools=require('./src/text.js');
 const {createStabilityFixture,sameDescriptor}=require('./src/core.js');
@@ -544,10 +545,11 @@ module.exports = function createLabels(ps, session, options={}) {
     },{commandName:'Menu recent document',timeOut:0});
   }
   const interfacePreferences=createInterfacePreferences(ps);
+  const tabChrome=createTabChrome(ps);
   const {feedbackReadComparison,styleReadComparison,labelInheritanceComparison,nativeReadComparison}=
     createLayerReadDiagnostics(ps,session,{stability,capture,selectionContext,readSelectionContext,nativePlan,inheritedLabels});
   return {createGradientMapProbe:token=>createGradientMapProbe(ps,options.hostVersion,session,token),gradientMap,
-    toolPatterns:shapePaint.toolPaint?.patterns,isShapeTool:command=>shapeTools.has(command),extendedLabelColors:extendedColors,isolationID:layerView.isolationID,inspectLayerView:layerView.inspect,inspectGradientView:layerView.gradient,clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,captureKnownStyleTarget,inspectLayerMove:layerMove.inspect,readText:textTools.read,readTextCanvas:textTools.canvas,readTextFonts:textTools.fonts,observeTextSource:textTools.menuSource,searchLayers:layerSearch.search,previewLayer:layerSearch.preview,styleReadComparison,labelInheritanceComparison,feedbackReadComparison,nativeReadComparison,selectionContextNative:(checkpoint,full=false)=>nativeSelectionContext(ps,session,readSelectionContext,checkpoint,!full,nativePlan),stability,capture,captureSelection,setLabel,documentTarget,createDocument,selectionContext,selectionContextFresh,selectionMatches,interfacePreferences,observeShape:async(...args)=>{
+    toolPatterns:shapePaint.toolPaint?.patterns,isShapeTool:command=>shapeTools.has(command),extendedLabelColors:extendedColors,isolationID:layerView.isolationID,inspectLayerView:layerView.inspect,inspectGradientView:layerView.gradient,restoreTabChrome:tabChrome.restoreTabChrome,clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,captureKnownStyleTarget,inspectLayerMove:layerMove.inspect,readText:textTools.read,readTextCanvas:textTools.canvas,readTextFonts:textTools.fonts,observeTextSource:textTools.menuSource,searchLayers:layerSearch.search,previewLayer:layerSearch.preview,styleReadComparison,labelInheritanceComparison,feedbackReadComparison,nativeReadComparison,selectionContextNative:(checkpoint,full=false)=>nativeSelectionContext(ps,session,readSelectionContext,checkpoint,!full,nativePlan),stability,capture,captureSelection,setLabel,documentTarget,createDocument,selectionContext,selectionContextFresh,selectionMatches,interfacePreferences,observeShape:async(...args)=>{
     if(!nativeSelection)return shapePaint.observe(...args);
     // Only explicit optional editor reads enter a short read-only modal scope.
     // Idle selection polling uses batchPlay and never occupies modal execution.

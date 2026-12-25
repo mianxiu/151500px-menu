@@ -1156,6 +1156,32 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call['target'],self.target)
             self.assertEqual(callable(call['native_preview']),legacy)
             self.assertEqual(self.bridge._application.call_count,int(legacy))
+    async def test_effect_gradient_preview_routes_via_redraw_document_on_uxp_03271(self):
+        from types import SimpleNamespace
+        folder=Path(self.temp.name);self.bridge.transport.folder=folder
+        params={'revision':'effect-1',
+                'fill':{'kind':'gradient','enabled':True,'method':'classic',
+                        'stops':[{'location':0,'rgb':[0,0,0]},{'location':4096,'rgb':[255,255,255]}]},
+                'stroke':{'kind':'solid','enabled':False,'rgb':[0,0,0],'width':0}}
+        preview=SimpleNamespace(effect_index=0,effect_stack=[{'source':0,'enabled':True,'mode':'normal','opacity':100}],
+                                gradient_overlay=False,multi_edit=False,can_reorder=False)
+        (folder/'probe-last.json').write_text(json.dumps({
+            'photoshop_version':'25.5.1','probe_version':'0.3.271','session':'test',
+            'legacy_preview_available':False,'document_redraw_available':True}),'utf-8')
+        await self.bridge.execute_shape(params,frozen_target=self.target,preview=preview)
+        call=self.bridge.transport.call.call_args.kwargs
+        self.assertEqual(call['command'],'shape.preview')
+        self.assertEqual(call['effect_index'],0)
+        self.assertTrue(call['effect_stack_v1'])
+        self.assertNotIn('gradient_view_v1',call)
+        self.assertIsNone(call['native_preview'])
+        await asyncio.sleep(0)
+        # Older UXP plugins (< 0.3.271) still fail closed cleanly.
+        (folder/'probe-last.json').write_text(json.dumps({
+            'photoshop_version':'25.5.1','probe_version':'0.3.270','session':'test',
+            'legacy_preview_available':False,'document_redraw_available':True}),'utf-8')
+        with self.assertRaisesRegex(RuntimeError,'叠加渐变视口不受支持'):
+            await self.bridge.execute_shape(params,frozen_target=self.target,preview=preview)
     async def test_frozen_target_invalid_or_busy_never_publishes(self):
         with self.assertRaises(ValueError):await self.bridge.execute('layer.new',frozen_target={**self.target,'layer_ids':[2,3]})
         self.bridge.busy=True
@@ -1194,3 +1220,20 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.bridge.busy)
         self.assertEqual(self.bridge.tasks.snapshot()['items'][0]['state'],'result-unknown')
         with self.assertRaises(RuntimeError):await self.bridge.execute('label.blue')
+
+    async def test_restore_tab_chrome_checks_uxp_version_and_returns_receipt(self):
+        root = Path(self.temp.name)
+        self.bridge.transport.folder = root
+        (root / 'probe-last.json').write_text(json.dumps({'probe_version': '0.3.271', 'session': 'test'}), 'utf-8')
+        with self.assertRaisesRegex(RuntimeError, '0\\.3\\.272'):
+            await self.bridge.restore_tab_chrome()
+        self.bridge.transport.call.assert_not_called()
+
+        (root / 'probe-last.json').write_text(json.dumps({'probe_version': '0.3.272', 'session': 'test'}), 'utf-8')
+        self.bridge.transport.call.side_effect = None
+        self.bridge.transport.call.return_value = {
+            'tab_chrome': {'checked': True, 'restored': ['options', 'tools'], 'options_checked': True, 'tools_checked': True}
+        }
+        res = await self.bridge.restore_tab_chrome()
+        self.bridge.transport.call.assert_called_once_with('inspect', restore_tab_chrome=True, timeout=3.0)
+        self.assertEqual(res['restored'], ['options', 'tools'])

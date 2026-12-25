@@ -59,7 +59,7 @@ inline int editKey(int vk,bool ctrl,bool shift,bool alt,bool win){
     }
     return -1;
 }
-inline bool applyKey(int key,bool modified,int toggleKey=VK_CAPITAL){return !modified && (key==VK_RETURN || key==VK_CAPITAL || (toggleKey==VK_TAB && key==VK_TAB));}
+inline bool applyKey(int key,bool modified,int toggleKey=VK_CAPITAL){return !modified && (key==VK_RETURN || key==VK_CAPITAL || ((toggleKey==VK_TAB || toggleKey==VK_OEM_3) && key==toggleKey));}
 inline constexpr WPARAM focusCanvasOperation=11;
 
 // Retry briefly for the same foreground/focus pair. A new focus or canvas

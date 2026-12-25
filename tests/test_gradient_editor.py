@@ -2184,3 +2184,25 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(editor.refresh_revision)
         self.assertIsNone(editor.preview)
         self.assertFalse(lock.locked())
+
+    async def test_effect_gradient_live_preview_on_redraw_document_host_skips_legacy_view(self):
+        with tempfile.TemporaryDirectory() as root, patch('backend.gradient_editor.require_available'):
+            editor, _ = self.css_editor(root, legacy=False)
+            editor.effect_target = True
+            editor.live = True
+            editor.legacy_preview = False
+            editor.base = {**deepcopy(BASE), 'revision': 'effect-1'}
+            editor.draft = deepcopy(editor.base)
+            editor.revision = 'effect-1'
+            editor.native_view_available = AsyncMock(side_effect=AssertionError('native_view_available is legacy-only'))
+            changed = deepcopy(editor.base)
+            changed['fill']['options']['angle'] = 72
+            await editor.request('gradient.update', {'draft': changed})
+            await editor.task
+            self.assertTrue(editor.live)
+            self.assertFalse(editor.legacy_preview)
+            self.assertIsNotNone(editor.preview)
+            self.assertEqual(editor.preview.effect_index, 0)
+            self.assertFalse(editor.preview.gradient_overlay)
+            editor.run_live.assert_awaited_once_with(editor.preview)
+            editor.native_view_available.assert_not_called()

@@ -132,3 +132,26 @@ class ManagerProtocolTests(unittest.IsolatedAsyncioTestCase):
         replies = [json.loads(line) for line in stdin.body.splitlines()]
         self.assertEqual([(row['id'], row['pid'], row['ok']) for row in replies],
                          [(1, os.getpid(), True), (1, os.getpid(), False), (2, os.getpid(), True)])
+
+    async def test_backtick_shortcut_is_accepted_as_single_and_combo_key(self):
+        from backend.settings import chord, shortcut_issues
+        self.assertEqual(chord('`'), (192,))
+        self.assertEqual(chord('ctrl+`'), (17, 192))
+        self.assertEqual(chord('capslock+`'), (20, 192))
+        shortcuts = {**DEFAULTS['shortcuts'], 'toggle': '`'}
+        self.assertEqual(shortcut_issues(shortcuts), {})
+        validated = validate({**DEFAULTS, 'shortcuts': shortcuts})
+        self.assertEqual(validated['shortcuts']['toggle'], '`')
+        protocol_shortcuts = {k: v for k, v in shortcuts.items() if k not in ('moveUp', 'moveDown')}
+        reply = await self.protocol.request('settings.shortcuts.validate', {'shortcuts': protocol_shortcuts})
+        self.assertEqual(reply, {'issues': {}})
+
+    async def test_auto_restore_tab_chrome_setting_and_manual_action(self):
+        legacy = {k: v for k, v in DEFAULTS.items() if k != 'auto_restore_tab_chrome'}
+        self.assertTrue(validate(legacy)['auto_restore_tab_chrome'])
+        self.assertFalse(validate({**legacy, 'auto_restore_tab_chrome': False})['auto_restore_tab_chrome'])
+        await self.protocol.request('settings.patch', {'settings': {'auto_restore_tab_chrome': False}})
+        self.assertEqual(self.app.dispatch.await_args.args[0], 'settings.save')
+        self.assertFalse(self.app.dispatch.await_args.args[1]['settings']['auto_restore_tab_chrome'])
+        await self.protocol.request('ui.restore_tab_chrome', {})
+        self.assertEqual(self.app.dispatch.await_args.args[0], 'ui.restore_tab_chrome')

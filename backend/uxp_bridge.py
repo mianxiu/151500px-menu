@@ -28,6 +28,7 @@ from . import gradient_map_diagnostic
 
 SMART_CLIPBOARD_VERSION = (0, 3, 179)
 DIRECT_CLIPBOARD_VERSION = (0, 3, 212)
+TAB_CHROME_VERSION = (0, 3, 272)
 SMART_PASTE = 'clipboard.smartPaste'
 READ_ONLY_PAINT_COPY = frozenset(('shape.copyFill','shape.copyStroke','shape.copyStrokeColor','shape.copyPaint'))
 DIRECT_CAPS=frozenset(('selectAbove','selectBelow','extendAbove','extendBelow','copyStyle','pasteStyle'))
@@ -478,9 +479,13 @@ class UxpTransport:
                         version(heartbeat.get('probe_version'))<(0,3,236) or
                         payload.get('target',{}).get('session')!=heartbeat.get('session')):
                     raise RuntimeError('多条渐变叠加需要同一会话的 UXP 0.3.236 或更高版本')
-                if 'effect_index' in payload and (payload.get('gradient_view_v1') is not True or
-                        version(heartbeat.get('probe_version'))<(0,3,221) or not payload['paint']['revision'].startswith('effect-')):
-                    raise RuntimeError('叠加渐变预览协议不匹配')
+                if 'effect_index' in payload:
+                    redraw_effect=(payload.get('gradient_view_v1') is not True and
+                                   UxpCapabilities.from_heartbeat(heartbeat).redraw_document and
+                                   version(heartbeat.get('probe_version'))>=(0,3,271))
+                    if ((payload.get('gradient_view_v1') is not True and not redraw_effect) or
+                            version(heartbeat.get('probe_version'))<(0,3,221) or not payload['paint']['revision'].startswith('effect-')):
+                        raise RuntimeError('叠加渐变预览协议不匹配')
                 if payload.get('gradient_view_v1') is True:
                     if (payload.get('command')!='shape.preview' or not gradient_view_candidate(heartbeat,preview,payload['paint'])
                             or getattr(preview,'prepared',False) is True and version(heartbeat.get('probe_version'))<(0,3,227)
@@ -1711,6 +1716,7 @@ class UxpBridge(PhotoshopBridge):
             call=None
             try:
                 sync_view=False
+                redraw_effect=False
                 native=None;command='shape.preview' if preview else 'shape.paint'
                 if preview:
                     heartbeat=read_heartbeat(self.transport.folder)
@@ -1718,10 +1724,13 @@ class UxpBridge(PhotoshopBridge):
                                  and loaded_gradient_view(getattr(preview,'owner_hwnd',None)))
                     if not sync_view and not _stability_run:
                         sync_view=menu_gradient_view(self.transport,heartbeat,preview,self._captured_target,params)
+                    redraw_effect=(getattr(preview,'effect_index',None) is not None and not sync_view and
+                                   UxpCapabilities.from_heartbeat(heartbeat).redraw_document and
+                                   version(heartbeat.get('probe_version'))>=(0,3,271))
                     if getattr(preview,'prepared',False) is True and (
                             not sync_view or (UxpCapabilities.from_heartbeat(heartbeat).executor or ()) < (0,3,227)):
                         raise RuntimeError('渐变准备期间原生预览不可用，未启动旧版预览')
-                    if getattr(preview,'effect_index',None) is not None and not sync_view:
+                    if getattr(preview,'effect_index',None) is not None and not sync_view and not redraw_effect:
                         raise RuntimeError('叠加渐变视口不受支持，已保留草稿')
                     if legacy_preview_available(heartbeat) and not sync_view:
                         # Bind the COM instance before the UXP preparation. A host
@@ -1753,11 +1762,11 @@ class UxpBridge(PhotoshopBridge):
                         native_contract['shape_view_v1']=True
                     preview.native_view=True
                     preview.pause_rotation=(UxpCapabilities.from_heartbeat(heartbeat).executor or ()) >= (0,3,232)
-                    if getattr(preview,'effect_index',None) is not None:
-                        native_contract['effect_index']=preview.effect_index
-                        if getattr(preview,'effect_stack',None) is not None:native_contract['effect_stack_v1']=True
-                        if getattr(preview,'multi_edit',False) is True:native_contract['multi_edit']=True
-                        if getattr(preview,'can_reorder',False) is True:native_contract['reorder']=True
+                if (sync_view or redraw_effect) and getattr(preview,'effect_index',None) is not None:
+                    native_contract['effect_index']=preview.effect_index
+                    if getattr(preview,'effect_stack',None) is not None:native_contract['effect_stack_v1']=True
+                    if getattr(preview,'multi_edit',False) is True:native_contract['multi_edit']=True
+                    if getattr(preview,'can_reorder',False) is True:native_contract['reorder']=True
                 response=self.transport.call('set_label',preview=preview,native_preview=native,command=command,target=self._captured_target,paint=params,**native_contract,**({'stability_run':_stability_run} if _stability_run else {}))
                 value=validate(response.get('layer_context'),self._captured_app)
                 self.layer_context=value if fresh(value) else unavailable()
@@ -1895,6 +1904,17 @@ class UxpBridge(PhotoshopBridge):
         if self.execution_guard:self.execution_guard()
         return await self._execute_task('document.recent',before_dispatch,
             capture=self._capture_new_target,execute=lambda action:self._execute_new_document(preset))
+
+    async def restore_tab_chrome(self):
+        """Ensure Photoshop's Window > Options and Window > Tools checkboxes are checked."""
+        _, heartbeat = await asyncio.to_thread(self._observe_transport)
+        if version(heartbeat.get('probe_version')) < TAB_CHROME_VERSION:
+            raise RuntimeError('自动勾选选项/工具栏需要 UXP 0.3.272 或更高版本')
+        response = await asyncio.to_thread(self.transport.call, 'inspect', restore_tab_chrome=True, timeout=3.0)
+        result = response.get('tab_chrome')
+        if not isinstance(result, dict) or result.get('checked') is not True:
+            raise RuntimeError('未收到 Photoshop 选项/工具栏状态回执')
+        return result
 
     def replace_scripts(self,scripts):
         # Existing script-package UI stays readable; JSX never controls UXP.

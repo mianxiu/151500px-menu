@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 DEFAULT_GRADIENT_TINT = '#58c778'
 DEFAULTS = {"enabled": True, "menu_width": 360, "menu_height": 300, "render_mode":"cpu", "remote_compatibility": False,
             "gradient_layer_tint": DEFAULT_GRADIENT_TINT, "gradient_direct_overlay": True,
-            "shortcut_corner_tip": True,
+            "shortcut_corner_tip": True, "auto_restore_tab_chrome": True,
             "right_click_open": False, "ime_hook": True,
             "right_click_hide": False, "open_control_on_start": False, "update_url": "",
             "shortcuts": {"toggle": "tab", "hide": "esc", "select": "capslock+a",
@@ -20,7 +20,7 @@ DEFAULTS = {"enabled": True, "menu_width": 360, "menu_height": 300, "render_mode
                           "moveUp":"", "moveDown":"",
                           "copyShapeFill":"capslock+d", "copyStyle":"capslock+c", "pasteStyle":"capslock+v", "editStyle":"capslock+f",
                           "convertSmartObject":"f5", "cutMove":"capslock+x", "renameLayer":"f2"}}
-KEYS = {"tab": 9, "esc": 27, "space": 32, "capslock": 20, "ctrl": 17, "shift": 16, "alt": 18,
+KEYS = {"tab": 9, "esc": 27, "space": 32, "capslock": 20, "`": 192, "ctrl": 17, "shift": 16, "alt": 18,
         **{f"f{i}": 111+i for i in range(1, 13)},
         **{chr(i).lower(): i for i in range(65, 91)}, **{str(i): 48+i for i in range(10)}}
 MODIFIERS = {16, 17, 18, 91, 92}
@@ -33,13 +33,13 @@ def chord(value):
     if not value.strip():return ()
     names = value.lower().strip().split("+")
     if not names or any(name not in KEYS for name in names) or len(set(names)) != len(names):
-        raise ValueError("快捷键支持 ctrl/alt/shift/capslock/tab 加字母、数字、F1–F12、Space、Esc")
+        raise ValueError("快捷键支持 ctrl/alt/shift/capslock/tab 加字母、数字、F1–F12、`、Space、Esc")
     if any(name not in ("ctrl", "alt", "shift", "capslock", "tab") for name in names[:-1]):
         raise ValueError("组合键前缀仅支持 ctrl、alt、shift、capslock、tab")
     if names[-1] in ("ctrl", "alt", "shift") or (names[-1] == "capslock" and len(names) > 1):
         raise ValueError("快捷键需要一个触发键")
-    if len(names) == 1 and names[-1] not in ("capslock", "tab", "esc", "space") and not names[-1].startswith("f"):
-        raise ValueError("单键快捷键仅支持 CapsLock、Tab、Esc、Space、F1–F12")
+    if len(names) == 1 and names[-1] not in ("capslock", "tab", "`", "esc", "space") and not names[-1].startswith("f"):
+        raise ValueError("单键快捷键仅支持 CapsLock、Tab、`、Esc、Space、F1–F12")
     return tuple(KEYS[name] for name in names)
 
 
@@ -74,7 +74,8 @@ def validate(data):
     if isinstance(data,dict):
         data={k:v for k,v in data.items() if k!='t_key_hook'}
         data={"render_mode":"cpu","remote_compatibility":False,"ime_hook":DEFAULTS['ime_hook'],"gradient_layer_tint":DEFAULT_GRADIENT_TINT,
-              "gradient_direct_overlay":DEFAULTS['gradient_direct_overlay'],"shortcut_corner_tip":DEFAULTS['shortcut_corner_tip'],**data}
+              "gradient_direct_overlay":DEFAULTS['gradient_direct_overlay'],"shortcut_corner_tip":DEFAULTS['shortcut_corner_tip'],
+              "auto_restore_tab_chrome":DEFAULTS['auto_restore_tab_chrome'],**data}
     if not isinstance(data, dict) or set(data) != set(DEFAULTS):
         raise ValueError("设置字段不完整或包含未知字段")
     result = copy.deepcopy(data)
@@ -83,7 +84,7 @@ def validate(data):
         raise ValueError('渐变图层高亮颜色必须为六位十六进制 RGB')
     result['gradient_layer_tint'] = tint.lower()
     if result['render_mode'] not in ('auto','gpu','cpu'):raise ValueError('渲染模式必须为自动、GPU或CPU')
-    for key in ("enabled", "right_click_open", "right_click_hide", "open_control_on_start", "remote_compatibility", "gradient_direct_overlay", "ime_hook", "shortcut_corner_tip"):
+    for key in ("enabled", "right_click_open", "right_click_hide", "open_control_on_start", "remote_compatibility", "gradient_direct_overlay", "ime_hook", "shortcut_corner_tip", "auto_restore_tab_chrome"):
         if type(result[key]) is not bool:
             raise ValueError("开关必须为布尔值")
     # Retain the field for existing settings clients, but never take over PS's menu.

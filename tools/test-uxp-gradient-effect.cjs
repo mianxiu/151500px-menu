@@ -79,6 +79,7 @@ function fixture(historyIds=[88,89,90]) {
     }
     if(d._obj==='get' && d._target[0]._ref==='property'){
       const keys=descriptors.map(command=>command._target[0]._property);
+      if(keys[0]==='layerID')return [{layerID:native.layerID}];
       if(keys[0]==='layerKind')return keys.map(key=>({[key]:clone(native[key])}));
       assert.deepEqual(keys,['layerEffects','layerFXVisible']);
       for(const command of descriptors)
@@ -774,6 +775,63 @@ async function main() {
   }
   const legacy=fixture();legacy.flags.compat=true;const v=await legacy.read();
   assert.equal((await legacy.write(v,edit(v))).verified,true);
+
+  // PS 24.1+ / 25.x live preview for layer gradient overlay via ps.core.redrawDocument.
+  {
+    const noRedraw=fixture();
+    assert.equal((await noRedraw.labels.observeEffectGradient(noRedraw.target,true)).live_preview,undefined);
+    for(const mode of ['cancel','commit']){
+      const f=fixture();
+      const redraws=[];
+      f.ps.core.redrawDocument=async opts=>{redraws.push(opts.documentID);f.events.push('redraw');};
+      const obs=await f.labels.observeEffectGradient(f.target,true);
+      assert.equal(obs.live_preview,true);
+      f.doc.mode='CMYKColor';
+      assert.equal((await f.labels.observeEffectGradient(f.target,true)).live_preview,undefined);
+      f.doc.mode='RGBColor';
+      const freshObs=await f.labels.observeEffectGradient(f.target,true);
+      assert.equal(freshObs.live_preview,true);
+      const initial=clone(f.native());
+      const stroke={kind:'solid',enabled:false,width:0,rgb:[0,0,0]};
+      const basePaint={revision:freshObs.revision,fill:freshObs.gradient,stroke};
+      const frame1=edit(freshObs);frame1.options.angle=63;
+      const frame2=edit(freshObs);frame2.options.angle=125;
+      const packets=[
+        {id:'p1',session:'test',token:'tok',seq:1,phase:'preview',lease_until_ms:Date.now()+4000,
+          paint:{revision:freshObs.revision,fill:frame1,stroke,effect_stack:[{...freshObs.stack[0],gradient:frame1}]}},
+        mode==='cancel'
+          ? {id:'p1',session:'test',token:'tok',seq:2,phase:'cancel',lease_until_ms:Date.now()+4000,paint:basePaint}
+          : {id:'p1',session:'test',token:'tok',seq:2,phase:'commit',lease_until_ms:Date.now()+4000,
+              paint:{revision:freshObs.revision,fill:frame2,stroke,effect_stack:[{...freshObs.stack[0],gradient:frame2}]}}
+      ];
+      let idx=0;
+      const receipts=[];
+      const io={
+        read:async()=>packets[Math.min(idx++,packets.length-1)],
+        applied:async value=>{receipts.push(value);}
+      };
+      // Reject mixed gradient_view_v1 on a redrawDocument host.
+      await assert.rejects(f.labels.setLabel({command:'shape.preview',id:'p1',session:'test',token:'tok',
+        target:f.target,expires_at_ms:Date.now()+5000,paint:basePaint,effect_index:0,effect_stack_v1:true,
+        gradient_view_v1:true},io),/预览能力未确认/);
+      idx=0;
+      const outcome=await f.labels.setLabel({command:'shape.preview',id:'p1',session:'test',token:'tok',
+        target:f.target,expires_at_ms:Date.now()+5000,paint:basePaint,effect_index:0,effect_stack_v1:true},io);
+      assert.equal(outcome.verified,true);
+      assert.equal(receipts.length,1);
+      assert.equal(receipts[0].redraw_method,'core.redrawDocument');
+      assert.equal(receipts[0].redraw_completed,true);
+      assert.ok(redraws.length>=2 && redraws.every(id=>id===7));
+      if(mode==='cancel'){
+        assert.equal(outcome.cancelled,true);
+        assert.equal(outcome.rollback_verified,true);
+        assert.deepEqual(f.native(),initial);
+      }else{
+        assert.equal(outcome.count,1);
+        assert.equal(f.native().layerEffects.gradientFill.angle._value,125);
+      }
+    }
+  }
   console.log('UXP gradient overlay fixed target, protected style, single history and rollback passed');
 }
 main().then(async()=>{

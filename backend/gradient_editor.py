@@ -1483,6 +1483,8 @@ class GradientEditor:
                     baseline = json.dumps(identity,sort_keys=True)
                     if observed.get('native_preview') is True:
                         base.update(live_preview=True,preview_engine='legacy-com',vector=True)
+                    elif observed.get('live_preview') is True:
+                        base.update(live_preview=True,vector=True)
                     shape = {**observed,'baseline':baseline}
                 else:
                     result = await asyncio.to_thread(app.bridge.transport.call, 'inspect', shape_inspect=True, gradient_details=True)
@@ -1844,7 +1846,7 @@ class GradientEditor:
                     except Exception:self.view = None
                     require_available(self.app)
                     await asyncio.to_thread(self.require_preview_focus)
-                if self.live and self.effect_target:
+                if self.live and self.effect_target and self.legacy_preview:
                     if not await self.native_view_available(value):
                         self.live=False
                         if not commit:return
