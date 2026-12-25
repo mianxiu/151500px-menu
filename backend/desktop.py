@@ -2219,7 +2219,7 @@ class Desktop:
         # ordinary hold path. PS may still be finishing that preceding key.
         finishing=bool(not stage_panel and hold and not activate and trigger_tick and
                        panel.get('input_focused') and panel.get('kind')=='text' and
-                       self.settings.get('shortcuts',{}).get('toggle')=='tab')
+                       self.settings.get('shortcuts',{}).get('toggle') in ('tab','`'))
         if finishing:
             self.gui.EnableWindow(self.hwnd,False)
             try:

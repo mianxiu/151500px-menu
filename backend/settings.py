@@ -20,7 +20,7 @@ DEFAULTS = {"enabled": True, "menu_width": 360, "menu_height": 300, "render_mode
                           "moveUp":"", "moveDown":"",
                           "copyShapeFill":"capslock+d", "copyStyle":"capslock+c", "pasteStyle":"capslock+v", "editStyle":"capslock+f",
                           "convertSmartObject":"f5", "cutMove":"capslock+x", "renameLayer":"f2"}}
-KEYS = {"tab": 9, "esc": 27, "space": 32, "capslock": 20, "ctrl": 17, "shift": 16, "alt": 18,
+KEYS = {"tab": 9, "esc": 27, "space": 32, "capslock": 20, "`": 192, "ctrl": 17, "shift": 16, "alt": 18,
         **{f"f{i}": 111+i for i in range(1, 13)},
         **{chr(i).lower(): i for i in range(65, 91)}, **{str(i): 48+i for i in range(10)}}
 MODIFIERS = {16, 17, 18, 91, 92}
@@ -33,13 +33,13 @@ def chord(value):
     if not value.strip():return ()
     names = value.lower().strip().split("+")
     if not names or any(name not in KEYS for name in names) or len(set(names)) != len(names):
-        raise ValueError("快捷键支持 ctrl/alt/shift/capslock/tab 加字母、数字、F1–F12、Space、Esc")
+        raise ValueError("快捷键支持 ctrl/alt/shift/capslock/tab 加字母、数字、F1–F12、`、Space、Esc")
     if any(name not in ("ctrl", "alt", "shift", "capslock", "tab") for name in names[:-1]):
         raise ValueError("组合键前缀仅支持 ctrl、alt、shift、capslock、tab")
     if names[-1] in ("ctrl", "alt", "shift") or (names[-1] == "capslock" and len(names) > 1):
         raise ValueError("快捷键需要一个触发键")
-    if len(names) == 1 and names[-1] not in ("capslock", "tab", "esc", "space") and not names[-1].startswith("f"):
-        raise ValueError("单键快捷键仅支持 CapsLock、Tab、Esc、Space、F1–F12")
+    if len(names) == 1 and names[-1] not in ("capslock", "tab", "`", "esc", "space") and not names[-1].startswith("f"):
+        raise ValueError("单键快捷键仅支持 CapsLock、Tab、`、Esc、Space、F1–F12")
     return tuple(KEYS[name] for name in names)
 
 

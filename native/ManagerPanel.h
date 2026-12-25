@@ -414,6 +414,142 @@ class Panel {
         }
         ImGui::PopID();
     }
+    static bool isSupportedSingleKey(const std::string& key){
+        if(key=="tab" || key=="`" || key=="capslock" || key=="esc" || key=="space")return true;
+        if(key.size()>=2 && key[0]=='f'){
+            try{
+                size_t used=0;
+                const int n=std::stoi(key.substr(1),&used);
+                return used==key.size()-1 && n>=1 && n<=12;
+            }catch(...){return false;}
+        }
+        return false;
+    }
+    static bool isSupportedComboKey(const std::string& key){
+        if(key.size()==1 && ((key[0]>='a' && key[0]<='z') || (key[0]>='0' && key[0]<='9')))return true;
+        if(key=="`" || key=="tab" || key=="space" || key=="esc")return true;
+        return key!="capslock" && isSupportedSingleKey(key);
+    }
+    static std::string keyDisplayLabel(const std::string& key){
+        if(key=="tab")return "Tab";
+        if(key=="`")return "`";
+        if(key=="capslock")return "CapsLock";
+        if(key=="esc")return "Esc";
+        if(key=="space")return "Space";
+        std::string out=key;
+        for(char& ch:out)if(ch>='a' && ch<='z')ch=char(ch-'a'+'A');
+        return out;
+    }
+    void editShortcut(const char* key,const char* binding){
+        ImGui::PushID(key);
+        const bool required=std::string_view(binding)=="toggle" || std::string_view(binding)=="hide";
+        std::string current=text(field(key,binding));
+        for(char& ch:current)if(ch>='A' && ch<='Z')ch=char(ch-'A'+'a');
+        while(!current.empty() && current.front()==' ')current.erase(current.begin());
+        while(!current.empty() && current.back()==' ')current.pop_back();
+
+        const bool empty=current.empty();
+        std::string prefixPart,triggerPart;
+        if(!empty){
+            const auto pos=current.rfind('+');
+            if(pos==std::string::npos){triggerPart=current;}
+            else{prefixPart=current.substr(0,pos);triggerPart=current.substr(pos+1);}
+        }
+
+        struct PrefixOpt{const char* value;Label label;};
+        static constexpr PrefixOpt prefixes[]={
+            {"",{"单键","Single"}},
+            {"capslock",{"CapsLock+","CapsLock+"}},
+            {"shift+capslock",{"Shift+Caps+","Shift+Caps+"}},
+            {"ctrl",{"Ctrl+","Ctrl+"}},
+            {"alt",{"Alt+","Alt+"}},
+            {"shift",{"Shift+","Shift+"}},
+            {"ctrl+shift",{"Ctrl+Shift+","Ctrl+Shift+"}},
+            {"ctrl+alt",{"Ctrl+Alt+","Ctrl+Alt+"}},
+            {"alt+shift",{"Alt+Shift+","Alt+Shift+"}},
+            {"tab",{"Tab+","Tab+"}},
+            {"shift+tab",{"Shift+Tab+","Shift+Tab+"}},
+        };
+        std::string prefixPreview;
+        if(empty)prefixPreview=t({"未设置","Unset"});
+        else{
+            const auto* found=std::find_if(std::begin(prefixes),std::end(prefixes),[&](const PrefixOpt& p){return prefixPart==p.value;});
+            prefixPreview=found!=std::end(prefixes)?std::string(t(found->label)):(prefixPart+"+");
+        }
+        const float gap=4.f*scale;
+        const float avail=std::max(120.f*scale,ImGui::GetContentRegionAvail().x);
+        const float prefixW=empty?avail:std::round((avail-gap)*0.56f);
+        const float triggerW=empty?0.f:std::max(56.f*scale,avail-gap-prefixW);
+        auto setBinding=[&](std::string next){
+            if(next!=current){
+                draft[key]=std::move(next);
+                shortcutCheckAfter=Clock::now()+std::chrono::milliseconds(50);
+            }
+        };
+
+        Rows prefixRows;
+        prefixRows.reserve(std::size(prefixes)+1);
+        if(!required)prefixRows.emplace_back(t({"未设置","Unset"}),"__unset__");
+        for(const auto& opt:prefixes)prefixRows.emplace_back(t(opt.label),opt.value);
+        const std::string selectedPrefix=empty?std::string("__unset__"):prefixPart;
+        requireText(prefixPreview);
+        const int chosenPrefix=MenuControls::listChoice("##prefix",prefixPreview.c_str(),prefixRows,nullptr,nullptr,nullptr,{},scale,
+            t({"无可用项目","No items available"}),t({"筛选","Filter"}),selectedPrefix.c_str(),{},prefixW);
+        if(chosenPrefix>=0){
+            const std::string& nextPrefix=prefixRows[size_t(chosenPrefix)].second;
+            if(nextPrefix=="__unset__")setBinding("");
+            else if(nextPrefix.empty()){
+                std::string nextKey=triggerPart;
+                if(!isSupportedSingleKey(nextKey)){
+                    if(std::string_view(binding)=="toggle")nextKey="tab";
+                    else if(std::string_view(binding)=="hide")nextKey="esc";
+                    else nextKey="f5";
+                }
+                setBinding(nextKey);
+            }else{
+                const bool prefixUsesTab=nextPrefix=="tab" || nextPrefix=="shift+tab";
+                std::string nextKey=triggerPart;
+                if(!isSupportedComboKey(nextKey) || (prefixUsesTab && nextKey=="tab"))nextKey="a";
+                setBinding(nextPrefix+"+"+nextKey);
+            }
+        }
+
+        if(!empty){
+            ImGui::SameLine(0,gap);
+            const std::string keyPreview=triggerPart.empty()?std::string(t({"选择按键","Key"})):keyDisplayLabel(triggerPart);
+            Rows triggerRows;
+            if(prefixPart.empty()){
+                static constexpr const char* singleKeys[]={
+                    "tab","`","capslock","esc","space",
+                    "f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12"
+                };
+                triggerRows.reserve(std::size(singleKeys));
+                for(const char* k:singleKeys)triggerRows.emplace_back(keyDisplayLabel(k),k);
+            }else{
+                static constexpr const char* comboKeys[]={
+                    "a","b","c","d","e","f","g","h","i","j","k","l","m",
+                    "n","o","p","q","r","s","t","u","v","w","x","y","z",
+                    "0","1","2","3","4","5","6","7","8","9",
+                    "f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12",
+                    "`","tab","space","esc"
+                };
+                const bool prefixUsesTab=prefixPart=="tab" || prefixPart=="shift+tab";
+                triggerRows.reserve(std::size(comboKeys));
+                for(const char* k:comboKeys){
+                    if(prefixUsesTab && std::string_view(k)=="tab")continue;
+                    triggerRows.emplace_back(keyDisplayLabel(k),k);
+                }
+            }
+            requireText(keyPreview);
+            const int chosenTrigger=MenuControls::listChoice("##trigger",keyPreview.c_str(),triggerRows,nullptr,nullptr,nullptr,{},scale,
+                t({"无可用项目","No items available"}),t({"筛选","Filter"}),triggerPart.c_str(),{},triggerW);
+            if(chosenTrigger>=0){
+                const std::string& chosenKey=triggerRows[size_t(chosenTrigger)].second;
+                setBinding(prefixPart.empty()?chosenKey:(prefixPart+"+"+chosenKey));
+            }
+        }
+        ImGui::PopID();
+    }
     void edit(const char* key,Label label,const char* binding=nullptr){
         ImGui::PushID(key);
         const auto current=text(field(key,binding));
@@ -1117,6 +1253,11 @@ class Panel {
                 }
             }
             ImGui::SameLine();
+            if(button({"设为 `","Use `"},currentToggle!="`")){
+                draft["shortcuts.toggle"]="`";
+                shortcutCheckAfter=Clock::now()+std::chrono::milliseconds(50);
+            }
+            ImGui::SameLine();
             if(button({"设为 CapsLock","Use CapsLock"},currentToggle!="capslock")){
                 draft["shortcuts.toggle"]="capslock";
                 shortcutCheckAfter=Clock::now()+std::chrono::milliseconds(50);
@@ -1224,12 +1365,12 @@ class Panel {
             if(visibleItems.empty()){
                 if(!showCaps)
                     line(t({"未找到匹配的快捷键","No matching shortcuts"}),MenuTextRole::Secondary);
-            }else if(ImGui::GetContentRegionAvail().x>=640*scale){
+            }else if(ImGui::GetContentRegionAvail().x>=680*scale){
                 if(ImGui::BeginTable("##shortcuts-grid",4,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_BordersInnerH)){
-                    ImGui::TableSetupColumn("lbl-l",ImGuiTableColumnFlags_WidthStretch,1.1f);
-                    ImGui::TableSetupColumn("in-l",ImGuiTableColumnFlags_WidthFixed,165*scale);
-                    ImGui::TableSetupColumn("lbl-r",ImGuiTableColumnFlags_WidthStretch,1.1f);
-                    ImGui::TableSetupColumn("in-r",ImGuiTableColumnFlags_WidthFixed,165*scale);
+                    ImGui::TableSetupColumn("lbl-l",ImGuiTableColumnFlags_WidthStretch,1.0f);
+                    ImGui::TableSetupColumn("in-l",ImGuiTableColumnFlags_WidthFixed,195*scale);
+                    ImGui::TableSetupColumn("lbl-r",ImGuiTableColumnFlags_WidthStretch,1.0f);
+                    ImGui::TableSetupColumn("in-r",ImGuiTableColumnFlags_WidthFixed,195*scale);
                     for(size_t i=0;i<visibleItems.size();i+=2){
                         ImGui::TableNextRow();
                         for(size_t side=0;side<2 && i+side<visibleItems.size();++side){
@@ -1238,7 +1379,7 @@ class Panel {
                             ImGui::AlignTextToFramePadding();
                             line(t(item.caption),MenuTextRole::Control);
                             ImGui::TableSetColumnIndex(int(side*2+1));
-                            editInline((std::string("shortcuts.")+item.key).c_str(),item.key);
+                            editShortcut((std::string("shortcuts.")+item.key).c_str(),item.key);
                             if(checked && !draft.empty())shortcutRowIssue(item.key);
                         }
                     }
@@ -1247,7 +1388,7 @@ class Panel {
             }else{
                 if(ImGui::BeginTable("##shortcuts-list",2,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_BordersInnerH)){
                     ImGui::TableSetupColumn("lbl",ImGuiTableColumnFlags_WidthStretch,1.f);
-                    ImGui::TableSetupColumn("in",ImGuiTableColumnFlags_WidthFixed,185*scale);
+                    ImGui::TableSetupColumn("in",ImGuiTableColumnFlags_WidthFixed,215*scale);
                     for(const auto* itemPtr:visibleItems){
                         const auto& item=*itemPtr;
                         ImGui::TableNextRow();
@@ -1255,7 +1396,7 @@ class Panel {
                         ImGui::AlignTextToFramePadding();
                         line(t(item.caption),MenuTextRole::Control);
                         ImGui::TableSetColumnIndex(1);
-                        editInline((std::string("shortcuts.")+item.key).c_str(),item.key);
+                        editShortcut((std::string("shortcuts.")+item.key).c_str(),item.key);
                         if(checked && !draft.empty())shortcutRowIssue(item.key);
                     }
                     ImGui::EndTable();

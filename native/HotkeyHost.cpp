@@ -32,7 +32,7 @@ static ShapeDrawInput shapeDraw;
 // chord ending in either key must still use the ordinary longest-match logic.
 struct PrimaryBindings {
     int toggle=0;
-    bool capsPrefix=false,customTab=false,customCaps=false;
+    bool capsPrefix=false,customTab=false,customCaps=false,customToggle=false;
     void compile(const std::array<Binding,19>& bindings) {
         *this={};
         for(const auto& b:bindings){
@@ -41,6 +41,11 @@ struct PrimaryBindings {
             else if(b.keys[b.count-1]==VK_TAB)customTab=true;
             else if(b.keys[b.count-1]==VK_CAPITAL)customCaps=true;
             for(int i=0;i+1<b.count;++i)if(b.keys[i]==VK_CAPITAL)capsPrefix=true;
+        }
+        if(toggle && toggle!=VK_TAB && toggle!=VK_CAPITAL){
+            for(const auto& b:bindings)
+                if(b.count && !(b.action==Toggle && b.count==1) && b.keys[b.count-1]==toggle)
+                    customToggle=true;
         }
     }
 };
@@ -87,7 +92,7 @@ struct KeyMachine {
     // A missing release is cancellation only. Never feed it to event(), where
     // a prefix release could pin a menu or complete an operation.
     ReconcileResult releaseChord(int key,ULONGLONG now) {
-        if((key!=VK_TAB && key!=VK_CAPITAL && key!='X') || !physical[key] || !consumed[key])return {};
+        if((key!=VK_TAB && key!=VK_CAPITAL && key!=VK_OEM_3 && key!='X') || !physical[key] || !consumed[key])return {};
         ReconcileResult result{1,key,now>=downTick[key]?now-downTick[key]:0,pending==key,false};
         if(result.hadPending)cancelGesture();
         if(key==VK_CAPITAL){
@@ -142,7 +147,7 @@ struct KeyMachine {
             if(!isConsumed) {
                 released=!asyncDown[k] && !rawDown[k];
             } else {
-                const bool primary=key==VK_TAB || key==VK_CAPITAL;
+                const bool primary=key==VK_TAB || key==VK_CAPITAL || key==VK_OEM_3;
                 const bool rawSawUp=!rawDown[k] && rawUpTick[k]>0 &&
                     (primary?rawUpTick[k]>downTick[k]:rawUpTick[k]>=downTick[k]);
                 const bool rawAliasUp=key!=k && !rawDown[key] && rawUpTick[key]>0 && rawUpTick[key]>=downTick[k];
@@ -150,9 +155,9 @@ struct KeyMachine {
             }
             if(released) {
                 physical[k]=false;
-                // These two keys have no aliases. Retire both flags together
+                // These keys have no aliases. Retire both flags together
                 // so reconciliation reports one release, not two.
-                if(key==VK_CAPITAL || key==VK_TAB)consumed[key]=false;
+                if(key==VK_CAPITAL || key==VK_TAB || key==VK_OEM_3)consumed[key]=false;
                 recordCleared(k);
             }
         }
@@ -293,11 +298,12 @@ struct KeyMachine {
         }
         // Decide the first plain press once. Repeats and releases above keep
         // that decision independent of later focus and binding publications.
-        if(!modified() && (key==VK_TAB || key==VK_CAPITAL)){
+        const bool nonCapsToggle=key && key!=VK_TAB && key!=VK_CAPITAL && key==cfg.primary.toggle && !cfg.primary.customToggle;
+        if(!modified() && (key==VK_TAB || key==VK_CAPITAL || nonCapsToggle)){
             const auto& map=cfg.primary;
-            if(map.toggle==key && !(key==VK_TAB?map.customTab:map.customCaps)){
-                if(key==VK_TAB){
-                    if(!visible && cfg.reserveTab)return consumed[key]=true;
+            if(map.toggle==key && !(key==VK_TAB?map.customTab:key==VK_CAPITAL?map.customCaps:map.customToggle)){
+                if(key!=VK_CAPITAL){
+                    if(key==VK_TAB && !visible && cfg.reserveTab)return consumed[key]=true;
                     if(visible?cfg.menuTools:cfg.editorInput)return false;
                 }
                 consumed[key]=true;
@@ -322,7 +328,7 @@ struct KeyMachine {
         const Binding* match=nullptr;
         bool tabPrefix=false;
         for (const auto& b:cfg.bindings) {
-            if (b.action==Toggle && b.count==1 && b.keys[0]==VK_TAB &&
+            if (b.action==Toggle && b.count==1 && b.keys[0]!=VK_CAPITAL &&
                 ((!visible && cfg.editorInput) || (visible && cfg.menuTools))) continue;
             bool hasCapsPrefix=false;
             for (int i=0;i<b.count;++i) if (b.keys[i]==VK_CAPITAL) hasCapsPrefix=true;
@@ -534,9 +540,9 @@ struct ChordRelease {
     void clear(){owned.store(0,std::memory_order_release);}
     void resetObserver(){device=nullptr;matched=0;downStamp=0;deferred=false;}
 };
-static ChordRelease capsRelease,tabRelease,xRelease;
+static ChordRelease capsRelease,tabRelease,graveRelease,xRelease;
 static ChordRelease* chordRelease(int key){
-    return key==VK_CAPITAL?&capsRelease:key==VK_TAB?&tabRelease:key=='X'?&xRelease:nullptr;
+    return key==VK_CAPITAL?&capsRelease:key==VK_TAB?&tabRelease:key==VK_OEM_3?&graveRelease:key=='X'?&xRelease:nullptr;
 }
 static std::atomic<ULONGLONG> hookThreadGapPeakMs{0},hookGapInNextPeakMs{0},hookGapOtherPeakMs{0};
 static std::atomic<ULONGLONG> nextHookIntervalUs{0};
@@ -1693,7 +1699,7 @@ static LRESULT CALLBACK frameProcedure(HWND window,UINT message,WPARAM wParam,LP
             const auto now=GetTickCount64();
             const auto stamp=DWORD(GetMessageTime());
             const int exactVk=resolveRawVKey(input.data.keyboard);
-            const auto observed=(exactVk==VK_TAB || exactVk==VK_CAPITAL)?rawEventTick(now,stamp):now;
+            const auto observed=(exactVk==VK_TAB || exactVk==VK_CAPITAL || exactVk==VK_OEM_3)?rawEventTick(now,stamp):now;
             const int rawVk=input.data.keyboard.VKey<256?int(input.data.keyboard.VKey):0;
             if(auto* chord=chordRelease(exactVk);chord && input.header.hDevice){
                 const auto token=chord->observe(input.header.hDevice,stamp,isUp);
@@ -2061,7 +2067,8 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             keys.reconcileModifiers(physicalModifiers((input.flags&LLKHF_ALTDOWN)!=0));
         Action action;
         HWND foreground=GetForegroundWindow();
-        const bool primary=logical==VK_TAB || logical==VK_CAPITAL;
+        const bool primary=logical==VK_TAB || logical==VK_CAPITAL ||
+            (logical==VK_OEM_3 && config.primary.toggle==VK_OEM_3);
         // A WinEvent can be late, or an HWND can have been recycled. Use the
         // current foreground PID for every primary press, including key-up.
         bool processScope=photoshopKeyScope(foreground);
@@ -2146,7 +2153,8 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             gradientBlocked[key]=true;return 1;
         }
         const int configuredToggleKey=config.primary.toggle?config.primary.toggle:VK_CAPITAL;
-        const bool gradientTabApply=configuredToggleKey==VK_TAB && logical==VK_TAB &&
+        const bool gradientTabApply=(configuredToggleKey==VK_TAB || configuredToggleKey==VK_OEM_3) &&
+            logical==configuredToggleKey &&
             foreground==config.gradient && GetPropW(foreground,GradientNavigation::editorIdleProperty)==config.gradientOwner;
         if(down && !keys.consumed[logical] && (GradientNavigation::applyKey(logical,keys.modified(),configuredToggleKey) || (logical==VK_DELETE && !keys.modified())) &&
            config.gradient && gradientNavigationLocked(config) &&
@@ -2281,13 +2289,15 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             localConfig.searchAllowed=searchInputAllowed(localConfig,foreground);
             localConfig.evidenceFresh=localConfig.searchAllowed;
         }
-        if(down && !repeated && logical!=VK_TAB)layerEnd={};
+        const bool textToggle=localConfig.primary.toggle==VK_TAB || localConfig.primary.toggle==VK_OEM_3;
+        const bool isTextToggle=textToggle && logical==localConfig.primary.toggle;
+        if(down && !repeated && !isTextToggle)layerEnd={};
         if(down && !repeated && (logical==VK_RETURN || logical==VK_ESCAPE) && commandScope && !visible && !keys.modified() &&
-           !keys.held[VK_CAPITAL] && localConfig.enabled && localConfig.primary.toggle==VK_TAB)
+           !keys.held[VK_CAPITAL] && localConfig.enabled && textToggle)
             layerEnd.observe(foreground,input.time);
         static HWND shiftCapsOwner=nullptr;
         const bool checkPrimary=primary && down && !repeated && commandScope && !visible &&
-            (logical==VK_CAPITAL || config.primary.toggle==VK_TAB);
+            (logical==VK_CAPITAL || (textToggle && logical==config.primary.toggle));
         // Hovering a Layers field can keep editorInput set even after Enter.
         // Apply the same live focus test to the rest of an owned Shift+Caps
         // chord as to its first down. Never use a previous window's decision.
@@ -2305,9 +2315,9 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                 wchar_t name[32]{};
                 if(liveGui.hwndFocus)GetClassNameW(liveGui.hwndFocus,name,32);
                 primaryInput(localConfig,evidence,fgRoot,liveGui,name,currentEpoch,
-                             logical==VK_TAB && !keys.modified() && !keys.held[VK_CAPITAL]);
+                             isTextToggle && !keys.modified() && !keys.held[VK_CAPITAL]);
                 // Live lock-free state published by InputContext.dll on the PS UI thread:
-                // zero-latency protection for canvas text/IME, and avoids leaking bare Tab
+                // zero-latency protection for canvas text/IME, and avoids leaking bare Tab/`
                 // during the 50-200ms Python InputFocus refresh window on verified surfaces.
                 if(liveGui.hwndFocus && localConfig.imeHook && !menuWindow(foreground)) {
                     const auto psSnap=psInputReader.sample(fgRoot,frameParent,now);
@@ -2317,7 +2327,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                         if(psSnap.flags&(PsInputCanvasText|PsInputEntryPending|PsInputComposition)) {
                             localConfig.editorInput=true;
                             localConfig.capsTextInput=true;
-                        } else if(logical==VK_TAB && !keys.modified() && !keys.held[VK_CAPITAL] &&
+                        } else if(isTextToggle && !keys.modified() && !keys.held[VK_CAPITAL] &&
                                   !localConfig.colorEditor && !localConfig.typesetOpen && !localConfig.menuTools &&
                                   (psSnap.flags&PsInputProtectedSurface) &&
                                   !liveGui.hwndCaret && !liveGui.hwndCapture && !liveGui.hwndMenuOwner &&
@@ -2336,7 +2346,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                 if(logical==VK_CAPITAL && down && liveGui.hwndFocus && !localConfig.editorInput &&
                    keys.nativeCapsRequested(localConfig))localConfig.textInput=false;
                 const auto prior=layerEnd;
-                if(logical==VK_TAB && layerEnd.take(foreground,liveGui,input.time) && !keys.modified() &&
+                if(isTextToggle && layerEnd.take(foreground,liveGui,input.time) && !keys.modified() &&
                    !keys.held[VK_CAPITAL] && !localConfig.colorEditor && !localConfig.typesetOpen){
                     localConfig.editorInput=false;
                     if(prior.edit==liveGui.hwndFocus && prior.epoch)finishing=prior;
@@ -2398,7 +2408,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             if(action==HoldCancel || action==HoldRelease)opening.clear();
         }
         if(down && !repeated && blocked && !(input.flags&LLKHF_INJECTED) &&
-           (key==VK_CAPITAL || key==VK_TAB || (key=='X' && keys.consumed[VK_CAPITAL])))
+           (key==VK_CAPITAL || key==VK_TAB || key==VK_OEM_3 || (key=='X' && keys.consumed[VK_CAPITAL])))
             chordRelease(key)->press(input.time,epoch);
         syncKeyAtomics();
         if(keys.shiftCapsReleased && shiftCapsOwner==foreground && controlThread)
@@ -2453,7 +2463,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         }
         // D-1: Record every plugin-relevant keydown decision in lock-free shared claim ring.
         if(down && processScope && capsClaimShared) {
-            const bool pluginKey=(input.vkCode==VK_CAPITAL || input.vkCode==VK_TAB || input.vkCode==VK_ESCAPE ||
+            const bool pluginKey=(input.vkCode==VK_CAPITAL || input.vkCode==VK_TAB || input.vkCode==VK_OEM_3 || input.vkCode==VK_ESCAPE ||
                                   input.vkCode==VK_F2 || input.vkCode==VK_F5 || input.vkCode=='F' ||
                                   keys.held[VK_CAPITAL] || blocked);
             if(pluginKey) recordKeyClaim(capsClaimShared,input.vkCode,input.time,GetTickCount64(),blocked?1u:2u);
@@ -3786,6 +3796,31 @@ static int selfTest() {
         check(!m.event(VK_TAB,false,true,tabCfg,true,a,338) && a==None);
         check(GradientNavigation::applyKey(VK_TAB,false,VK_TAB));
         check(!GradientNavigation::applyKey(VK_TAB,false,VK_CAPITAL));
+        check(GradientNavigation::applyKey(VK_OEM_3,false,VK_OEM_3));
+        check(!GradientNavigation::applyKey(VK_OEM_3,false,VK_TAB));
+        {
+            Config graveCfg=tabCfg;
+            graveCfg.bindings[0]={Toggle,{VK_OEM_3},1};
+            graveCfg.primary.compile(graveCfg.bindings);
+            graveCfg.editorInput=false;graveCfg.menuTools=false;graveCfg.colorEditor=false;
+            KeyMachine gm;Action ga=None;
+            check(gm.event(VK_OEM_3,true,true,graveCfg,false,ga,100) && ga==HoldBegin);
+            check(gm.event(VK_OEM_3,false,true,graveCfg,true,ga,150) && ga==HoldPin);
+            check(gm.event(VK_OEM_3,true,true,graveCfg,true,ga,200) && ga==Hide);
+            check(gm.event(VK_OEM_3,false,true,graveCfg,false,ga,220) && ga==None);
+            graveCfg.editorInput=true;
+            check(!gm.event(VK_OEM_3,true,true,graveCfg,false,ga,240) && ga==None);
+            check(!gm.event(VK_OEM_3,false,true,graveCfg,false,ga,250) && ga==None);
+            graveCfg.editorInput=false;graveCfg.menuTools=true;
+            check(!gm.event(VK_OEM_3,true,true,graveCfg,true,ga,260) && ga==None);
+            check(!gm.event(VK_OEM_3,false,true,graveCfg,true,ga,270) && ga==None);
+            graveCfg.menuTools=false;graveCfg.colorEditor=true;
+            check(gm.event(VK_OEM_3,true,true,graveCfg,true,ga,280) && ga==Toggle);
+            check(gm.event(VK_OEM_3,false,true,graveCfg,false,ga,290) && ga==None);
+            graveCfg.colorEditor=false;
+            check(gm.event(VK_OEM_3,true,true,graveCfg,false,ga,300) && ga==HoldBegin);
+            check(gm.releaseChord(VK_OEM_3,320).hadPending && !gm.physical[VK_OEM_3] && !gm.consumed[VK_OEM_3]);
+        }
         tabCfg.textInput=false;tabCfg.editorInput=false;tabCfg.colorEditor=false;tabCfg.menuTools=false;
         // CapsLock is a pure prefix: holding shows corner tip, never fires HoldBegin.
         check(m.event(VK_CAPITAL,true,true,tabCfg,false,a,400) && a==CapsTipShow);
@@ -4636,7 +4671,7 @@ static void emitReconciledEvent(const KeyMachine::ReconcileResult& res,const cha
 static bool anyHookInputHeld() {
     bool mouseHeld=sampleClicks.held[0] || sampleClicks.held[1] || thumbnailClicks.ownsSecondClick();
     for(bool held:mouseConsumed) mouseHeld=mouseHeld || held;
-    return keys.physical[VK_CAPITAL] || keys.physical[VK_TAB] || keys.physical['F'] ||
+    return keys.physical[VK_CAPITAL] || keys.physical[VK_TAB] || keys.physical[VK_OEM_3] || keys.physical['F'] ||
         keys.modified() || winRight.physical || mouseHeld;
 }
 struct HookThreadStart {
@@ -4801,6 +4836,7 @@ static void hookThreadMain(HookThreadStart* start) {
                 syncKeyAtomics();
                 if(!keys.physical[VK_CAPITAL])capsRelease.clear();
                 if(!keys.physical[VK_TAB])tabRelease.clear();
+                if(!keys.physical[VK_OEM_3])graveRelease.clear();
                 if(!keys.physical['X'])xRelease.clear();
                 const auto empty=[](const auto& state){return std::none_of(state.begin(),state.end(),[](bool v){return v;});};
                 if(!winRight.physical && empty(keys.physical) && empty(keys.consumed) && empty(gradientBlocked) && empty(keyPressed))
@@ -4838,7 +4874,7 @@ static void hookThreadMain(HookThreadStart* start) {
                 emit(FrameRestore);
             }
             auto cleared=keys.resetAll(now);
-            capsRelease.clear();tabRelease.clear();xRelease.clear();
+            capsRelease.clear();tabRelease.clear();graveRelease.clear();xRelease.clear();
             if(rotationKey>=0)releaseNavigationKey(rotationKey);
             liveKeyEditor=nullptr;
             nativeZoom={};
@@ -5094,7 +5130,7 @@ static int runRuntimeEntry(DWORD parent) {
             }
         } else if (message.message==resetAndRenewMessage) {
             capsRecovery.reset();
-            capsRelease.resetObserver();tabRelease.resetObserver();xRelease.resetObserver();
+            capsRelease.resetObserver();tabRelease.resetObserver();graveRelease.resetObserver();xRelease.resetObserver();
             rawKeyDown.fill(false);
             rawKeyUpTick.fill(0);rawKeyDownTick.fill(0);
             nativeCapsPass.record(0,0);
