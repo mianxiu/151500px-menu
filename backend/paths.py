@@ -74,8 +74,45 @@ def runtime_dir():
     return ROOT / ".runtime"
 
 
+def is_unified_host():
+    if not getattr(sys, "frozen", False):
+        return False
+    root = resource_root()
+    return (root / 'native/HotkeyHost.dll').is_file() and (root / 'native/MenuHost.dll').is_file()
+
+
+def hotkey_host_present():
+    root = resource_root()
+    if getattr(sys, "frozen", False) and (root / 'native/HotkeyHost.dll').is_file():
+        return True
+    return (root / 'native/HotkeyHost.exe').is_file()
+
+
+def menu_host_present():
+    root = resource_root()
+    if getattr(sys, "frozen", False) and (root / 'native/MenuHost.dll').is_file():
+        return True
+    return (root / 'native/MenuHost.exe').is_file()
+
+
+def hotkey_host_command(*args):
+    root = resource_root()
+    if getattr(sys, "frozen", False) and (root / 'native/HotkeyHost.dll').is_file():
+        return [str(Path(sys.executable).resolve()), '--hotkey-host', *(str(a) for a in args)]
+    return [str(root / 'native/HotkeyHost.exe'), *(str(a) for a in args)]
+
+
+def menu_host_command(*args):
+    root = resource_root()
+    if getattr(sys, "frozen", False) and (root / 'native/MenuHost.dll').is_file():
+        return [str(Path(sys.executable).resolve()), '--menu-host', *(str(a) for a in args)]
+    return [str(root / 'native/MenuHost.exe'), *(str(a) for a in args)]
+
+
 def overlay_command(url, token, runtime):
     root = resource_root()
-    return [str(root / 'native/MenuHost.exe'), '--parent', str(os.getpid()),
-            '--paint-history', str(Path(runtime)/'paint-history.json'),
-            '--icon', str(root / 'frontend/public/icon.ico')]
+    return menu_host_command(
+        '--parent', str(os.getpid()),
+        '--paint-history', str(Path(runtime) / 'paint-history.json'),
+        '--icon', str(root / 'frontend/public/icon.ico'),
+    )

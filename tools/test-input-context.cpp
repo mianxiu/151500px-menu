@@ -744,6 +744,71 @@ int main(int argc,char** argv) {
                 check(!takeMissedTab(tab),"Deliberately passed Tab turned into dead key when mapped");
                 tab.time=passedTime+12; // 12ms forward skew from slow external LL hook still matches claim
                 check(!takeMissedTab(tab),"Forward-skewed passed Tab misclassified as missed");
+                const auto guardFlags=TabHostEnabled|TabHostMapped|TabHostGuardActive|TabHostAllowRecover;
+                const auto publish=[&](unsigned flags){
+                    publishTabHostState(&hostShared,flags,ULONG_PTR(fixture),ULONG_PTR(policyCanvas),GetTickCount64());
+                };
+                publish(guardFlags|tabRoleFlags(VK_F8,VK_F9)|TabHostPrefixActive);
+                MSG custom=tab;
+                custom.message=WM_KEYDOWN;custom.lParam=1;custom.time=GetTickCount();
+                check(!takeMissedTab(custom),"Old menu key still owned");
+                for(unsigned role:{VK_F8,VK_F9}){
+                    for(DWORD lag:{0u,350u,1500u}){
+                        custom.message=WM_KEYDOWN;custom.wParam=role;custom.time=GetTickCount()-lag;
+                        check(takeMissedTab(custom),"Remapped workspace key leaked");
+                        const bool notified=PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE);
+                        check(!notified || role==VK_F8,"Prefix opened a menu");
+                        custom.message=WM_KEYUP;
+                        check(takeMissedTab(custom),"Remapped release leaked");
+                    }
+                }
+                publish(guardFlags);
+                // Give WH_KEYBOARD a corroborated time; HC_NOREMOVE must have
+                // no side effects, and the down/repeat/up can open only once.
+                check(PostMessageW(host,WM_APP+91,0,0) &&
+                      PeekMessageW(&request,host,WM_APP+91,WM_APP+91,PM_REMOVE),"keyboard stamp");
+                hostShared.rawTabTime.store(request.time);
+                recordKeyClaim(&freshClaims,VK_TAB,request.time,GetTickCount64(),TabRecheck);
+                InputContextTabHook(HC_NOREMOVE,VK_TAB,1);
+                check(!PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"peek issued Tab");
+                check(InputContextTabHook(HC_ACTION,VK_TAB,1)==1 &&
+                      InputContextTabHook(HC_ACTION,VK_TAB,0x40000001)==1 &&
+                      InputContextTabHook(HC_ACTION,VK_TAB,0xc0000001)==1,"keyboard ownership");
+                check(PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE) &&
+                      !PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"keyboard recovery count");
+                BYTE original[256]{},shifted[256]{};
+                check(GetKeyboardState(original)!=0,"read keyboard");
+                std::copy(original,original+256,shifted);
+                shifted[VK_SHIFT]=shifted[VK_LSHIFT]=0x80;
+                check(SetKeyboardState(shifted)!=0,"set Shift for chrome");
+                for(auto claim:{TabUnseen,TabNativeChord,TabChromeAnnounced,TabNativeInput}){
+                    tab.message=WM_KEYDOWN;tab.time=GetTickCount();
+                    recordKeyClaim(&freshClaims,VK_TAB,tab.time,GetTickCount64(),claim);
+                    check(!takeMissedTab(tab),"consumed Shift+Tab");
+                    const bool posted=PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE);
+                    check(posted==(claim==TabUnseen || claim==TabNativeChord),"Shift+Tab receipt count");
+                    if(posted)check(ULONG_PTR(GetPropW(control,tabRouteProp))==TabChromeOnly,"Shift+Tab opened menu");
+                    tab.message=WM_KEYUP;check(!takeMissedTab(tab),"consumed Shift+Tab release");
+                }
+                check(SetKeyboardState(original)!=0,"restore Shift fixture");
+                for(auto decision:{TabNativeChord,TabNativeInput,TabChromeAnnounced,TabRecheck}){
+                    tab.message=WM_KEYDOWN;tab.time=GetTickCount();
+                    recordKeyClaim(&freshClaims,VK_TAB,tab.time,GetTickCount64(),decision);
+                    const bool recover=decision==TabRecheck;
+                    check(takeMissedTab(tab)==recover,"Incorrect handling of classified Tab");
+                    tab.message=WM_KEYUP;check(takeMissedTab(tab)==recover,"Tab ownership changed on release");
+                    check(!!PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE)==recover,"Wrong recheck dispatch");
+                }
+                tab.message=WM_KEYDOWN;
+                publish(guardFlags|TabHostInputActive);
+                check(!takeMissedTab(tab),"Host input was overridden by uncertain Tab");
+                publish(guardFlags);
+                const bool enabledBefore=focusPolicy;
+                focusPolicy=false;
+                check(takeMissedTab(tab),"Tab guard disabled with IME off");
+                tab.message=WM_KEYUP;check(takeMissedTab(tab),"IME off release");
+                check(PeekMessageW(&request,host,tabFallbackMessage,tabFallbackMessage,PM_REMOVE),"IME off recovery missing");
+                focusPolicy=enabledBefore;
                 SetFocus(edit);tab.hwnd=edit;tab.message=WM_KEYDOWN;tab.time=GetTickCount();
                 check(!takeMissedTab(tab),"Guard intercepted Tab in native Edit");
                 SetFocus(policyCanvas);tab.hwnd=policyCanvas;

@@ -11,8 +11,26 @@ struct GlobalSettingsPanel {
         static constexpr const char* fields[]={"enabled","right_click_hide","remote_compatibility","render_mode","shortcuts","gradient_direct_overlay","gradient_layer_tint","shortcut_corner_tip"};
         for(auto key:fields)if(!settings.contains(key))return;
         for(auto key:fields)latest[key]=settings.at(key);
+        latest["shortcut_prefix"]=settings.value("shortcut_prefix",std::string("capslock"));
     }
     void keys(){
+        const char* roles[]={"capslock","tab","`","space","xbutton1","xbutton2",
+            "f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12",
+            "f13","f14","f15","f16","f17","f18","f19","f20","f21","f22","f23","f24"};
+        const auto old=draft.value("shortcut_prefix",std::string("capslock"));
+        size_t role=0;
+        for(size_t i=0;i<std::size(roles);++i)if(old==roles[i])role=i;
+        ImGui::TextUnformatted("组合功能键");
+        ImGui::SetNextItemWidth(-1);
+        MenuControls::choice("##combo-key",roles,role);
+        if(old!=roles[role]){
+            draft["shortcut_prefix"]=roles[role];
+            for(auto& entry:draft.at("shortcuts").items()){
+                auto& v=entry.value().get_ref<std::string&>();
+                auto pos=("+"+v).find("+"+old+"+");
+                if(pos!=std::string::npos)v.replace(pos,old.size(),roles[role]);
+            }
+        }
         const char* actions[]={"toggle","hide","select","color","moveToTop","moveToBottom","selectAbove","selectBelow","extendAbove","extendBelow","copyShapeFill","copyStyle","pasteStyle","editStyle","convertSmartObject","cutMove","renameLayer"};
         const char* names[]={"唤出菜单","收起菜单","选择组内图层","橙色图层标签","移到顶部","移到底部","单选上一个图层","单选下一个图层","向上扩展多选","向下扩展多选","复制形状填充","复制图层样式","粘贴样式/填充","打开图层样式","转换为智能对象","剪切移动图层","重命名图层"};
         ImGui::SetNextItemWidth(-1);
@@ -53,7 +71,7 @@ struct GlobalSettingsPanel {
                 check("remote_compatibility","远程操作兼容");
             }else{
                 check("enabled","启用菜单与快捷键");
-                check("shortcut_corner_tip","按住 CapsLock 显示角落快捷键提示");
+                check("shortcut_corner_tip","按住组合功能键显示角落快捷键提示");
                 check("right_click_hide","在菜单内右键收起");
                 std::string tint=draft.at("gradient_layer_tint");
                 bool highlight=!tint.empty();

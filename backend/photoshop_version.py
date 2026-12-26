@@ -1,21 +1,17 @@
-"""Photoshop installation/runtime version floor; metadata reads only."""
+"""Photoshop discovery. Host version metadata is diagnostic only."""
 import os
 from pathlib import Path
 import re
 
-MIN_PHOTOSHOP = (23,3,0)
-MIN_PHOTOSHOP_TEXT = '.'.join(map(str,MIN_PHOTOSHOP))
+# A syntactically valid host declaration for the shared Adobe registration.
+# Do not use this value as a product eligibility test.
+MIN_PHOTOSHOP_TEXT = '1.0.0'
 
 def version_tuple(value):
     if not isinstance(value,str) or not re.fullmatch(r'\d+(?:\.\d+){1,3}',value):
         raise ValueError('无法识别 Photoshop 版本')
     parts=tuple(int(p) for p in value.split('.'))
     return (parts+(0,0,0))[:3]
-
-def require_version(value):
-    if version_tuple(value)<MIN_PHOTOSHOP:
-        raise RuntimeError('需要 Photoshop '+MIN_PHOTOSHOP_TEXT+' 或更新版本，检测到 '+value)
-    return value
 
 def exe_version(path):
     import win32api
@@ -54,10 +50,15 @@ def installed_paths(explicit=None):
 def check_install_hosts(paths):
     found=[]
     for path in paths:
-        try:found.append({'path':str(path),'version':exe_version(path)})
-        except OSError:continue
-    supported=[item for item in found if version_tuple(item['version'])>=MIN_PHOTOSHOP]
-    if not supported:
-        versions=', '.join(item['version'] for item in found) or '未检测到安装'
-        raise RuntimeError('安装要求 Photoshop '+MIN_PHOTOSHOP_TEXT+' 或更新版本（'+versions+'）；自定义目录可用 --photoshop-exe 指定 Photoshop.exe')
-    return supported
+        path=Path(path)
+        if path.name.casefold()!='photoshop.exe' or not path.is_file():
+            continue
+        try:
+            version=exe_version(path)
+        except Exception:
+            # GetFileVersionInfo also raises pywintypes.error for missing resources.
+            version=None
+        found.append({'path':str(path),'version':version})
+    if not found:
+        raise RuntimeError('未找到 Photoshop.exe，自定义目录可用 --photoshop-exe 指定实际安装路径')
+    return found

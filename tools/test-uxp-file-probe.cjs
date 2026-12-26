@@ -412,25 +412,30 @@ async function main() {
 async function capabilityMatrix() {
   const manifest=JSON.parse(fs.readFileSync('uxp/offline-probe/manifest.json','utf8'));
   for(const [host,expected] of [['24.0',true],['24.0.0',true],['24.0.1',true],['24.0.1.112',true],
-    ['23.3.0',false],['23.5.0',false],['24.1.0',false],['24.2.0',false],['25.0.0',false],['24.0.bad',false],['',false]]) {
-    for(const official of [false,true]) {
+    ['23.2.9',true],['23.3.0',true],['23.5.0',true],['23.5.bad',true],['24.1.0',true],['24.2.0',true],['25.0.0',true],['29.0.1',true],['24.0.bad',true],['',true]]) {
+    for(const official of [false,true]) for(const native of [false,true]) {
       const files=new Map();let options;
       const folder={createFile:async name=>({write:async text=>files.set(name,text)})};
       const app={documents:[],activeDocument:null};
-      const ps={app,core:official?{redrawDocument:()=>{throw Error('startup must not redraw');}}:{},action:{addNotificationListener(){}}};
+      const unused=()=>{throw Error('unexpected host command at startup');};
+      const ps={app,core:{executeAsModal:unused,...(official?{redrawDocument:unused}:{})},
+        action:{addNotificationListener(){},...(native?{batchPlay:unused}:{})}};
       vm.runInNewContext(source,{module:{exports:{}},console,Date,setTimeout,clearTimeout,setInterval(){},
         require:name=>name==='photoshop'?ps:name==='uxp'?{host:{version:host},versions:{uxp:'6.3'},storage:{localFileSystem:{
           getDataFolder:async()=>folder,getPluginFolder:async()=>({getEntry:async()=>({read:async()=>JSON.stringify(manifest)})})
         }}}:name==='./labels.js'?((ps,session,settings)=>{options=settings;return {isolationID:()=>undefined,interfacePreferences:async()=>({}),selectionContext:()=>({}),selectionContextFresh:async()=>({})};}):'test-token'});
       await new Promise(resolve=>setImmediate(resolve));
       const heartbeat=JSON.parse(files.get('probe-last.json'));
-      assert.equal(options.legacyPreview,expected,host);
-      assert.equal(heartbeat.legacy_preview_available,expected,host);
+      const legacy=expected && !official;
+      assert.equal(options.legacyPreview,legacy,host);
+      assert.equal(options.nativeGradientView,legacy && native,host);
+      assert.equal(heartbeat.native_gradient_view_available,legacy && native,host);
+      assert.equal(heartbeat.legacy_preview_available,legacy,host);
       assert.equal(heartbeat.document_redraw_available,official,host);
       assert.equal(heartbeat.probe_version,manifest.version);
       assert.equal(files.has('probe-request.json'),false);
     }
   }
-  console.log('PASS: 24.0.0 standalone capability / 23.x excluded / actual official API / no startup writes');
+  console.log('PASS: API-based native and standalone preview / version-independent admission / actual official API / no startup writes');
 }
 main().then(capabilityMatrix).catch(error => {console.error(error); process.exitCode = 1;});

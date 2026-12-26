@@ -13,7 +13,7 @@ def state():
 
 class VersionHealthTests(unittest.IsolatedAsyncioTestCase):
  async def test_legacy_execution_capability_does_not_claim_draft_or_full_acceptance(self):
-  s=state();s['photoshop'].update(photoshop_version='24.0.1',document_redraw_available=False,legacy_preview_available=True)
+  s=state();s['photoshop'].update(photoshop_version='24.0.1',uxp_version='0.3.278',document_redraw_available=False,legacy_preview_available=True)
   value=await self.check(s);codes={f['code'] for f in value['findings']}
   self.assertIn('legacy_preview_available',codes);self.assertNotIn('legacy_preview_pending',codes)
  async def asyncSetUp(self):
@@ -54,8 +54,15 @@ class VersionHealthTests(unittest.IsolatedAsyncioTestCase):
  async def test_missing_modern_api_and_loss_are_warnings_not_compatibility_success(self):
   s=state();await self.check(s);s['photoshop']['photoshop_version']='26.1';s['photoshop']['document_redraw_available']=False
   result=await self.check(s);codes=[f['code'] for f in result['findings']]
-  self.assertTrue(result['attention']);self.assertIn('redraw_api_missing',codes);self.assertIn('redraw_capability_lost',codes)
+  self.assertTrue(result['attention']);self.assertNotIn('redraw_api_missing',codes);self.assertIn('redraw_capability_lost',codes)
   self.assertEqual(result['last_success']['versions']['photoshop'],'25.5.0')
+ async def test_working_fallback_does_not_warn_on_host_switch(self):
+  s=state();await self.check(s)
+  s['photoshop'].update(photoshop_version='unknown',uxp_version='0.3.278',document_redraw_available=False,legacy_preview_available=True)
+  s['uxp'].update(version='0.3.278',bundled_version='0.3.278')
+  result=await self.check(s)
+  self.assertNotIn('redraw_capability_lost',[f['code'] for f in result['findings']])
+  self.assertFalse(result['attention'])
  async def test_documented_floor_is_eligible_but_does_not_claim_preview_support(self):
   s=state();s['photoshop'].update(photoshop_version='23.3.0',document_redraw_available=False,legacy_preview_available=False)
   result=await self.check(s);codes=[f['code'] for f in result['findings']]
@@ -67,7 +74,7 @@ class VersionHealthTests(unittest.IsolatedAsyncioTestCase):
   self.assertIn('legacy_preview_pending',[f['code'] for f in result['findings']])
  async def test_unknown_versions_and_unreported_api_remain_explicit(self):
   s=state();s['photoshop']['photoshop_version']='future-host';result=await self.check(s)
-  self.assertTrue(result['attention']);self.assertIn('host_version_unrecognized',[f['code'] for f in result['findings']])
+  self.assertFalse(result['attention']);self.assertNotIn('host_version_unrecognized',[f['code'] for f in result['findings']])
   s=state();s['photoshop'].pop('document_redraw_available');result=await self.check(s)
   self.assertIn('redraw_capability_unreported',[f['code'] for f in result['findings']])
  async def test_plugin_mismatch_and_failed_start_are_captured(self):

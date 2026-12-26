@@ -515,7 +515,19 @@ class InputMethod(InputLanguage):
                     if not self.enabled() and not (self.focus_policy or self.policy.owned or self.policy.pending or self.verification):
                         with self.lock:self.ready={}
                         self.report.update(state='disabled',focus_policy=False,policy_windows=0,policy_residual=False)
-                        delay=2
+                        # Keep the PS thread route for bare Tab without starting
+                        # a TSF policy or disassociating any input context.
+                        settings=self.desktop.settings
+                        guard=(not old_context and settings['enabled'] and
+                               settings.get('shortcuts',{}).get('toggle') and
+                               '+' not in settings['shortcuts']['toggle'])
+                        if guard and sample.get('workspace') and sample.get('root') and sample.get('state')!='outside':
+                            attached=self.ime.bind_shortcuts(sample)
+                            self.report.update(frame_binding=attached.get('frame_binding'),
+                                last_wheel=attached.get('last_wheel'),
+                                second_channel_threads=attached.get('second_channel_threads',0),
+                                tab_keyboard_hook=attached.get('tab_keyboard_hook',False))
+                        delay=.25 if guard else 2
                         continue
                     # Attach and arm the synchronous focus policy before any UXP
                     # or tool read: PS startup must not delay shortcut protection.
@@ -566,6 +578,8 @@ class InputMethod(InputLanguage):
                         self.report.pop('error_type',None);self.report.pop('native_error_code',None)
                         self.report.update(state=sample.get('state'),focus_policy=self.focus_policy,
                             frame_binding=sample.get('frame_binding'),second_channel_threads=sample.get('second_channel_threads',0),
+                            tab_keyboard_hook=sample.get('tab_keyboard_hook',False),
+                            last_wheel=sample.get('last_wheel'),
                             context_revision=sample.get('context_revision'),tsf_state=sample.get('tsf_state'),
                             policy_himc_null=sample.get('policy_himc_null'),
                             focus_class=sample.get('class'),keyboard_layout=sample.get('layout'),

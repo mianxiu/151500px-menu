@@ -17,7 +17,6 @@ from .com_call import BoundScript, ComCall
 from .capabilities import UxpCapabilities, compatible_executor as compatible, legacy_preview_available
 from .commands import DOCUMENT_CREATIONS, PAINT_CLIPBOARD, SHAPE_TOOLS, validate_command
 from .tasks import TaskCancelled
-from .photoshop_version import MIN_PHOTOSHOP_TEXT, require_version
 from .plugins import version
 from .paths import file_stamp
 from .process_integrity import photoshop_identity
@@ -84,15 +83,15 @@ def _menu_shape_view(caps, paint):
 
 def gradient_view_candidate(heartbeat, preview, paint):
     """Only opt into the measured host, target and viewport envelope."""
+    caps = UxpCapabilities.from_heartbeat(heartbeat)
     if ((getattr(preview, 'gradient_overlay', False) is not True and
          getattr(preview, 'menu_gradient_view', False) is not True) or paint.get('mask_batch')
             or not (any((paint.get(k) or {}).get('kind') == 'gradient' for k in ('fill','stroke')) or
                     getattr(preview,'menu_gradient_view',False) is True and
                     getattr(preview,'gradient_overlay',None) is False and
-                    _menu_shape_view(UxpCapabilities.from_heartbeat(heartbeat),paint))
-            or not legacy_preview_available(heartbeat)):
+                    _menu_shape_view(caps,paint))
+            or not caps.native_gradient_view):
         return False
-    caps = UxpCapabilities.from_heartbeat(heartbeat)
     view = getattr(preview, 'gradient_view', None) or {}
     matrix, doc = view.get('matrix', ()), view.get('document', ())
     if (not isinstance(matrix,(list,tuple)) or len(matrix)!=6 or
@@ -110,13 +109,16 @@ def gradient_view_candidate(heartbeat, preview, paint):
     # accept orthogonal, equally scaled axes with the original handedness.
     rotated = ((caps.executor or ()) >= (0,3,232) and (b != 0 or a < 0) and
                abs(a-d)<1e-7 and abs(b+c)<1e-7 and .5-1e-7 <= math.hypot(a,b) <= 2+1e-7)
-    if not rotated and (caps.executor or ()) >= (0,3,237) and (b or large and a>0 and c==0) and a*d-b*c>0 and abs(a*b+c*d)<1e-7:
+    # A fitted non-rotated document can have separately rounded X/Y
+    # extents at any size. The executor also checks live zoom and DPI.
+    fitted = (caps.executor or ()) >= (0,3,279) and b==c==0 and a>0
+    if not rotated and (caps.executor or ()) >= (0,3,237) and (b or fitted or large and a>0 and c==0) and a*d-b*c>0 and abs(a*b+c*d)<1e-7:
         # PS rounds each rotated document extent in physical pixels. The
         # executor verifies the actual zoom and DPI before the first write.
         sx,sy=math.hypot(a,c),math.hypot(b,d)
-        if .5<=min(sx,sy)<=max(sx,sy)<=(4 if large else 2) and abs(sx-sy)<=.005*min(sx,sy):
+        if .5<=min(sx,sy)<=max(sx,sy)<=(4 if large or fitted else 2) and abs(sx-sy)<=.005*min(sx,sy):
             rotated=all(int(n)==n and abs(n*2/k-round(n*2/k))<1e-5 for n,k in zip(doc,(sx,sy)))
-    return caps.host == (24,0,1) and (caps.executor or ()) >= (0,3,220) and (aligned or rotated)
+    return aligned or rotated
 
 
 def menu_gradient_view(transport, heartbeat, preview, target, paint):
@@ -124,7 +126,7 @@ def menu_gradient_view(transport, heartbeat, preview, target, paint):
     caps = UxpCapabilities.from_heartbeat(heartbeat)
     owner = getattr(preview, 'owner_hwnd', None)
     if (getattr(preview, 'gradient_overlay', None) is not False or not owner or
-            caps.host != (24,0,1) or (caps.executor or ()) < (0,3,265) or not caps.legacy_preview or
+            not caps.native_gradient_view or (caps.executor or ()) < (0,3,265) or
             paint.get('mask_batch') or getattr(preview, 'effect_index', None) is not None or
             not (any((paint.get(k) or {}).get('kind') == 'gradient' for k in ('fill','stroke')) or
                  _menu_shape_view(caps,paint)) or
@@ -207,12 +209,13 @@ def live_plugin(heartbeat):
     if not isinstance(heartbeat,dict):return False
     if not compatible(heartbeat.get('probe_version')) or not 0<=time.time()*1000-heartbeat.get('plugin_time_ms',0)<15000:
         return False
-    require_version(heartbeat.get('photoshop_version'))
     return True
 
 
 class UxpTransport:
     def __init__(self, config):
+        from .layer_labels import LabelPalette
+        self.label_palette = LabelPalette()
         self.config=Path(config)
         self.storage=Path(os.environ.get('APPDATA',str(Path.home()/'AppData/Roaming')))/'Adobe/UXP/PluginsStorage/PHSP'
         self.pending=PendingUxp(self.config.parent/'uxp-pending.json',self.storage)
@@ -247,7 +250,7 @@ class UxpTransport:
         if len(candidates)>1:
             raise RuntimeError('检测到多个 Photoshop UXP 实例，请仅保留一个实例运行')
         if not candidates:
-            raise RuntimeError('UXP 未就绪，请启动 Photoshop '+MIN_PHOTOSHOP_TEXT+' 或更新版本')
+            raise RuntimeError('UXP 未就绪，请确认 Photoshop 已启动且已加载本项目插件')
         return candidates[0]
 
     def observe(self):
@@ -261,7 +264,6 @@ class UxpTransport:
                     age=time.time()*1000-heartbeat.get('plugin_time_ms',0)
                     if not compatible(heartbeat.get('probe_version')) or not 0<=age<15000:
                         raise ValueError('Observation lease expired')
-                    require_version(heartbeat.get('photoshop_version'))
                     return folder,heartbeat
                 except (OSError,ValueError,TypeError):
                     self._observation_binding=None
@@ -377,7 +379,11 @@ class UxpTransport:
                 if payload.get('command') in (None,'label') and payload.get('color') in ('seafoam','indigo','magenta','fuchsia'):
                     capabilities=UxpCapabilities.from_heartbeat(heartbeat)
                     if not capabilities.extended_label_executor:raise RuntimeError('新增标签需要正常重启PS加载UXP0.3.79；未提交修改')
-                    if not capabilities.extended_label_colors:raise RuntimeError('当前PS执行端未确认支持此标签颜色；未提交修改')
+                    if not capabilities.extended_label_colors or len(self.label_palette.available({
+                            'connected': True, 'label_session': heartbeat.get('session'),
+                            'photoshop_version': heartbeat.get('photoshop_version'),
+                            'extended_label_colors': True})) != 12:
+                        raise RuntimeError('当前 Photoshop 色表未确认支持此标签颜色；未提交修改')
                 if payload.get('command')=='layer.thumbnail':
                     raise RuntimeError('非静默缩略图已停用，未提交操作')
                 if payload.get('command')=='layer.frame' and version(heartbeat.get('probe_version'))<(0,3,99):raise RuntimeError('F聚焦需要正常重启PS加载UXP0.3.99')
@@ -492,7 +498,7 @@ class UxpTransport:
                             or payload.get('target',{}).get('session') != heartbeat.get('session')):
                         raise RuntimeError('渐变预览会话已改变，未提交修改')
                 elif payload.get('command')=='shape.preview' and not UxpCapabilities.from_heartbeat(heartbeat).redraw_document:
-                    raise RuntimeError('当前PS使用本地草稿，实时预览需要PS24.1及官方重绘API；未提交修改')
+                    raise RuntimeError('当前会话缺少可用的画布重绘接口，无法实时预览，已保留本地草稿；未提交修改')
                 if (payload.get('command')=='text.proof' or 'proof_history' in payload) and version(heartbeat.get('probe_version'))<(0,3,121):
                     raise RuntimeError('草稿画布需要 UXP 0.3.121')
                 if 'proof_scale' in payload and version(heartbeat.get('probe_version'))<(0,3,126):
@@ -1075,10 +1081,12 @@ class UxpBridge(PhotoshopBridge):
             value['photoshop_version']=heartbeat.get('photoshop_version')
             names=heartbeat.get('tool_patterns')
             value['tool_patterns']=[n for n in names[:128] if isinstance(n,str) and 0<len(n)<=128] if isinstance(names,list) else []
+            value['label_session']=heartbeat.get('session')
             value['extended_label_colors']=heartbeat.get('extended_label_colors') is True
             capability=heartbeat.get('document_redraw_available')
             value['document_redraw_available']=capability if type(capability) is bool else None
             value['legacy_preview_available']=heartbeat.get('legacy_preview_available') is True
+            value['native_gradient_view_available']=heartbeat.get('native_gradient_view_available') is True
             value['shape_clipboard_available']=(heartbeat.get('shape_clipboard_available') is True or
                 bool(heartbeat.get('session')) and getattr(self,'_paint_clipboard_session',None)==heartbeat.get('session'))
             value['layer_observation']=heartbeat.get('layer_observation',{})
@@ -1910,7 +1918,8 @@ class UxpBridge(PhotoshopBridge):
         _, heartbeat = await asyncio.to_thread(self._observe_transport)
         if version(heartbeat.get('probe_version')) < TAB_CHROME_VERSION:
             raise RuntimeError('自动勾选选项/工具栏需要 UXP 0.3.272 或更高版本')
-        response = await asyncio.to_thread(self.transport.call, 'inspect', restore_tab_chrome=True, timeout=3.0)
+        response = await asyncio.to_thread(self.transport.call, 'inspect', restore_tab_chrome=True,
+                                           expected_session=heartbeat['session'], timeout=3.0)
         result = response.get('tab_chrome')
         if not isinstance(result, dict) or result.get('checked') is not True:
             raise RuntimeError('未收到 Photoshop 选项/工具栏状态回执')

@@ -27,4 +27,4 @@ async function exercise(failure=false,host='24.0.1'){
  if(failure)assert.equal(terminal.result_unknown,true);
  await tick();assert.equal(prepares,1,'Consumed request must not be replayed');
 }
-(async()=>{for(const host of ['24.0.0','24.0.1']){await exercise(false,host);await exercise(true,host);}console.log('PASS legacy handshake 24.0.0/24.0.1: native reservation without modal or host reads; token/session fencing, terminal persistence, unknown preservation and no replay');})().catch(e=>{console.error(e);process.exitCode=1;});
+(async()=>{for(const host of ['23.3.0','23.5.5','24.0.0','24.0.1']){await exercise(false,host);await exercise(true,host);}console.log('PASS legacy handshake 23.3.0/23.5.5/24.0.0/24.0.1: native reservation without modal or host reads; token/session fencing, terminal persistence, unknown preservation and no replay');})().catch(e=>{console.error(e);process.exitCode=1;});

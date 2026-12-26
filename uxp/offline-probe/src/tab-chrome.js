@@ -102,14 +102,16 @@ function createTabChrome(ps) {
     const after = await ps.core.executeAsModal(async context => {
       if (context?.isCancelled) throw Error('恢复选项/工具栏已取消');
       // Re-read live native state inside modal so an already-restored bar is never toggled off.
-      const current = await readLiveStates(ids);
+      let current = await readLiveStates(ids);
       for (const key of ['options', 'tools']) {
+        if (context?.isCancelled) throw Error('恢复选项/工具栏已取消');
         if (!current[key].checked && current[key].enabled) {
-          const ok = await ps.core.performMenuCommand({ commandID: current[key].command });
-          if (ok) restored.push(key);
+          await ps.core.performMenuCommand({ commandID: current[key].command });
+          current = await readLiveStates(ids);
+          if (current[key].checked) restored.push(key);
         }
       }
-      return readLiveStates(ids);
+      return current;
     }, { commandName: '恢复选项栏和工具栏', timeOut: 0 });
     return {
       checked: true,

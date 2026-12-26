@@ -234,6 +234,8 @@ class Application(web.Application):
         self._tab_chrome_task=None
         self.recent_documents = RecentDocuments()
         self.label_palette = LabelPalette()
+        if isinstance(self.bridge, UxpBridge):
+            self.bridge.transport.label_palette = self.label_palette
         self.application_updates = ApplicationUpdates(self.runtime)
         self.uxp_auto=UxpAutoUpdate(self.runtime)
         self.filter_install = FilterInstall(self.runtime, self.uxp.plugin.with_name(FILTER_ID + '_PS'))
@@ -873,6 +875,40 @@ class Application(web.Application):
         if self.desktop.visible and self.desktop.menu_epoch==epoch:
             self.desktop._send_menu_event(reply)
 
+    async def style_preflight(self, event):
+        # Only a definitive pre-write refusal can take the old path. Group
+        # paste must keep its exact selection and validate all descendants.
+        from .operation_target import validate_target
+        desktop=self.desktop
+        owner=event['owner']
+        try:
+            if (self.closing or self.updating or desktop.visible or
+                    await asyncio.to_thread(desktop.clipboard_workspace)!=owner):
+                return
+            selecting=event.get('type')=='layer.direct'
+            command=event.get('command') if selecting else 'pasteStyle'
+            if selecting and command not in ('selectAbove','selectBelow','extendAbove','extendBelow'):return
+            binding=desktop.native_style.selection if selecting else desktop.native_style.binding
+            if not binding or binding[1]['grant']!=event.get('grant'):
+                return
+            if event['outcome']=='unavailable':
+                if selecting:
+                    await self.dispatch('action.execute',{'name':command},clipboard_context=(owner,None))
+                    return
+                desktop.native_style.revoke()
+                await self.clipboard_action('pasteStyle',{})
+                return
+            if event['outcome']!='legacy':return
+            target={**validate_target(event),'session':event['session']}
+            result=await self.dispatch('action.execute',{'name':command},clipboard_context=(owner,target))
+            if selecting:return
+            message=result.get('message') if result.get('cancelled') else '已粘贴图层样式'
+        except Exception as error:
+            logging.warning('Native style preflight stopped: %s',error)
+            message=str(error)
+        if desktop.target==owner:
+            await asyncio.to_thread(desktop.clipboard_feedback,owner,message)
+
     async def clipboard_action(self, name, args):
         if not self.desktop:return
         import time
@@ -880,6 +916,7 @@ class Application(web.Application):
         started=time.perf_counter()
         desktop=self.desktop
         choice=None
+        native_style=getattr(desktop,"native_style",None)
         chooser_handed_back=False
         async with self.panel_lock:
             scope_epoch=desktop.menu_epoch
@@ -948,8 +985,10 @@ class Application(web.Application):
                         async with self.panel_lock:
                             await asyncio.to_thread(hand_back_chooser)
                             chooser_handed_back=True
+                        if native_style:native_style.revoke()
                         details=await asyncio.to_thread(self.bridge.copy_clipboard,target['session'],
                             {'cache_token':token,'command':command,'target':target},require_publication)
+                        if native_style:native_style.copied(owner,details,target['session'])
             else:
                 installed,session=await asyncio.to_thread(self.bridge.clipboard_protocol) if isinstance(self.bridge,UxpBridge) else ((0,0,0),None)
                 if installed<(0,3,147):
@@ -963,6 +1002,7 @@ class Application(web.Application):
                     inspect_started=time.perf_counter()
                     async with self.operation_lock:
                         await asyncio.to_thread(require_publication)
+                        if native_style and copying:native_style.revoke()
                         if installed>=DIRECT_CLIPBOARD_VERSION and copying:
                             if not isinstance(session,str) or not session:raise TaskCancelled('剪贴板会话不可用')
                             details=await asyncio.to_thread(self.bridge.copy_clipboard,session,
@@ -986,6 +1026,7 @@ class Application(web.Application):
                                 response=await asyncio.to_thread(self.bridge.transport.call,'inspect',
                                     clipboard_options='copy' if copying else 'paste')
                                 details=response['clipboard_options']
+                        if native_style and copying:native_style.copied(owner,details,session)
                     logging.info('Clipboard %s options completed in %.1fms',name,(time.perf_counter()-inspect_started)*1000)
 
             if details is not None and not details.get('executed'):
@@ -1050,12 +1091,34 @@ class Application(web.Application):
             return
         previous = getattr(self, '_tab_chrome_task', None)
         if previous and not previous.done():
-            previous.cancel()
+            # An inspect request for chrome can already be executing a menu
+            # command in PS. Never cancel its waiter and submit another copy.
+            return
+        if not self.desktop:
+            return
+        origin = self.desktop.gui.GetForegroundWindow()
+        if not origin or not self.desktop._is_photoshop(origin):
+            return
+        def session():
+            hint = getattr(self.bridge, '_clipboard_protocol_hint', None)
+            return hint[2] if hint else None
+        original_session = session()
         async def _run():
             try:
                 if delay > 0:
                     await asyncio.sleep(delay)
-                await self.restore_tab_chrome(reason=reason, manual=False)
+                # Wait for local contention only. Never replay a published command
+                # or apply the previous window's request to another PS session.
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 30
+                while loop.time() < deadline:
+                    if (not self.desktop or self.desktop.gui.GetForegroundWindow() != origin
+                            or (original_session and session() != original_session)):
+                        return
+                    result=await self.restore_tab_chrome(reason=reason, manual=False)
+                    if result.get('skipped')!='busy':return
+                    await asyncio.sleep(.15)
+                logging.info('Auto restore Options/Tools skipped (%s): Photoshop busy',reason)
             except asyncio.CancelledError:
                 return
             except Exception as error:
@@ -1073,12 +1136,18 @@ class Application(web.Application):
                     or not self.preferences.data.get('auto_restore_tab_chrome', True)
                     or (self.preferences.data.get('shortcuts') or {}).get('toggle') != 'tab'):
                 return {'checked': False, 'skipped': 'disabled'}
+            if not self.desktop or not self.desktop._is_photoshop(self.desktop.gui.GetForegroundWindow()):
+                return {'checked': False, 'skipped': 'outside'}
             if self.operation_lock.locked() or self.bridge.busy or getattr(self.bridge, '_queue', []):
                 return {'checked': False, 'skipped': 'busy'}
         elif self.operation_lock.locked() or self.bridge.busy or getattr(self.bridge, '_queue', []):
             raise RuntimeError('请等待当前 Photoshop 操作完成后再勾选选项/工具栏')
         async with self.operation_lock:
             result = await self.bridge.restore_tab_chrome()
+        if not (result.get('options_checked') is True and result.get('tools_checked') is True):
+            missing = '、'.join(label for key,label in (('options_checked','选项'),('tools_checked','工具'))
+                                if result.get(key) is not True)
+            raise RuntimeError(f'Photoshop 未确认「{missing}」已打开，请在「窗口」菜单中核对')
         restored = result.get('restored') or []
         if restored:
             labels = {'options': '选项', 'tools': '工具'}
@@ -1294,11 +1363,14 @@ class Application(web.Application):
             )
             recent, label_colors = await asyncio.gather(
                 asyncio.to_thread(self.recent_documents.refresh, status.get('photoshop_version')),
-                asyncio.to_thread(self.label_palette.refresh, status),
+                asyncio.to_thread(self.label_palette.available, status),
             )
             if isinstance(self.bridge,UxpBridge) and not uxp['enabled']:
                 status={**status,'uxp_ready':False,'message':'UXP 执行已禁用'}
+            status={**status, 'extended_label_colors':len(label_colors)==12 and status.get('uxp_ready') is True}
             capabilities=UxpCapabilities.from_status(status).public_status(ready=status.get('uxp_ready') is True)
+            if not capabilities['extended_label_colors']:
+                label_colors=label_colors[:8]
             status={**status,'capabilities':capabilities}
             gradient = getattr(self,'gradient_editor',None)
             value = {"photoshop": status, "actions": ACTIONS, 'recent_documents':recent,
@@ -1460,6 +1532,9 @@ class Application(web.Application):
                     if not frame_preview.solo:
                         frame_preview.gradient_target=paused_target
                 async with self.operation_lock:
+                    if name=='copyStyle' or name.startswith('shape.copy'):
+                        style=getattr(self.desktop,'native_style',None)
+                        if style:style.revoke()
                     # Reserve before any awaited focus/target work. A repeat
                     # arriving during that work is rejected, never postponed.
                     if not self.bridge.busy:
@@ -1601,9 +1676,10 @@ class Application(web.Application):
                 raise RuntimeError("原生菜单未启动")
             self.desktop.attach(args.get("hwnd"), args.get("pid"), args.get("token"))
             return await self.dispatch("status", {})
-        if action == "control.open":
+        if action in ("control.open", "control.updates"):
             async with self.panel_lock:
-                return await asyncio.to_thread(self.control.open, asyncio.get_running_loop())
+                opener = self.control.open_updates if action == "control.updates" else self.control.open
+                return await asyncio.to_thread(opener, asyncio.get_running_loop())
         if action == "ui.restore_tab_chrome":
             return await self.restore_tab_chrome(
                 reason=(args or {}).get("reason", "manual"),
@@ -1614,7 +1690,7 @@ class Application(web.Application):
                 raise RuntimeError("请从当前 Caps 菜单保存设置")
             changes = args.get("params")
             allowed = {"enabled", "right_click_hide", "gradient_direct_overlay", "gradient_layer_tint",
-                       "remote_compatibility", "render_mode", "shortcuts", "shortcut_corner_tip", "auto_restore_tab_chrome"}
+                       "remote_compatibility", "render_mode", "shortcuts", "shortcut_prefix", "shortcut_corner_tip", "auto_restore_tab_chrome"}
             if not isinstance(changes, dict) or not changes or changes.keys() - allowed:
                 raise ValueError("无效的全局菜单设置")
             if "shortcuts" in changes:
@@ -1667,6 +1743,10 @@ class Application(web.Application):
             if self.canvas_installing:raise RuntimeError('请先完成或取消画布组件安装，再退出后台')
             active_op = self.bridge.has_active_operation() if hasattr(self.bridge, 'has_active_operation') else self.bridge.busy
             if self.operation_lock.locked() or active_op:raise RuntimeError("请先关闭图层样式窗口或等待操作结束，再退出后台")
+            style=getattr(self.desktop,'native_style',None)
+            if style:
+                style.close()
+                if style.locked():raise RuntimeError('请等待原生图层操作完成')
             # Let the response reach the browser before closing sockets.
             asyncio.get_running_loop().call_later(.2, self.stop_event.set)
             return {"message": "服务正在退出"}
@@ -1748,6 +1828,7 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
                 app.schedule_restore_tab_chrome((event_args.get('params') or {}).get('reason','auto'))
                 return
             mapping = {"toggle": "panel.toggle", "context": "panel.context", "open": "panel.open", "hide": "panel.hide", "dismiss": "panel.dismiss", "hold_begin": "panel.hold_begin", "hold_release": "panel.hold_release", "hold_cancel": "panel.hold_cancel", "control": "control.open", "quit": "service.quit"}
+            mapping['control.updates'] = 'control.updates'
             mapping['service.restart'] = 'service.restart'
             mapping['hold_pin'] = 'panel.hold_pin'
             mapping['recover_tab'] = 'panel.recover_tab'
@@ -1789,6 +1870,9 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
                 return
             if action=='isolation.exit':
                 await app.dispatch('action.execute',{'name':'layer.frame','exit_isolation':event_args['params']['id']})
+                return
+            if action=='style.preflight':
+                await app.style_preflight(event_args['params'])
                 return
             if action in ('copyShapeFill','copyStyle','copyFillStyle','pasteStyle','clipboard.choice'):
                 await app.clipboard_action(action,event_args)
@@ -1915,7 +1999,7 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
     status_task = filter_task = None
     try:
         if os.name == "nt" and not no_desktop:
-            app.desktop, app.tray = Desktop(f"http://127.0.0.1:{port}", notify, app.preferences.get(), app.runtime), Tray(notify)
+            app.desktop, app.tray = Desktop(f"http://127.0.0.1:{port}", notify, app.preferences.get(), app.runtime), Tray(notify, app.runtime)
             app.tray.set_paused(not app.preferences.data.get("enabled", True))
             app.tray.set_update_version(app.application_updates.snapshot()['available_version'])
             app.application_updates.on_checked = app.tray.set_update_version
@@ -1928,6 +2012,11 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             app.bridge.focus_guard = app.desktop.require_action_focus
             if isinstance(app.bridge,UxpBridge):app.bridge.document_guard=app.desktop.require_home
             if isinstance(app.bridge,UxpBridge):
+                from .native_style import NativeStyleLock
+                app.operation_lock=app.desktop.native_style=NativeStyleLock(app.runtime)
+                app.desktop.refresh_native_style=lambda owner:app.operation_lock.refresh(app.bridge.clipboard_protocol,
+                    lambda:app.desktop.overlay_can_idle() and app.uxp.enabled and not app.closing and
+                    not app._dialog_tasks and app.preferences.data.get('enabled',True),owner)
                 app.desktop.layer_context_provider=app.bridge.read_layer_context
                 app.desktop.layer_context_watch_folder=lambda:app.bridge.layer_context_folder
                 app.desktop.input_language_busy=lambda:app.bridge.busy or app.operation_lock.locked() or app.photoshop_launcher.active

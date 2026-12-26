@@ -5,31 +5,42 @@ from pathlib import Path
 import subprocess
 import time
 
-from .paths import resource_root
+from .paths import hotkey_host_command, hotkey_host_present, resource_root
 from .version import APP_VERSION
 
 
 def _check_native_assets():
     root = resource_root()
+    hotkey_dll = root / 'native/HotkeyHost.dll'
     hotkey_exe = root / 'native/HotkeyHost.exe'
     input_ctx = root / 'native/InputContext.dll'
+    menu_dll = root / 'native/MenuHost.dll'
     menu_exe = root / 'native/MenuHost.exe'
+    hotkey_ok = (hotkey_dll.is_file() and hotkey_dll.stat().st_size > 1024) or (hotkey_exe.is_file() and hotkey_exe.stat().st_size > 1024)
+    menu_ok = (menu_dll.is_file() and menu_dll.stat().st_size > 1024) or (menu_exe.is_file() and menu_exe.stat().st_size > 1024)
     return {
-        'hotkey_exe': hotkey_exe if hotkey_exe.is_file() else None,
+        'hotkey_exe': hotkey_exe if hotkey_exe.is_file() else (hotkey_dll if hotkey_dll.is_file() else None),
+        'hotkey_ok': hotkey_ok,
         'input_context_ok': input_ctx.is_file() and input_ctx.stat().st_size > 1024,
-        'menu_exe_ok': menu_exe.is_file() and menu_exe.stat().st_size > 1024,
+        'menu_exe_ok': menu_ok,
     }
 
 
 def run_hotkey_selftest(exe_path=None, timeout=6.0):
-    """Run HotkeyHost.exe --self-test out-of-process (verifies KeyMachine, F2, D-1 claim ring)."""
-    exe = Path(exe_path) if exe_path else (resource_root() / 'native/HotkeyHost.exe')
-    if not exe.is_file():
-        return {'ok': False, 'detail': '缺少 HotkeyHost.exe'}
+    """Run HotkeyHost --self-test out-of-process (verifies KeyMachine, F2, D-1 claim ring)."""
+    if exe_path:
+        exe = Path(exe_path)
+        if not exe.is_file():
+            return {'ok': False, 'detail': '缺少 HotkeyHost 组件'}
+        command = hotkey_host_command('--self-test') if exe.suffix.lower() == '.dll' else [str(exe), '--self-test']
+    else:
+        if not hotkey_host_present():
+            return {'ok': False, 'detail': '缺少 HotkeyHost 组件'}
+        command = hotkey_host_command('--self-test')
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
     started = time.perf_counter()
     try:
-        proc = subprocess.run([str(exe), '--self-test'], capture_output=True, text=True, timeout=timeout, creationflags=flags)
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=timeout, creationflags=flags)
     except subprocess.TimeoutExpired:
         return {'ok': False, 'detail': f'自测超时（>{timeout:.0f}s）'}
     except OSError as exc:

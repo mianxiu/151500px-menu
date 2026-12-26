@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from . import gradient_map
-from .photoshop_version import MIN_PHOTOSHOP, version_tuple
+from .photoshop_version import version_tuple
 from .plugins import version
 
 
@@ -30,6 +30,7 @@ class UxpCapabilities:
     extended_labels_reported: bool
     imaging_get_pixels: bool
     gradient_map_commit_reported: bool = False
+    native_gradient_view_reported: bool = False
 
     @classmethod
     def _from_signals(cls, value, executor_field):
@@ -42,6 +43,7 @@ class UxpCapabilities:
             value.get('extended_label_colors') is True,
             value.get('layer_preview_available') is True,
             value.get('gradient_map_commit_available') is True,
+            value.get('native_gradient_view_available') is True,
         )
 
     @classmethod
@@ -52,30 +54,23 @@ class UxpCapabilities:
     def from_status(cls, status):
         return cls._from_signals(status, 'uxp_version')
 
-    def _host_at_least(self, minimum):
-        return self.host is not None and self.host >= minimum
-
     def _executor_at_least(self, minimum):
         return self.executor is not None and self.executor >= minimum
 
     @property
     def host_supported(self):
-        return self._host_at_least(MIN_PHOTOSHOP)
-
-    @property
-    def redraw_expected(self):
-        return self._host_at_least((24, 1, 0))
+        # The caller has already observed a Photoshop plug-in session.
+        # Its version string is optional metadata.
+        return True
 
     @property
     def redraw_document(self):
-        return self.redraw_expected and self.redraw_reported is True
+        return self.redraw_reported is True
 
     @property
     def legacy_preview(self):
-        # UXP 0.3.44 added the standalone app.refresh channel for Photoshop 24.0.0.
-        minimum = (0, 3, 32) if self._host_at_least((24, 0, 1)) else (0, 3, 44)
-        return (self._host_at_least((24, 0, 0)) and not self.redraw_expected and
-                self._executor_at_least(minimum) and self.legacy_preview_reported and self.redraw_reported is False)
+        return (self.redraw_reported is False and self.legacy_preview_reported
+                and self._executor_at_least((0, 3, 32)) and self.executor[:2] == UXP_PROTOCOL)
 
     @property
     def extended_label_executor(self):
@@ -83,7 +78,17 @@ class UxpCapabilities:
 
     @property
     def extended_label_colors(self):
-        return self.extended_label_executor and self._host_at_least((25, 2, 0)) and self.extended_labels_reported
+        return self.extended_label_executor and self.extended_labels_reported
+
+    @property
+    def native_gradient_view(self):
+        if not self.legacy_preview:
+            return False
+        if self._executor_at_least((0, 3, 276)):
+            return self.native_gradient_view_reported
+        # Older executors predate the capability bit. 0.3.274 added
+        # standalone-only hosts, so it cannot establish the native route.
+        return self._executor_at_least((0, 3, 220)) and self.executor != (0, 3, 274)
 
     @property
     def gradient_view(self):
@@ -91,7 +96,7 @@ class UxpCapabilities:
 
     @property
     def gradient_map_commit(self):
-        return (self.host == gradient_map.ACTIVE_HOST and self._executor_at_least(gradient_map.MIN_EXECUTOR) and
+        return (self._executor_at_least(gradient_map.MIN_EXECUTOR) and
                 self.gradient_map_commit_reported)
 
     @property
@@ -100,9 +105,9 @@ class UxpCapabilities:
 
     def public_status(self, *, ready):
         # Readiness comes from the current transport and execution setting.
-        active = ready and self.host_supported and self.executor is not None and self.executor[:2] == UXP_PROTOCOL
+        active = ready and self.executor is not None and self.executor[:2] == UXP_PROTOCOL
         return {
-            'host_supported': self.host_supported if self.host is not None else None,
+            'host_supported': self.host_supported if ready or self.host is not None else None,
             'redraw_document': active and self.redraw_document,
             'legacy_preview': active and self.legacy_preview,
             'extended_label_colors': active and self.extended_label_colors,

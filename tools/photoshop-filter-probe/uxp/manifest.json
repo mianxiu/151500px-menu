@@ -2,11 +2,11 @@
   "manifestVersion": 5,
   "id": "com.15100px.menu.filter-probe",
   "name": "151500px Filter Bridge Probe",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "main": "main.js",
   "host": {
     "app": "PS",
-    "minVersion": "24.0.0",
+    "minVersion": "1.0.0",
     "data": { "apiVersion": 2, "loadEvent": "startup" }
   },
   "entrypoints": [{"type":"command","id":"status","label":{"default":"Filter Bridge Status"}}],

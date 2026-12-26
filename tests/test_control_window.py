@@ -10,6 +10,21 @@ from backend.control_window import ControlWindow, TITLE
 
 @unittest.skipUnless(os.name=='nt','Windows management window')
 class ControlWindowTests(unittest.TestCase):
+    def test_updates_navigates_only_the_owned_window(self):
+        control=ControlWindow('http://localhost')
+        control.process=SimpleNamespace(pid=100,poll=Mock(return_value=None))
+        control.hwnd=432
+        with patch.dict(os.environ,{'PX_MENU_NATIVE_MANAGER_TRIAL':'1'}), patch.object(control,'_owns',return_value=True), \
+             patch('win32gui.GetClassName',return_value='151500pxMenuManagerImGui') as cls, \
+             patch('win32gui.PostMessage') as post, patch('win32gui.ShowWindow'),patch('win32gui.SetForegroundWindow'):
+            control.open()
+            post.assert_not_called()
+            control.open_updates()
+            post.assert_called_once_with(432,0x8081,0,0)
+            cls.return_value='WrongClass'
+            with self.assertRaises(RuntimeError):control.open_updates()
+            self.assertEqual(post.call_count,1)
+
     def test_same_title_from_other_process_cannot_be_found_or_closed(self):
         control=ControlWindow('http://localhost')
         control.process=SimpleNamespace(pid=100,poll=Mock(return_value=None),wait=Mock())

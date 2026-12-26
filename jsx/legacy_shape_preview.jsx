@@ -345,20 +345,39 @@
                 (next.phase==='cancel' || next.phase==='commit' || (!pendingRedraw && next.phase==='preview'));
         }catch(_){return false;}
     }
+    function writeContents(type, descriptor) {
+        target();
+        var command=new ActionDescriptor(),ref=new ActionReference();
+        ref.putEnumerated(s('contentLayer'),c('Ordn'),c('Trgt'));
+        command.putReference(c('null'),ref);
+        command.putObject(c('T   '),type,descriptor);
+        executeAction(c('setd'),command,DialogModes.NO);
+        changed=true;
+    }
     function apply(p,phase) {
         progress('read',0,1);stage='read-before-frame';validate(p);target();var d=layerDescriptor();
         if(!same(raw(d),expectedRaw) || vectorMaskChanged(d,applied.mask || originalMask))throw Error('Style changed outside preview');
         progress('read',1,1);progress('write',0,1);
-        var fillChanged=!same(p.fill,applied.fill),strokeChanged=!same(p.stroke,applied.stroke),frameChanged=false,to,newFill,newStroke,r,command;
+        var fillChanged=!same(p.fill,applied.fill),strokeChanged=!same(p.stroke,applied.stroke),frameChanged=false,to,newFill,newStroke;
         if(fillChanged || strokeChanged){
             to=prepared.raw.vector?new ActionDescriptor():null;
-            if(fillChanged){newFill=build(p.fill,originalFill,originalFillType);if(to)to.putObject(s('fillContents'),newFill.type,newFill.descriptor);else to=newFill.descriptor;}
+            // shapeStyle can truncate fractional angles (e.g. -0.34 to 0).
+            // A direct gradientLayer write retains the double and the vector path.
+            var angle=p.fill.kind==='gradient' && p.fill.options && p.fill.options.angle;
+            var direct=fillChanged && (!to || typeof angle==='number' && angle%1!==0);
+            if(fillChanged){
+                newFill=build(p.fill,originalFill,originalFillType);
+                if(!direct)to.putObject(s('fillContents'),newFill.type,newFill.descriptor);
+            }
             if(prepared.raw.vector && (strokeChanged || p.fill.enabled!==applied.fill.enabled)){
                 newStroke=clone(originalStroke);newStroke.putInteger(s('strokeStyleVersion'),2);newStroke.putBoolean(s('fillEnabled'),p.fill.enabled);
                 if(strokeChanged){newStroke.putBoolean(s('strokeEnabled'),p.stroke.enabled);var oldContent=originalStroke.getObjectValue(s('strokeStyleContent'));var content=build(p.stroke,oldContent,originalStroke.getObjectType(s('strokeStyleContent')));newStroke.putObject(s('strokeStyleContent'),content.type,content.descriptor);newStroke.putUnitDouble(s('strokeStyleLineWidth'),c('#Pxl'),p.stroke.width);}
                 to.putObject(s('strokeStyle'),s('strokeStyle'),newStroke);
             }
-            stage='write-fill-stroke';command=new ActionDescriptor();r=new ActionReference();r.putEnumerated(s('contentLayer'),c('Ordn'),c('Trgt'));command.putReference(c('null'),r);command.putObject(c('T   '),prepared.raw.vector?s('shapeStyle'):newFill.type,to);executeAction(c('setd'),command,DialogModes.NO);changed=true;frameChanged=true;
+            stage='write-fill-stroke';
+            if(to && to.count)writeContents(s('shapeStyle'),to);
+            if(direct)writeContents(newFill.type,newFill.descriptor);
+            frameChanged=true;
         }
         if(p.mask){if(Math.abs(p.mask.feather-(applied.mask || originalMask).feather)>.00001){setMaskProperty('vectorMaskFeather','#Pxl',p.mask.feather);changed=true;frameChanged=true;}if(Math.abs(p.mask.density-(applied.mask || originalMask).density)>.00001){setMaskProperty('vectorMaskDensity','#Prc',p.mask.density);changed=true;frameChanged=true;}}
         progress('write',1,1);

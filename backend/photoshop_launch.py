@@ -16,7 +16,6 @@ import uuid
 from .paths import ROOT
 from .settings import atomic_json
 from .uxp_management import photoshop_process_ids, photoshop_running
-from .photoshop_version import exe_version, require_version
 from .version import APP_VERSION
 
 
@@ -33,7 +32,6 @@ def registered_executable(prog_id='Photoshop.Application'):
             value = match.group(1)
     path = Path(os.path.expandvars(value)).resolve(strict=True)
     if path.name.lower() != 'photoshop.exe': raise RuntimeError('COM 注册未指向 Photoshop.exe')
-    require_version(exe_version(path))
     return path
 
 
@@ -65,7 +63,6 @@ def focus_running_photoshop():
         image = Path(win32process.GetModuleFileNameEx(process, 0))
         if image.name.lower() != 'photoshop.exe':
             raise RuntimeError('Photoshop 窗口对应的进程已改变')
-        require_version(exe_version(image))
 
         def owns_window():
             return (win32gui.IsWindow(hwnd) and win32gui.IsWindowVisible(hwnd)
@@ -214,8 +211,10 @@ def execute_worker(request):
                 else:
                     app = win32com.client.Dispatch('Photoshop.Application')
                     report['existing_instance'] = False
-                report['photoshop_version'] = str(app.Version)
-                require_version(report['photoshop_version'])
+                try:
+                    report['photoshop_version'] = str(app.Version)
+                except Exception:
+                    report['photoshop_version'] = None
                 report['state'] = 'succeeded'
                 del app
             except Exception as error:

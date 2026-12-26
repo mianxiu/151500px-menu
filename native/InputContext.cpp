@@ -103,7 +103,13 @@ static bool ownMenu(HWND window) {
     if(snapshot==INVALID_HANDLE_VALUE)return false;
     PROCESSENTRY32W entry{};entry.dwSize=sizeof(entry);bool valid=false;
     for(BOOL found=Process32FirstW(snapshot,&entry);found;found=Process32NextW(snapshot,&entry))
-        if(entry.th32ProcessID==pid){valid=entry.th32ParentProcessID==ownerId && _wcsicmp(entry.szExeFile,L"MenuHost.exe")==0;break;}
+        if(entry.th32ProcessID==pid){
+            valid=entry.th32ParentProcessID==ownerId && (
+                _wcsicmp(entry.szExeFile,L"MenuHost.exe")==0 ||
+                _wcsicmp(entry.szExeFile,L"151500px-menu.exe")==0 ||
+                _wcsicmp(entry.szExeFile,L"PhotoshopMenu.exe")==0);
+            break;
+        }
     CloseHandle(snapshot);if(!valid)return false;
     const auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);
     FILETIME created{},exited{},kernel{},user{},ownerCreated{};
@@ -656,6 +662,7 @@ static bool rotateGradientView(HWND editor){
 }
 
 static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM wParam,LPARAM lParam) {
+    if(message==secondaryTabMessage){forwardSecondaryTab(window,DWORD(wParam));return 0;}
     if(message==controlMessage && (wParam>>8)==nonce) {
         const auto focus=reinterpret_cast<HWND>(lParam);const auto operation=wParam&255;
         // Normal service shutdown. Release the published endpoint while its owner
@@ -784,7 +791,7 @@ static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM wParam,LPARAM 
         return 0;
     }
     if(message==WM_DESTROY) {
-        cancelLayerTab();tabFallbackHeld=false;
+        cancelLayerTab();tabFallbackHeld=false;comboHeld=0;
         frameEnd(true);closeCapsClaimView();closePsInputView();frameHost=nullptr;lastMissedNotifyTick.store(0,std::memory_order_relaxed);
         focusPolicy=false;
         clearCanvasState(CanvasNone);
@@ -1033,6 +1040,32 @@ extern "C" __declspec(dllexport) BOOL WINAPI InputContextDetach() {
 extern "C" __declspec(dllexport) DWORD WINAPI InputContextOwner() {
     return ownerId;
 }
+// Thread-specific WH_KEYBOARD, never global. GetMessageTime alone can still
+// describe a previous message here. Require corroborating physical input,
+// otherwise let WH_GETMESSAGE decide with the actual MSG and target window.
+extern "C" __declspec(dllexport) LRESULT CALLBACK InputContextTabHook(int code,WPARAM key,LPARAM flags) {
+    if(code==HC_ACTION && fallbackCandidate(key) && GetCurrentThreadId()==mainAttachThread.load(std::memory_order_acquire) &&
+       frameHost && tabHostView && capsClaimView && !(flags&0x20000000L)) {
+        const bool up=(flags&0x80000000U)!=0;
+        if(up || (flags&0x40000000L)){
+            if(tabFallbackHeld && key==fallbackKey) {
+                if(up)tabFallbackHeld=false;
+                return 1;
+            }
+        }else{
+            if(key==fallbackKey)tabFallbackHeld=false;
+            const auto role=readTabHostState(tabHostView);
+            const DWORD stamp=DWORD(GetMessageTime());
+            if(role.valid && key==menuRoleKey(role.flags) && stamp && stamp==tabHostView->rawTabTime.load(std::memory_order_acquire) &&
+               GetTickCount()-stamp<=250 && tabCanRecover(lookupKeyClaim(capsClaimView,unsigned(key),stamp,GetTickCount64()))) {
+                MSG event{};
+                event.hwnd=GetFocus();event.message=WM_KEYDOWN;event.wParam=key;event.lParam=flags;event.time=stamp;
+                if(GetCursorPos(&event.pt) && takeMissedTab(event,true))return 1;
+            }
+        }
+    }
+    return CallNextHookEx(nullptr,code,key,flags);
+}
 extern "C" __declspec(dllexport) LRESULT CALLBACK InputContextQueueHook(int code,WPARAM wParam,LPARAM lParam) {
     if(code>=0 && wParam==PM_REMOVE) {
         auto& message=*reinterpret_cast<MSG*>(lParam);
@@ -1047,6 +1080,14 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK InputContextQueueHook(int code
             }
             if(message.message==WM_KEYDOWN) observeMissedKey(message,false);
             return CallNextHookEx(nullptr,code,wParam,lParam);
+        }
+        if(message.message==WM_MOUSEWHEEL && control && frameHost &&
+           tabWorkspaceForeground(GetForegroundWindow()) && workspaceSurface(message.hwnd)){
+            // Observe the flags Photoshop actually receives. Never replay,
+            // scale or change the wheel event, nor synthesize modifier keys.
+            const auto value=(GetTickCount64()<<3) | ((GetKeyState(VK_MENU)&0x8000)?1:0) |
+                ((GetKeyState(VK_LMENU)&0x8000)?2:0) | ((GetKeyState(VK_RMENU)&0x8000)?4:0);
+            SetPropW(control,L"PhotoshopMenu.InputContext.Wheel.v1",reinterpret_cast<HANDLE>(value));
         }
         if(message.message==WM_KEYDOWN && !(message.lParam&0x40000000L) &&
            ((message.wParam>='A' && message.wParam<='Z') || (message.wParam>='0' && message.wParam<='9') ||

@@ -415,12 +415,12 @@ class Panel {
         ImGui::PopID();
     }
     static bool isSupportedSingleKey(const std::string& key){
-        if(key=="tab" || key=="`" || key=="capslock" || key=="esc" || key=="space")return true;
+        if(key=="xbutton1" || key=="xbutton2" || key=="tab" || key=="`" || key=="capslock" || key=="esc" || key=="space")return true;
         if(key.size()>=2 && key[0]=='f'){
             try{
                 size_t used=0;
                 const int n=std::stoi(key.substr(1),&used);
-                return used==key.size()-1 && n>=1 && n<=12;
+                return used==key.size()-1 && n>=1 && n<=24;
             }catch(...){return false;}
         }
         return false;
@@ -431,6 +431,8 @@ class Panel {
         return key!="capslock" && isSupportedSingleKey(key);
     }
     static std::string keyDisplayLabel(const std::string& key){
+        if(key=="xbutton1")return "XButton1";
+        if(key=="xbutton2")return "XButton2";
         if(key=="tab")return "Tab";
         if(key=="`")return "`";
         if(key=="capslock")return "CapsLock";
@@ -439,6 +441,26 @@ class Panel {
         std::string out=key;
         for(char& ch:out)if(ch>='a' && ch<='z')ch=char(ch-'a'+'A');
         return out;
+    }
+    void editRolePrefix(){
+        const auto old=text(field("shortcut_prefix"));
+        Rows choices;
+        for(std::string k:{"capslock","tab","`","space","xbutton1","xbutton2"})
+            choices.emplace_back(keyDisplayLabel(k),k);
+        for(int n=1;n<=24;++n)choices.emplace_back("F"+std::to_string(n),"f"+std::to_string(n));
+        line(t({"组合功能键（自动替换关联组合键）","Combo key (updates linked shortcuts)"}),MenuTextRole::Control);
+        const int idx=MenuControls::listChoice("##combo-key",keyDisplayLabel(old).c_str(),choices,nullptr,nullptr,nullptr,{},scale,
+            t({"无可用项目","No items available"}),t({"筛选","Filter"}),old.c_str(),{},std::min(240.f*scale,ImGui::GetContentRegionAvail().x));
+        if(idx<0 || choices[size_t(idx)].second==old || old.empty())return;
+        const auto next=choices[size_t(idx)].second;
+        draft["shortcut_prefix"]=next;
+        for(const auto& item:value({"settings","shortcuts"}).items()){
+            const auto key="shortcuts."+item.key();
+            auto v=text(field(key.c_str(),item.key().c_str()));
+            const auto pos=("+"+v).find("+"+old+"+");
+            if(pos!=std::string::npos)draft[key]=v.replace(pos,old.size(),next);
+        }
+        shortcutCheckAfter=Clock::now()+std::chrono::milliseconds(50);
     }
     void editShortcut(const char* key,const char* binding){
         ImGui::PushID(key);
@@ -490,7 +512,15 @@ class Panel {
         Rows prefixRows;
         prefixRows.reserve(std::size(prefixes)+1);
         if(!required)prefixRows.emplace_back(t({"未设置","Unset"}),"__unset__");
-        for(const auto& opt:prefixes)prefixRows.emplace_back(t(opt.label),opt.value);
+        const auto role=text(field("shortcut_prefix"));
+        for(const auto& opt:prefixes){
+            const std::string old=opt.value;
+            if(old=="capslock" || old=="shift+capslock"){
+                const bool shift=old!="capslock";
+                prefixRows.emplace_back((shift?"Shift+":"")+keyDisplayLabel(role)+"+",(shift?"shift+":"")+role);
+            }else if(!(role=="tab" && (old=="tab" || old=="shift+tab")))
+                prefixRows.emplace_back(t(opt.label),opt.value);
+        }
         const std::string selectedPrefix=empty?std::string("__unset__"):prefixPart;
         requireText(prefixPreview);
         const int chosenPrefix=MenuControls::listChoice("##prefix",prefixPreview.c_str(),prefixRows,nullptr,nullptr,nullptr,{},scale,
@@ -521,16 +551,18 @@ class Panel {
             if(prefixPart.empty()){
                 static constexpr const char* singleKeys[]={
                     "tab","`","capslock","esc","space",
-                    "f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12"
+                    "f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12","f13","f14","f15","f16","f17","f18","f19","f20","f21","f22","f23","f24"
                 };
                 triggerRows.reserve(std::size(singleKeys));
                 for(const char* k:singleKeys)triggerRows.emplace_back(keyDisplayLabel(k),k);
+                if(std::string_view(binding)=="toggle")
+                    for(const char* k:{"xbutton1","xbutton2"})triggerRows.emplace_back(keyDisplayLabel(k),k);
             }else{
                 static constexpr const char* comboKeys[]={
                     "a","b","c","d","e","f","g","h","i","j","k","l","m",
                     "n","o","p","q","r","s","t","u","v","w","x","y","z",
                     "0","1","2","3","4","5","6","7","8","9",
-                    "f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12",
+                    "f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12","f13","f14","f15","f16","f17","f18","f19","f20","f21","f22","f23","f24",
                     "`","tab","space","esc"
                 };
                 const bool prefixUsesTab=prefixPart=="tab" || prefixPart=="shift+tab";
@@ -574,6 +606,13 @@ class Panel {
                 shortcuts.erase("moveDown");
             }
             shortcuts[key.substr(prefix.size())]=item.value();
+        }
+        if(draft.contains("shortcut_prefix")){
+            if(shortcuts.is_null()){
+                shortcuts=value({"settings","shortcuts"});
+                shortcuts.erase("moveUp");shortcuts.erase("moveDown");
+            }
+            shortcuts["_prefix"]=draft.at("shortcut_prefix");
         }
         return shortcuts;
     }
@@ -1274,6 +1313,7 @@ class Panel {
                     {"shortcuts.convertSmartObject","f5"},{"shortcuts.cutMove","capslock+x"},
                     {"shortcuts.renameLayer","f2"},
                 };
+                draft["shortcut_prefix"]="capslock";
                 for(const auto& item:defaults)draft[item.first]=item.second;
                 shortcutCheckAfter=Clock::now()+std::chrono::milliseconds(50);
             }
@@ -1289,10 +1329,7 @@ class Panel {
             }
             ImGui::SameLine();
             action({"勾选选项/工具","Check Options/Tools"},"ui.restore_tab_chrome",idle());
-            if(currentToggle=="capslock"){
-                shortcutIssueLine({"当前唤出键为旧版 capslock，建议切换为默认 tab（CapsLock 作为组合前缀）。",
-                    "Open key is legacy 'capslock'. Recommended default is 'tab' (CapsLock as combo prefix)."});
-            }
+            editRolePrefix();
             if(!draft.empty() && !shortcutDraftAllowsSave(shortcuts)){
                 if(checked)shortcutIssueLine({"保存前请修正标黄快捷键","Fix highlighted shortcuts before saving"});
                 else if(shortcuts==requestedShortcuts && pending!=shortcutCheckAction){
@@ -1345,7 +1382,7 @@ class Panel {
             std::string capsFilter=needle;
             capsFilter.erase(std::remove(capsFilter.begin(),capsFilter.end(),' '),capsFilter.end());
             const bool showCaps=std::string_view("切换大小写 shift+capslock ctrl+alt+capslock togglecapslock").find(capsFilter)!=std::string_view::npos;
-            if(showCaps){
+            if(showCaps && text(field("shortcut_prefix"))=="capslock"){
                 line(t({"切换大小写    Shift+CapsLock    /    Ctrl+Alt+CapsLock",
                         "Toggle Caps Lock    Shift+CapsLock    /    Ctrl+Alt+CapsLock"}),MenuTextRole::Control);
                 line(t({"松开 CapsLock 时切换大小写。按住 Shift+CapsLock 再按 W 或 S 可扩展图层多选，大小写保持不变。",
@@ -1425,7 +1462,7 @@ class Panel {
                         ImGui::TableSetColumnIndex(1);compactSwitchCell("ime_hook",{"输入法防干扰","IME hook"});
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);compactSwitchCell("remote_compatibility",{"远程操作兼容","Remote compatibility"});
-                        ImGui::TableSetColumnIndex(1);compactSwitchCell("shortcut_corner_tip",{"CapsLock 角落提示","CapsLock corner tip"});
+                        ImGui::TableSetColumnIndex(1);compactSwitchCell("shortcut_corner_tip",{"组合键角落提示","Combo key corner tip"});
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);compactSwitchCell("right_click_hide",{"在菜单内右键收起","Right-click to dismiss"});
                         ImGui::TableSetColumnIndex(1);compactSwitchCell("open_control_on_start",{"启动时打开后台管理","Open manager on launch"});
@@ -1771,6 +1808,7 @@ class Panel {
     }
 public:
     explicit Panel(HWND window,DWORD parent):owner(window),backendPid(parent),pipe(parent){}
+    void showUpdates(){group=3;tab=0;}
     bool tick(bool visible){
         bool changed=false;
         const auto response=pipe.poll();
@@ -1819,7 +1857,9 @@ public:
                 const auto shortcuts=shortcutDraft();
                 if(!shortcuts.is_null() && shortcuts!=checkedShortcuts && shortcuts!=requestedShortcuts){
                     requestedShortcuts=shortcuts;
-                    submit(shortcutCheckAction,{{"shortcuts",shortcuts}});
+                    auto payload=shortcuts;
+                    payload.erase("_prefix");
+                    submit(shortcutCheckAction,{{"shortcuts",payload},{"shortcut_prefix",field("shortcut_prefix")}});
                     changed=true;
                 }
             }

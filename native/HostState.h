@@ -214,10 +214,9 @@ static int supportedLabelCount(const Json& ps) {
         return extended!=capabilities->end() && extended->is_boolean() && extended->get<bool>()?12:8;
     }
     // Older service status and recorded preview fixtures predate the matrix.
-    int host=0,hostMinor=0,major=0,minor=0,patch=0;
-    std::sscanf(ps.value("photoshop_version",std::string()).c_str(),"%d.%d",&host,&hostMinor);
+    int major=0,minor=0,patch=0;
     std::sscanf(ps.value("uxp_version",std::string()).c_str(),"%d.%d.%d",&major,&minor,&patch);
-    return (host>25 || host==25 && hostMinor>=2) && ps.value("uxp_ready",false) && ps.value("extended_label_colors",false) && (major>0 || minor>3 || minor==3 && patch>=79)?12:8;
+    return ps.value("uxp_ready",false) && ps.value("extended_label_colors",false) && (major>0 || minor>3 || minor==3 && patch>=79)?12:8;
 }
 static bool layerPixelPreviewReady(const Json& ps) {
     const auto ready=ps.find("uxp_ready");

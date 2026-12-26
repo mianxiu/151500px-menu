@@ -35,7 +35,8 @@ def input_report(desktop):
         'last_missed_in_ps':getattr(desktop,'hook_last_missed_in_ps',None),
         'slow_external_hook':dict(getattr(desktop,'slow_external_hook',None) or {}),
         'second_channel_attached':attached,
-        'second_channel':pick(ime,('frame_binding','second_channel_threads','tsf_state','policy_himc_null')),
+        'second_channel':pick(ime,('frame_binding','second_channel_threads','tab_keyboard_hook','tsf_state','policy_himc_null')),
+        'last_wheel':pick(ime.get('last_wheel') or {},('tick_ms','alt','left_alt','right_alt')),
         'hook_events':event_log.recent(30) if event_log else [],
         'health':pick(health[1] if health else {},('scan_us','renew_us','timer_gap_ms','hook_pump_age_ms','hook_thread_gap_ms','hook_gap_in_next_ms','hook_gap_other_ms','control_thread_gap_ms','since_last_renew_ms','dedicated_hook_thread','power_throttling_disabled','callback_peak_us','keyboard_peak_us','pointer_peak_us','next_hook_peak_us','dropped_total','renew_ok','renew_attempted','input_epoch')),
         'configuration':{'sent':desktop.native_sequence,'applied':desktop.native_applied_sequence,
@@ -57,6 +58,8 @@ def verification(row):
 
 def key_decision(event):
     if event.get('matched_action') not in (None,'','None'):return 'action-emitted'
+    if event.get('key')==9 and event.get('tab_decision') in (1,2,3,4):
+        return {1:'tab-consumed',2:'tab-native',3:'modified-key',4:'tab-recheck'}[event['tab_decision']]
     if not event.get('enabled'):return 'disabled'
     if not event.get('process_scope'):return 'outside-photoshop'
     if not event.get('activation_allowed'):return 'activation-rejected'
@@ -69,6 +72,7 @@ def key_decision(event):
 
 def key_evidence(event):
     row=pick(event,('type','key','modifiers','matched_action','text_input','input_epoch','guard_epoch','guard_allowed','hwnd','pid','window_class','message','flags','key_time_ms','command_scope','process_scope','enabled','repeat','owned_before','blocked','activation_allowed','activation_active','taskbar_switching','decision_us','delivery_age_ms','dropped_total'))
+    if row.get('key')==9 and 'tab_decision' in event:row['tab_decision']=event['tab_decision']
     return {**row,'decision':key_decision(row),'received_at_ms':round(time.time()*1000)}
 
 def runtime_report(value):

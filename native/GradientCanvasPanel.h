@@ -191,6 +191,20 @@ struct GradientCanvasPanel {
     int active=-1,channel=-1,appliedDelta=0,hoveredHandle=-1;
     bool deleteWarning=false,axisPan=false;
     Handle pressedHandle{};
+    // Legacy canvas input forwards down/up pairs. Posted messages don't generate WM_LBUTTONDBLCLK.
+    struct RangeClick {
+        Point point;
+        DWORD time=0;
+        int index=-1,channel=-1,overlay=-1;
+        uint64_t revision=0;
+        bool released=false;
+        bool matches(Point p,DWORD now,int end,const GradientPanel& model) const {
+            return released && index==end && channel==model.channel && overlay==model.overlayIndex &&
+                revision==model.paintRevision && DWORD(now-time)<=GetDoubleClickTime() &&
+                2*std::abs(p.x-point.x)<=GetSystemMetrics(SM_CXDOUBLECLK) &&
+                2*std::abs(p.y-point.y)<=GetSystemMetrics(SM_CYDOUBLECLK);
+        }
+    } rangeClick;
     double dragAngle=0,previousAngle=0;
     enum Click { noClick, addStop, addOpacity, sampleColor, fitLine } click=noClick;
     bool vector=false;
@@ -252,6 +266,7 @@ struct GradientCanvasPanel {
     }
 
     void suspendPointer(){
+        rangeClick={};
         if(hit && IsWindowVisible(hit))ShowWindow(hit,SW_HIDE);
         if(hit && GetCapture()==hit)ReleaseCapture();
         active=-1;click=noClick;axisPan=false;
@@ -321,14 +336,21 @@ struct GradientCanvasPanel {
             }
             if(msg==WM_MOUSELEAVE){self->panel->handleHint.clear();self->hoveredHandle=-1;self->lastPaintRevision=0;return 0;}
             if(msg==WM_CAPTURECHANGED || msg==WM_CANCELMODE){
+                if(msg==WM_CANCELMODE || self->active>=0)self->rangeClick={};
                 self->active=-1;self->click=noClick;self->axisPan=false;self->deleteWarning=false;self->lastPaintRevision=0;
                 if(msg==WM_CANCELMODE && GetCapture()==hwnd)ReleaseCapture();
                 return 0;
             }
             if(msg==WM_LBUTTONDBLCLK){
+                self->rangeClick={};
                 POINT point{short(LOWORD(lp)),short(HIWORD(lp))};ClientToScreen(hwnd,&point);
                 if(self->foreground() && self->view.current() && self->panel->editable() && !navigationKeyHeld()){
                     const int hit=self->at({double(point.x),double(point.y)});
+                    if(hit>=0 && self->handles[hit].kind==range && self->channel==self->panel->channel &&
+                        !GradientNavigation::sampling(self->editor) && !self->panel->fitArmed){
+                        self->panel->resetScale();
+                        return 0;
+                    }
                     if(hit>=0 && self->handles[hit].kind==midpoint){
                         const auto& h=self->handles[hit];
                         auto& stop=self->panel->track(h.lane)[h.index];
@@ -351,7 +373,7 @@ struct GradientCanvasPanel {
                         if(hover>=0){
                             const auto& h=self->handles[hover];
                             self->panel->handleHint=h.kind==center?"拖动移动渐变中心":h.kind==range?
-                                (self->axis.linear?"拖动独立端点 · Alt 对称缩放":"拖动调整渐变范围"):
+                                (self->axis.linear?"拖动独立端点 · Alt 对称缩放 · 双击恢复 100%":"拖动调整渐变范围 · 双击恢复 100%"):
                                 h.kind==direction?"拖动调整方向 · Shift 吸附 15°":h.kind==midpoint?"拖动调整中点 · 双击重置为 50%":
                                 h.lane?"颜色标 · Alt 拖动复制":"透明度 · Alt 拖动复制";
                         }
@@ -368,6 +390,9 @@ struct GradientCanvasPanel {
                     if(self->click==addStop && self->startAxis.linear)self->panTrack(at);
                     if(self->click==fitLine){self->fitTail=at;self->lastPaintRevision=0;}
                     if(msg==WM_LBUTTONUP){
+                        if(self->active>=0 && self->rangeClick.index>=0 &&
+                            self->pressedHandle.kind==range && GetCapture()==hwnd &&
+                            self->panel->paint()==self->startPaint)self->rangeClick.released=true;
                         if(self->dropRemovesStop(at))self->panel->remove();
                         if(!self->axisPan)self->finishClick(at);
                         if(self->active>=0 || self->axisPan)self->panel->flush(true);
@@ -528,6 +553,8 @@ struct GradientCanvasPanel {
         }
     }
     void begin(Point p){
+        const auto previous=rangeClick;
+        rangeClick={};
         if(!IsWindowVisible(hit) || !panel->editable() || !foreground() || !view.current())return;
         if(navigationKeyHeld())return;
         const int index=GradientNavigation::sampling(editor)?-1:at(p);
@@ -546,6 +573,15 @@ struct GradientCanvasPanel {
             return;
         }
         const auto handle=handles[index];
+        if(legacyPreview && handle.kind==range && channel==panel->channel && !panel->fitArmed &&
+            GradientNavigation::canvasInput(hit,editor)){
+            const DWORD time=DWORD(GetMessageTime());
+            if(previous.matches(p,time,handle.index,*panel)){
+                panel->resetScale();
+                return;
+            }
+            rangeClick={p,time,handle.index,channel,panel->overlayIndex,panel->paintRevision};
+        }
         pressedScreen=p;pressed=view.fromScreen(p);startPaint=panel->paint();startAxis=axis;
         active=index;appliedDelta=0;pressedHandle=handle;
         dragAngle=0;previousAngle=std::atan2(startAxis.center.y-pressed.y,pressed.x-startAxis.center.x);
@@ -651,6 +687,8 @@ struct GradientCanvasPanel {
             translateCenter(delta);
             return;
         }else if(h.kind==range){
+            // A click preceding WM_LBUTTONDBLCLK must not recalculate the angle or center.
+            if(p.x==pressedScreen.x && p.y==pressedScreen.y && paint==startPaint)return;
             if(a.radial){
                 const Point at=a.unit*a.length+delta;
                 if(at.length()>.001){

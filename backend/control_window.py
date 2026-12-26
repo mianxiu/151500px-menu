@@ -6,7 +6,7 @@ import threading
 import time
 import webbrowser
 
-from .paths import ROOT, runtime_dir, system_dll_search
+from .paths import ROOT, menu_host_command, menu_host_present, runtime_dir, system_dll_search
 
 
 TITLE = "151500px-menu — 后台管理"
@@ -55,7 +55,14 @@ class ControlWindow:
         if getattr(application, "closing", False) is True or getattr(application, "updating", False) is True:
             raise RuntimeError("后台正在关闭或更新，请稍后重试")
 
-    def open(self, loop=None):
+    def open_updates(self, loop=None):
+        if os.name != "nt" or os.environ.get("PX_MENU_NATIVE_MANAGER_TRIAL", "1") == "0":
+            self._require_running_application()
+            webbrowser.open(self.url + "/#maintenance/updates")
+            return {"message": "已打开应用更新页面"}
+        return self.open(loop, updates=True)
+
+    def open(self, loop=None, *, updates=False):
         with self._lifecycle:
             self._require_running_application()
             if os.name != "nt":
@@ -81,6 +88,10 @@ class ControlWindow:
             if not self._owns(hwnd):
                 self.hwnd = None
                 raise RuntimeError(f"后台窗口未就绪，可手动访问 {self.url}")
+            if updates:
+                if win32gui.GetClassName(hwnd) != "151500pxMenuManagerImGui":
+                    raise RuntimeError("无法确认后台管理窗口")
+                win32gui.PostMessage(hwnd, 0x8081, 0, 0)  # WM_APP + 129, navigation only
             win32gui.ShowWindow(hwnd, 9)
             try:
                 if self._owns(hwnd):
@@ -91,17 +102,22 @@ class ControlWindow:
 
     def _launch(self, loop):
         native = os.environ.get("PX_MENU_NATIVE_MANAGER_TRIAL", "1") != "0"
-        host = ROOT / ("native/MenuHost.exe" if native else "native/control/ControlHost.exe")
-        if not host.is_file():
-            raise RuntimeError(f"后台窗口组件缺失，可手动访问 {self.url}")
-        command = [str(host), self.url, str(os.getpid())]
-        streams = subprocess.DEVNULL
         if native:
+            if not menu_host_present():
+                raise RuntimeError(f"后台窗口组件缺失，可手动访问 {self.url}")
             if self.manager is None or loop is None:
                 raise RuntimeError(f"后台窗口连接未就绪，可手动访问 {self.url}")
-            command = [str(host), "--manager-window", "--parent", str(os.getpid()),
-                       "--icon", str(ROOT / "frontend/public/icon.ico")]
+            command = menu_host_command(
+                "--manager-window", "--parent", str(os.getpid()),
+                "--icon", str(ROOT / "frontend/public/icon.ico"),
+            )
             streams = subprocess.PIPE
+        else:
+            host = ROOT / "native/control/ControlHost.exe"
+            if not host.is_file():
+                raise RuntimeError(f"后台窗口组件缺失，可手动访问 {self.url}")
+            command = [str(host), self.url, str(os.getpid())]
+            streams = subprocess.DEVNULL
         stopping = threading.Event()
         with system_dll_search():
             process = subprocess.Popen(

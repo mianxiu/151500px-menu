@@ -135,7 +135,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     const selected=doc.activeLayers;
     if(ps.app.activeDocument.id!==doc.id || selected.length!==1 || selected[0].id!==id)
       return {available:false};
-    const signature=JSON.stringify({raw,color:documentColor(doc)}),revision=revisionFor(key,signature);
+    const signature=valueKey({raw,color:documentColor(doc)}),revision=revisionFor(key,signature);
     const {fill,stroke}=decodePaint(doc,raw);
     // A live transaction needs only the frozen editor catalog. Refreshing
     // application-wide presets mid-drag adds unrelated host work, and cannot
@@ -533,6 +533,38 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     const {gradientFill,gradientFillMulti,...rest}=raw || {};
     return rest;
   }
+  // Writing a gradient can make PS serialize the same linear shadow contour
+  // as two default endpoints, a localized preset, or its resource identifier.
+  // Normalize the comparison only. Never rewrite the user's shadow descriptor.
+  function retainedStyleKey(effects) {
+    const view={...effects};
+    const linear=shadow=>{
+      const spec=shadow?.transferSpec;
+      if(spec?._obj!=='shapeCurveType' || Object.keys(spec).some(k=>!['_obj','name','curve'].includes(k)))return shadow;
+      const preset=['Linear','线性','$$$/Contours/Defaults/Linear=Linear','$$/Contours/Defaults/Linear=Linear'].includes(spec.name);
+      if(spec.curve===undefined ? !preset :
+          (!preset && !['Default','默认'].includes(spec.name)) ||
+          !Array.isArray(spec.curve) || spec.curve.length!==2 ||
+          !spec.curve.every((p,i)=>p?._obj==='curvePoint' && Object.keys(p).length===3 &&
+            p.horizontal===255*i && p.vertical===255*i))return shadow;
+      return {...shadow,transferSpec:{_obj:'shapeCurveType',name:'Linear'}};
+    };
+    for(const key of ['dropShadow','innerShadow']){
+      if(key in view)view[key]=linear(view[key]);
+      const multi=key+'Multi';
+      if(Array.isArray(view[multi])){
+        view[multi]=view[multi].map(linear);
+        // effectPayload leaves absent, disabled default slots to Photoshop.
+        // PS may omit them or regenerate different defaults. Never collapse a
+        // real effect, even a hidden one, or a custom contour.
+        const slot=view[multi][0];
+        if(placeholder(view[multi]) && slot._obj===key &&
+           slot.transferSpec?.name==='Linear' && slot.transferSpec._obj==='shapeCurveType' &&
+           Object.keys(slot.transferSpec).length===2)delete view[multi];
+      }
+    }
+    return valueKey(view);
+  }
   function noGradient(raw) {
     return !raw || !('gradientFill' in raw) && (!('gradientFillMulti' in raw) || placeholder(raw.gradientFillMulti));
   }
@@ -584,7 +616,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
   function patchStack(before,rows,cached,commit) {
     const {raw}=before,other=withoutGradients(raw);
     const sameOthers=actual=>raw===undefined?emptyStyle(withoutGradients(actual)):
-      valueKey(other)===valueKey(withoutGradients(actual));
+      retainedStyleKey(other)===retainedStyleKey(withoutGradients(actual));
     if(Array.isArray(rows) && !rows.length){
       if(!(commit?cached.canClear:cached.creating))throw Error('未确认删除渐变叠加');
       return {payload:other,verify:after=>noGradient(after.raw) && sameOthers(after.raw) &&
@@ -623,7 +655,11 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       if(!result || result.list.length!==items.length ||
           after.visible!==visible && !(after.visible===false && mutedGradients(after.raw,result)))
         throw Error('渐变叠加数量或可见性读回不符');
-      if(!sameOthers(after.raw))throw Error('渐变叠加之外的保留样式读回不符');
+      if(!sameOthers(after.raw)){
+        const prior=JSON.parse(retainedStyleKey(other)),next=JSON.parse(retainedStyleKey(withoutGradients(after.raw)));
+        const field=Object.keys({...prior,...next}).find(k=>valueKey(prior[k])!==valueKey(next[k]));
+        throw Error('渐变叠加之外的保留样式读回不符'+(field?'（'+field.slice(0,40)+'）':''));
+      }
       return items.every((item,pos)=>{
         const got=result.list[pos],row=rows[pos];
         if(!samePaint(result.fills[pos],row.gradient || base.fills[row.source]))
@@ -737,7 +773,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       // Retain metadata on any host extension entries we do not own.
       if(extras.some(extra=>Object.keys(extra).length))effect.gradient[key]=extras;
     }
-    return valueKey(unowned);
+    return retainedStyleKey(unowned);
   }
   // Report fixed field names and structural difference kinds only. The
   // descriptors themselves can contain user data and stay inside the modal.
@@ -1194,14 +1230,15 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     // Only admit a whole-pixel projection of this document at the read zoom.
     function roundedScale([a,b,c,d],z){
       const doc=ps.app.activeDocument;
-      // Above 2048 px PS can open at 66.67% and round the two dimensions
-      // separately even before rotation. Require exact physical extents.
+      // Fit-to-screen zoom also rounds the axes independently for small
+      // documents. Validate both against this document's actual zoom.
+      const upright=!b && a>0 && c===0;
       const large=Math.max(doc.width,doc.height)>2048;
       if(doc.id!==identity.documentID || doc.width*doc.height>2560*1920 ||
-          (!b && !(large && a>0 && c===0)) || a*d-b*c<=0 || Math.abs(a*b+c*d)>=1e-7)return 0;
+          (!b && !upright) || a*d-b*c<=0 || Math.abs(a*b+c*d)>=1e-7)return 0;
       const sx=Math.hypot(a,c),sy=Math.hypot(b,d),dpi=Math.round(sx*z);
       if((dpi!==1 && dpi!==2) || (unit!==undefined && Math.abs(dpi-unit)>1e-4) ||
-         Math.min(sx,sy)<.5 || Math.max(sx,sy)>(large?4:2) || Math.abs(sx-sy)>.005*Math.min(sx,sy))return 0;
+         Math.min(sx,sy)<.5 || Math.max(sx,sy)>(large || upright?4:2) || Math.abs(sx-sy)>.005*Math.min(sx,sy))return 0;
       for(const [n,k] of [[doc.width,sx],[doc.height,sy]]){
         const pixels=n*dpi/k;
         if(!Number.isInteger(n) || n<1 || n>2560 || pixels<1 ||
@@ -1259,7 +1296,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           if(!Number.isSafeInteger(nav.gesture) || nav.gesture<1 || typeof nav.zoom!=='boolean' ||
              ![nav.dx,nav.dy,nav.w,nav.h,nav.dpi].every(Number.isFinite) || nav.dpi<.5 || nav.dpi>8 ||
              Math.max(Math.abs(nav.dx),Math.abs(nav.dy),Math.abs(nav.w),Math.abs(nav.h))>65536)invalid();
-          if(gesture?.id!==nav.gesture)gesture={id:nav.gesture,ratio,m:baseline};
+          if(gesture?.id!==nav.gesture)gesture={id:nav.gesture,ratio};
           if(nav.fit===true){
             // Fit inside the current suspended history. Do not publish the
             // pending paint twice, even when the menu item is unavailable.
@@ -1272,14 +1309,34 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
             const factor=nav.end && Math.abs(nav.dx)<3?2:2**(nav.dx/(140*nav.dpi));
             wanted=Math.max(.5,Math.min(4,gesture.ratio*factor));
           }else{
-            const m=gesture.m,pixel=n=>({_unit:'pixelsUnit',_value:n});
-            ops.push(set('center',{_obj:'paint',horizontal:pixel(m[4]+(m[0]*(nav.w/2-nav.dx)+m[2]*(nav.h/2-nav.dy))/nav.dpi),
-              vertical:pixel(m[5]+(m[1]*(nav.w/2-nav.dx)+m[3]*(nav.h/2-nav.dy))/nav.dpi)}));
+            // PS center is a distance in the zoomed view, not a document pixel.
+            // Samples are absolute offsets from mouse-down and may be coalesced.
+            if(!gesture.center){
+              const [reply]=await ps.action.batchPlay([get('center')],{});
+              const {horizontal:x,vertical:y}=reply?.center || {};
+              const doc=ps.app.activeDocument;
+              if(!x || !y || !hasUnit(x,'distanceUnit') || !hasUnit(y,'distanceUnit') ||
+                 !singleTarget(doc,doc.activeLayers[0],identity))invalid();
+              gesture.center={x:x._value,y:y._value};
+            }
+            const distance=n=>({_unit:'distanceUnit',_value:n});
+            ops.push(set('center',{_obj:'center',horizontal:distance(gesture.center.x-nav.dx/nav.dpi),
+              vertical:distance(gesture.center.y-nav.dy/nav.dpi)}));
           }
         }
         // Both zoom writes and their readbacks run in the same PS batch.
         // No pending refresh or second plugin entry on release/commit.
-        if(!rotation || command)ops.push(zoom(wanted+(wanted>=4?-.0001:.0001)),zoom(wanted));
+        if(!rotation || command){
+          // At 90.91% on PS 23, a 0.0001 zoom pulse can leave BOTH rounded
+          // canvas dimensions unchanged. The write then reads back correctly
+          // while the screen stays stale. Cross one projected pixel on the
+          // longer axis and restore the exact zoom within this batch.
+          const doc=ps.app.activeDocument;
+          const span=Math.max(doc.width,doc.height);
+          const step=baseline[1]===0 && baseline[2]===0 && span>=1 && Number.isFinite(span)?
+            Math.max(.0001,1.01/span):.0001;
+          ops.push(zoom(wanted+(wanted+step>4?-step:step)),zoom(wanted));
+        }
       }
       // Keep the write, view pulse and fresh layer properties in one host
       // dispatch. No property from an earlier frame can verify this write.
@@ -1341,7 +1398,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     if(value?._obj==='error' || value?.layerID!==identity.layerID)throw Error('Photoshop 预览刷新目标校验失败');
     if(ps.app.activeDocument.id!==identity.documentID || ps.app.activeDocument.activeLayers.length!==1 ||
         ps.app.activeDocument.activeLayers[0].id!==identity.layerID)throw Error('Preview target changed before redraw');
-    if(typeof ps.core.redrawDocument!=='function')throw Error('当前PS使用本地草稿，实时预览需要PS24.1及官方重绘API');
+    if(typeof ps.core.redrawDocument!=='function')throw Error('当前会话缺少可用的画布重绘接口，无法实时预览，已保留本地草稿');
     if(io?.stage)await io.stage('redraw-native');
     await ps.core.redrawDocument({documentID:identity.documentID});
     const method='core.redrawDocument';
@@ -1475,7 +1532,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     const syncView=preview && legacyPreview && previewIO?.gradientView===true && request.gradient_view_v1===true &&
       typeof ps.core.redrawDocument!=='function' && (solidView || paints.some(v=>v.kind==='gradient'));
     if(preview && !syncView && typeof ps.core.redrawDocument!=='function')
-      throw Error('当前PS使用本地草稿，实时预览需要PS24.1及官方重绘API');
+      throw Error('当前会话缺少可用的画布重绘接口，无法实时预览，已保留本地草稿');
     const stage=async name=>{if(previewIO?.stage)await previewIO.stage(name);};
     await stage('enter-modal');
     // Photoshop may recreate thrown errors across the native modal boundary,
@@ -1509,18 +1566,20 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       let originalGeometry=null;
       if(preview)try{originalGeometry=await rollbackGeometry(doc,anchor.id,before.vector);}catch(_){}
       let appliedPaint=before,liveColors=before,appliedRaw=original,paintTouched=false;
-      const rawKey=raw=>JSON.stringify([raw.fill,raw.stroke,raw.vector]);
+      const rawKey=raw=>valueKey([raw.fill,raw.stroke,raw.vector,raw.strokeMissing]);
       let appliedRawKey=rawKey(original);
       const preparePaint=()=>{
         const key=valueKey;
         const fillChanged=key(params.fill)!==key(appliedPaint.fill),strokeChanged=key(params.stroke)!==key(appliedPaint.stroke);
         const paintChanged=fillChanged || strokeChanged;
-        // Vector-backed content must use Photoshop's shapeStyle setter.
-        // Direct solidColorLayer writes are unavailable in some real shapes,
-        // including vector masks inherited by a newly created solid fill.
+        // PS 23 truncates a fractional angle inside shapeStyle.fillContents.
+        // As in the legacy preview, use a direct gradientLayer setter for
+        // that fill only. The stroke and fill switch still need shapeStyle.
+        const angle=params.fill.kind==='gradient' && params.fill.options?.angle;
+        const direct=before.vector && fillChanged && Number.isFinite(angle) && !Number.isInteger(angle);
         const to=before.vector?{_obj:'shapeStyle'}:build(params.fill,original.fill);
         if(before.vector) {
-          if(fillChanged)to.fillContents=build(params.fill,original.fill);
+          if(fillChanged && !direct)to.fillContents=build(params.fill,original.fill);
           if(strokeChanged || params.fill.enabled!==appliedPaint.fill.enabled) {
             to.strokeStyle={...clone(appliedRaw.stroke),strokeStyleVersion:2,fillEnabled:params.fill.enabled};
             if(strokeChanged)Object.assign(to.strokeStyle,{strokeEnabled:params.stroke.enabled,
@@ -1529,7 +1588,16 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
               to.strokeStyle.strokeStyleLineWidth={_unit:'pixelsUnit',_value:params.stroke.width};
           }
         }
-        return {paintChanged,to};
+        const write=content=>({_obj:'set',_target:[{_ref:'contentLayer',_enum:'ordinal',_value:'targetEnum'}],
+          to:content,_options:{dialogOptions:'silent'}});
+        const commands=direct && !to.strokeStyle?[]:[write(to)];
+        if(direct)commands.push(write(build(params.fill,original.fill)));
+        return {paintChanged,commands,direct};
+      };
+      const writePaint=async (commands,message)=>{
+        const replies=await ps.action.batchPlay(commands,{continueOnError:false});
+        if(replies?.length!==commands.length)throw Error(message);
+        for(const response of replies)if(!response || response._obj==='error')throw Error(response?.message || message);
       };
       let prepared=preparePaint();
       const applyPreviewPaint=async (value,nav)=>{
@@ -1547,7 +1615,12 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         if(next.paintChanged || paintTouched) {
           await stage('read-color-before');
           const raw=await readCore(doc,identity.layerID,null,false);
-          if(!raw || rawKey(raw)!==appliedRawKey)throw Error('Fill or stroke changed outside preview');
+          if(!raw || rawKey(raw)!==appliedRawKey){
+            const field=['fill','stroke','vector','strokeMissing'].find(k=>valueKey(raw?.[k])!==valueKey(appliedRaw[k]));
+            const part=raw && ['fill','stroke'].includes(field) && Object.keys({...raw[field],...appliedRaw[field]})
+              .find(k=>valueKey(raw[field]?.[k])!==valueKey(appliedRaw[field]?.[k]));
+            throw Error('Fill or stroke changed outside preview ('+(field || 'descriptor')+(part?'.'+part:'')+')');
+          }
         }
         if(!next.paintChanged && !target())throw Error('Preview target changed during read');
         if(next.paintChanged) {
@@ -1557,16 +1630,14 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           // ID references can reject or silently do nothing. The frozen target
           // is checked immediately above, with no intervening await, and the
           // actual color/identity is checked again after the write.
-          const command={_obj:'set',_target:[{_ref:'contentLayer',_enum:'ordinal',_value:'targetEnum'}],
-            to:next.to,_options:{dialogOptions:'silent'}};
           // Absent strokes and ordinary fills may reject the optional
           // stroke getter. Retain their independent post-write observation.
-          const readback=syncView && before.vector && !appliedRaw.strokeMissing && !nav?[]:null;
-          if(syncView)receipt=await previewIO.refreshView(command,nav,readback);
-          else {
-            const [response]=await ps.action.batchPlay([command],{});
-            if(response?._obj==='error')throw Error(response.message || 'Photoshop 拒绝颜色预览');
-          }
+          // The same-batch adjustment returned by PS 23 for a direct
+          // gradient setter can still be transient. Observe the settled
+          // descriptor after the batch before accepting it as the next base.
+          const readback=syncView && before.vector && !next.direct && !appliedRaw.strokeMissing && !nav?[]:null;
+          if(syncView)receipt=await previewIO.refreshView(next.commands.length===1?next.commands[0]:next.commands,nav,readback);
+          else await writePaint(next.commands,'Photoshop 拒绝颜色预览');
           await stage('read-color-after');
           // Paint validation needs fresh identity/type/ancestor locks, not
           // sibling adjacency and sort capabilities on every color frame.
@@ -1645,15 +1716,11 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           params=previewStats.paint;
           prepared=preparePaint();
         }
-        const {paintChanged,to}=prepared;
+        const {paintChanged,commands}=prepared;
         if(context.isCancelled || !preview && Date.now()>request.expires_at_ms)throw Error('Cancelled or expired');
         if(!target())throw Error('Paint target changed before final write');
 
-        if(paintChanged) {
-          const [response]=await ps.action.batchPlay([{_obj:'set',_target:[{_ref:'contentLayer',_enum:'ordinal',_value:'targetEnum'}],
-            to,_options:{dialogOptions:'silent'}}],{});
-          if(response?._obj==='error')throw Error(response.message || 'Photoshop 拒绝修改形状颜色');
-        }
+        if(paintChanged)await writePaint(commands,'Photoshop 拒绝修改形状颜色');
         if(params.mask) {
           if(params.mask.feather!==anchor.vectorMaskFeather)anchor.vectorMaskFeather=params.mask.feather;
           if(params.mask.density!==anchor.vectorMaskDensity)anchor.vectorMaskDensity=params.mask.density;
@@ -2185,7 +2252,7 @@ createShapePaint.gradientMap=(()=>{
     const recent=new Map(),maxRecent=8;
     const revisionPattern=/^map-[0-9a-f]{32}$/;
     function accepts(request) {
-      if(!request || hostVersion!=='24.0.1' || request.session!==session)return false;
+      if(!request || request.session!==session)return false;
       if(request.operation==='inspect')return ownKeys(request,'expires_at_ms,gradient_map_target,id,operation,session,token') &&
         singleTarget(request.gradient_map_target) && request.gradient_map_target.session===session;
       const value=request.gradient_map;
@@ -2239,7 +2306,7 @@ createShapePaint.gradientMap=(()=>{
     }
     async function observe(target) {
       try {
-        if(hostVersion!=='24.0.1')return {available:false};
+        if(typeof ps.action?.batchPlay!=='function' || typeof ps.core?.executeAsModal!=='function')return {available:false};
         const state=await read(target);
         if(!state.snapshot.editable)return {available:false};
         let revision;

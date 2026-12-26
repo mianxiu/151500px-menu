@@ -15,19 +15,19 @@ const createGradientMapProbe=(ps,hostVersion,session,token)=>require('./src/grad
 
 module.exports = function createLabels(ps, session, options={}) {
   const nativeSelection=options.nativeSelection===true;
-  const extendedColors=extendedLabelColors(options.hostVersion);
+  const extendedColors=extendedLabelColors(ps);
   const layerSearch=createLayerSearch(ps,session,captureSelection);
   const textTools=createTextTools(ps,session,captureSelection,creationTree,options);
   const layerMove=createLayerMove(ps,session,captureSelection,creationTree);
   const layerView=createLayerView(ps,session,captureSelection,
-    options.hostVersion==='24.0.1'?capture:captureSelection,options.hostVersion==='24.0.1' && options.legacyPreview===true);
+    options.nativeGradientView===true?capture:captureSelection,options.nativeGradientView===true);
   // A bounded work-planning hint only. Every result still reads and validates
   // current identity/count/locks; this never supplies target capabilities.
   const nativePlan={total:null,single:true};
   const caps=createCapsActions(ps,session,capture,selectionContext,capsTree,captureSelection,nativeSelection,clipboardLayerWritable);
   const shapePaint=createShapePaint(ps,session,capture,selectionContext,options.legacyPreview===true);
   const gradientMap=createShapePaint.gradientMap.create(ps,session,options.hostVersion);
-  const captureSingleFill=!nativeSelection && /^24\.0\.1(?:\.\d+)*$/.test(options.hostVersion)?capture:null;
+  const captureSingleFill=!nativeSelection?capture:null;
   const paintClipboard=createPaintClipboard(ps,session,captureSelection,selectionContext,creationTree,shapePaint,captureSingleFill);
   const {clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,clearChoice,rememberClipboardCopy}=
     createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,setLabel,options.hostVersion);

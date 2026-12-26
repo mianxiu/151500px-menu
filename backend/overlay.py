@@ -2,7 +2,7 @@
 import argparse
 import subprocess
 from pathlib import Path
-from .paths import ROOT
+from .paths import ROOT, menu_host_command
 
 
 def cli():
@@ -15,8 +15,8 @@ def cli():
     args=parser.parse_args()
     output=args.preview_output.resolve()
     output.parent.mkdir(parents=True,exist_ok=True)
-    command=[str(ROOT/'native/MenuHost.exe'),'--icon',str(ROOT/'frontend/public/icon.ico'),
-             '--preview-output',str(output),'--preview-kind',args.preview_kind,'--preview-panel',args.preview_panel]
+    command=menu_host_command('--icon',str(ROOT/'frontend/public/icon.ico'),
+             '--preview-output',str(output),'--preview-kind',args.preview_kind,'--preview-panel',args.preview_panel)
     if args.preview_lifecycle: command.append('--preview-lifecycle')
     result=subprocess.run(command,capture_output=True,text=True,encoding='utf-8',timeout=30,creationflags=0x08000000)
     if result.returncode or not output.is_file():

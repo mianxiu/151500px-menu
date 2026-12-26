@@ -46,6 +46,9 @@ static int runManagerWindow(DWORD parent,const std::function<void()>& loadFont){
         MSG message;
         while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){
             if(message.message==WM_QUIT)return 0;
+            if(message.hwnd==window && message.message==WM_APP+129){
+                panel.showUpdates();frameDirty=true;continue;
+            }
             TranslateMessage(&message);DispatchMessageW(&message);
         }
         if(!IsWindow(window))return 0;

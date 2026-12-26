@@ -16,7 +16,7 @@ from io import BytesIO
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, RectangleObject
 
-from .paths import ROOT
+from .paths import ROOT, menu_host_command
 from .text_object import source
 
 
@@ -146,8 +146,8 @@ def _worker_request(payload, *, wpf=False):
     entry = _glyph_workers.get(slot)
     if entry is None or entry[0].poll() is not None:
         _stop_glyph_worker(slot)
-        tool, mode = (_WPF_TOOL, '--table-glyphs-daemon') if slot else (_GLYPH_TOOL, '--glyph-outlines-daemon')
-        process = subprocess.Popen([str(tool), mode], stdin=subprocess.PIPE,
+        cmd = [str(_WPF_TOOL), '--table-glyphs-daemon'] if slot else menu_host_command('--glyph-outlines-daemon')
+        process = subprocess.Popen(cmd, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
         responses = Queue()
         Thread(target=_receive_glyphs, args=(process.stdout, responses),

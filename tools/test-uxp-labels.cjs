@@ -44,9 +44,13 @@ async function main() {
   for(const color of ['seafoam','indigo','magenta','fuchsia'])assert.equal((await modern.setLabel({...request,color})).color,color);
   for(const version of ['24.0.1','25.0','25.1','25.1.9',undefined,'','unknown']) {
     const old=create(ps,'session',{hostVersion:version});const before=sets;
-    for(const color of ['seafoam','indigo','magenta','fuchsia'])await assert.rejects(old.setLabel({...request,color}),/25.2/);
-    assert.equal(sets,before,'Unsupported host must fail before writes');
+    for(const color of ['seafoam','indigo','magenta','fuchsia'])assert.equal((await old.setLabel({...request,color})).color,color);
+    assert.equal(sets,before+4,'An advertised interface is independent of the version string');
   }
+  const noModal=create({...ps,core:{}},'session',{hostVersion:'30.0'});
+  const priorWrites=sets;
+  await assert.rejects(noModal.setLabel({...request,color:'seafoam'}),/图层标签操作接口/);
+  assert.equal(sets,priorWrites);
   ps.app.version='24.0.1';
   for(const version of ['25.2','25.10.0','26.0.0','27.0.0']) {
     const current=create(ps,'session',{hostVersion:version});

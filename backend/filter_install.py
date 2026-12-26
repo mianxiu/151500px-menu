@@ -8,7 +8,7 @@ import struct
 
 from .paths import ROOT
 from .plugins import version
-from .photoshop_version import exe_version, installed_paths, version_tuple
+from .photoshop_version import installed_paths
 from .settings import atomic_json
 from .uxp_management import photoshop_running
 from .uxp_registration import UxpRegistration, create_plugin_temp
@@ -23,7 +23,9 @@ REVISIONS = {
     '151500px-TextFilterReply.8li': ('784fbbd76dc7135a3fc8848ddb40c015cbf7857975554fb7ff9b168bbd8844d9',
                                       '076e689efb0678e33ae517654ac464682d94ee810891029fa32a62a12c996994'),
     'main.js': ('4eae569dc10e97f33f69296b969fe9f0aae034228f7a131fff0323252c8db13a',),
-    'manifest.json': ('d04ff6b8be73a6b5300070a97185473b46b0514308c3fb1f51097aa0ae7433db',),
+    'manifest.json': ('d04ff6b8be73a6b5300070a97185473b46b0514308c3fb1f51097aa0ae7433db',
+                      'd48127c97eb1fccea9f2d280e806f39f0d6bdf35ce7f91b239f92e5875c06445',
+                      '0274f1e4e0cd41a04ec6b0bd99fbdea985b75cc01b6165ac837da2057cc2d976'),
 }
 NATIVE = ('151500px-TextFilterReply.8li', '151500px-TextFilterProbe.8bf')
 RECEIVER = ('main.js', 'manifest.json')
@@ -52,7 +54,7 @@ def supported_folders(executables):
             if stream.read(6) != b'PE\0\0\x64\x86':
                 continue
         folder = exe.parent / 'Plug-ins'
-        if folder.is_dir() and version_tuple(exe_version(exe)) >= (24, 0, 0):
+        if folder.is_dir() and exe.name.casefold() == 'photoshop.exe':
             folders.append(folder)
     return list(dict.fromkeys(folders))
 
@@ -225,7 +227,7 @@ class FilterInstall:
         try:
             if not folders:
                 self.inspection = {'hosts': [], 'installation': 'unsupported'}
-                self.state = {'phase': 'unsupported', 'message': '未找到支持诊断滤镜的 x64 Photoshop 24 或更高版本'}
+                self.state = {'phase': 'unsupported', 'message': '未找到 x64 Photoshop 的 Plug-ins 目录，无法安装诊断滤镜'}
                 return
             if self.receiver.is_dir() and any(p.name not in RECEIVER for p in self.receiver.iterdir()):
                 raise ValueError(f'滤镜接收端目录含有其他文件，已保留：{self.receiver}')

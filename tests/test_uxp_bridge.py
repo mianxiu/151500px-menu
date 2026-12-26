@@ -287,7 +287,10 @@ class UxpDiscoveryTests(unittest.TestCase):
             heartbeat={'session':'s','probe_version':'0.3.31','photoshop_version':host,
                        'document_redraw_available':capability,'plugin_time_ms':time.time()*1000}
             (folder/'probe-last.json').write_text(json.dumps(heartbeat),'utf-8')
-            with self.assertRaisesRegex(RuntimeError,'PS24.1'):
+            # An advertised redraw API is usable regardless of the host's
+            # release number. This fixture still predates the paint protocol.
+            reason='UXP0.3.42' if capability is True else '缺少可用的画布重绘接口'
+            with self.assertRaisesRegex(RuntimeError,reason):
                 self.transport.call('set_label',preview=object(),command='shape.preview',target={'session':'s'})
             self.assertFalse((folder/'probe-request.json').exists());self.assertIsNone(self.transport.pending.value)
 
@@ -511,7 +514,7 @@ class UxpDiscoveryTests(unittest.TestCase):
         folder=self.heartbeat(24)
         heartbeat=json.loads((folder/'probe-last.json').read_text('utf-8'));heartbeat.update(session='s')
         self.transport.config.write_text(json.dumps({'token':'a'*64}),'utf-8')
-        for executor,host,capability in [('0.3.78','25.2',True),('0.3.79','25.1',True),('0.3.79','25.2',None),('0.3.79','26.0',False)]:
+        for executor,host,capability in [('0.3.78','25.2',True),('0.3.79','25.1',1),('0.3.79','25.2',None),('0.3.79','26.0',False)]:
             heartbeat.update(probe_version=executor,photoshop_version=host,extended_label_colors=capability)
             (folder/'probe-last.json').write_text(json.dumps(heartbeat),'utf-8')
             for color in ('seafoam','indigo','magenta','fuchsia'):
@@ -650,9 +653,14 @@ class UxpDiscoveryTests(unittest.TestCase):
             p=folder/'probe-last.json';v=json.loads(p.read_text('utf-8'));v['photoshop_version']=host;p.write_text(json.dumps(v),'utf-8')
             self.assertEqual(self.transport.folder,folder)
 
-    def test_older_running_host_is_rejected(self):
-        self.heartbeat(23)
-        with self.assertRaisesRegex(RuntimeError,'23.3.0'):_ = self.transport.folder
+    def test_live_protocol_not_host_version_controls_discovery(self):
+        folder=self.heartbeat(22)
+        p=folder/'probe-last.json'
+        for host in ('20.0','23.2.9',None,'unknown'):
+            v=json.loads(p.read_text('utf-8'))
+            v['photoshop_version']=host
+            p.write_text(json.dumps(v),'utf-8')
+            self.assertEqual(self.transport.folder,folder)
 
 class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_cached_table_layout_rejects_host_source_drift_before_native_write(self):
@@ -1143,8 +1151,8 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.bridge._application=Mock(return_value=object())
         for host,plugin,capability,official,legacy in (
             ('24.0.0','0.3.44',True,False,True),('24.0.1','0.3.43',True,False,True),
-            ('24.0.0','0.3.43',True,False,False),('24.0.0','0.3.44',False,False,False),
-            ('23.5.0','0.3.44',True,False,False),('24.2.0','0.3.44',True,True,False)):
+            ('24.0.0','0.3.43',True,False,True),('24.0.0','0.3.44',False,False,False),
+            ('23.5.0','0.3.44',True,False,True),('24.2.0','0.3.44',True,True,False)):
             (folder/'probe-last.json').write_text(json.dumps({'photoshop_version':host,'probe_version':plugin,
                 'legacy_preview_available':capability,'document_redraw_available':official}),'utf-8')
             self.bridge._application.reset_mock();self.bridge.transport.call.reset_mock()
@@ -1235,5 +1243,5 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
             'tab_chrome': {'checked': True, 'restored': ['options', 'tools'], 'options_checked': True, 'tools_checked': True}
         }
         res = await self.bridge.restore_tab_chrome()
-        self.bridge.transport.call.assert_called_once_with('inspect', restore_tab_chrome=True, timeout=3.0)
+        self.bridge.transport.call.assert_called_once_with('inspect', restore_tab_chrome=True, expected_session='test', timeout=3.0)
         self.assertEqual(res['restored'], ['options', 'tools'])

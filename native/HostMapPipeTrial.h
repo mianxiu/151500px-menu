@@ -263,7 +263,7 @@ static bool runSharedMapPipeTrial(const std::string& session) {
     SharedMapPipe fixture(window,session,true);
     sharedMapPipeFixture=&fixture;
     fixture.ready();
-    std::thread(readEvents).detach();
+    std::thread(readEvents,GetCurrentThreadId()).detach();
     const auto deadline=GetTickCount64()+15000;
     while(GetTickCount64()<deadline && pumpMessages()){
         const DWORD wake=MsgWaitForMultipleObjectsEx(0,nullptr,250,QS_ALLINPUT,MWMO_INPUTAVAILABLE);

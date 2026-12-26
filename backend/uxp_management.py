@@ -52,9 +52,9 @@ def validate(folder, *, allow_previous_floor=False):
     if data.get('id') != PLUGIN_ID or version(data.get('version'))[:2] != (0, 3):
         raise ValueError('不是兼容的 151500px-menu UXP 插件（需要 0.3.x）')
     host = data.get('host', {})
-    floors={MIN_PHOTOSHOP_TEXT,'24.0.1'} if allow_previous_floor else {MIN_PHOTOSHOP_TEXT}
+    floors={MIN_PHOTOSHOP_TEXT,'23.3.0','24.0.1'} if allow_previous_floor else {MIN_PHOTOSHOP_TEXT}
     if host.get('app') != 'PS' or host.get('minVersion') not in floors:
-        raise ValueError('UXP 插件最低 Photoshop 版本必须为 '+MIN_PHOTOSHOP_TEXT)
+        raise ValueError('UXP 插件的 Photoshop 宿主声明与安装包不一致')
     if data.get('main')!='main.js' or data.get('manifestVersion')!=5 or host.get('data')!={'apiVersion':2,'loadEvent':'startup'}:
         raise ValueError('UXP 插件启动方式或 API 不兼容')
     if data.get('requiredPermissions')!={'localFileSystem':'plugin'}:

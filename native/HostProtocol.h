@@ -344,7 +344,8 @@ static void accept(const Json& event) {
     } else if (type=="status") {
         const auto& data=event.at("data"); const auto& ps=data.at("photoshop");
         labelCount=supportedLabelCount(ps);
-        applyLabelColors(data.value("label_colors",Json()));
+        const auto palette=data.value("label_colors",Json());
+        if(!applyLabelColors(palette) || palette.size()!=12)labelCount=8;
         {int major=0,minor=0,patch=0;std::sscanf(ps.value("uxp_version",std::string()).c_str(),"%d.%d.%d",&major,&minor,&patch);documentSortReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=64);individualSmartReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=65);capsReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=16);}
         {int major=0,minor=0,patch=0;std::sscanf(ps.value("uxp_version",std::string()).c_str(),"%d.%d.%d",&major,&minor,&patch);layerSearchReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=57);textSplitReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=59);shapeToolsReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=107);
          shapeStyleReady=ps.value("uxp_ready",false) && (major>0 || minor>3 || minor==3 && patch>=257);
@@ -416,14 +417,18 @@ static void accept(const Json& event) {
     else if (type=="popup.prepare") { previewProgress.clear();contextMode=event.value("mode","quick")=="context";resetMenu(); }
 }
 
-static void readEvents() {
+static void readEvents(DWORD uiThread) {
     try {
         std::string line;
         while (std::getline(std::cin,line)) {
             auto event=std::make_unique<Json>(Json::parse(line));
-            if (!PostMessageW(window,WM_APP,0,reinterpret_cast<LPARAM>(event.get()))) break;
+            if (GetWindowThreadProcessId(window,nullptr)!=uiThread ||
+                !PostMessageW(window,WM_APP,0,reinterpret_cast<LPARAM>(event.get()))) break;
             event.release();
         }
     } catch (...) {}
-    PostMessageW(window,gradientWindow?WM_APP+32:WM_CLOSE,0,0);
+    // An owner can disappear before the backend closes our input pipe.
+    if(GetWindowThreadProcessId(window,nullptr)!=uiThread ||
+       !PostMessageW(window,gradientWindow?WM_APP+32:WM_CLOSE,0,0))
+        PostThreadMessageW(uiThread,WM_QUIT,0,0);
 }

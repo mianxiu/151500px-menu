@@ -1,6 +1,6 @@
-function extendedLabelColors(version) {
-  const match=/^(\d+)\.(\d+)(?:\.|$)/.exec(String(version));
-  return !!match && (Number(match[1])>25 || Number(match[1])===25 && Number(match[2])>=2);
+function extendedLabelColors(ps) {
+  // Accepted values are verified against every selected layer in the modal.
+  return typeof ps.action?.batchPlay==='function' && typeof ps.core?.executeAsModal==='function';
 }
 function selectionKind(k,kind,background) {
   if(background)return 'background';

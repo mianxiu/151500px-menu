@@ -293,16 +293,13 @@ static bool editorColorSelfTest() {
 #include "HostSurfaceTrial.h"
 #include "HostMapPipeTrial.h"
 
-int main() {
+static int runMenuHostImpl(int argc, wchar_t** argv) {
     // Report CRT assertions to overlay.log rather than a blocking OS dialog.
     _set_error_mode(_OUT_TO_STDERR);
-    int argc;LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
     if(argv && argc==2 && std::wstring(argv[1])==L"--self-test-editor-color"){
-        LocalFree(argv);
         return editorColorSelfTest()?0:1;
     }
     if(argv && argc==2 && std::wstring_view(argv[1])==L"--legacy-list-glyphs"){
-        LocalFree(argv);
         const HRESULT apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
         if(FAILED(apartment))return 2;
         const int code=LegacyListGlyphs::run();
@@ -311,7 +308,6 @@ int main() {
     if(argv && argc==2 && (std::wstring_view(argv[1])==L"--glyph-outlines" ||
                            std::wstring_view(argv[1])==L"--glyph-outlines-daemon")){
         const bool daemon=std::wstring_view(argv[1])==L"--glyph-outlines-daemon";
-        LocalFree(argv);
         const HRESULT apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
         if(FAILED(apartment))return 1;
         const int code=GlyphOutlines::run(daemon);
@@ -325,10 +321,10 @@ int main() {
         else if (arg==L"--manager-window") managerWindow=true;
         else if (arg==L"--self-test-shared-surfaces") sharedSurfaceTrial=true;
         else if (arg==L"--shared-map-pipe"){
-            if(i+1>=argc || !sharedMapPipeSession.empty()){LocalFree(argv);return 2;}
+            if(i+1>=argc || !sharedMapPipeSession.empty()){return 2;}
             const std::wstring token=argv[++i];
             if(token.find_first_not_of(L"0123456789abcdef")!=std::wstring::npos || token.size()!=32){
-                LocalFree(argv);return 2;
+                return 2;
             }
             sharedMapPipeSession.assign(token.begin(),token.end());
         }
@@ -410,7 +406,6 @@ int main() {
         else if (i+1<argc && arg==L"--icon") iconPath=argv[++i];
         else if (i+1<argc && arg==L"--parent") parent=std::stoul(argv[++i]);
     }
-    LocalFree(argv);
     if(!sharedMapPipeSession.empty() && !sharedSurfaceTrial)return 2;
     if(sharedSurfaceTrial && (parent || managerWindow || gradientWindow || gradientAnchor || gradientOwner.hwnd || selfTest || !preview.empty()))return 2;
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
@@ -510,7 +505,7 @@ int main() {
             }
         }
         std::cout<<ready.dump()<<std::endl;
-        std::thread(readEvents).detach();
+        std::thread(readEvents,GetCurrentThreadId()).detach();
         if (parent) std::thread([parent]{HANDLE process=OpenProcess(SYNCHRONIZE,FALSE,parent);if (process){WaitForSingleObject(process,INFINITE);CloseHandle(process);}PostMessageW(window,gradientWindow?WM_APP+32:WM_CLOSE,0,0);}).detach();
     } else {
         allowed=true;document="示例文档.psd";
@@ -809,3 +804,17 @@ int main() {
     if (IsWindow(window)) DestroyWindow(window);UnregisterClassW(wc.lpszClassName,wc.hInstance);
     if (iconHandle) DestroyIcon(iconHandle);CoUninitialize();return 0;
 }
+
+#ifdef MENU_HOST_DLL
+extern "C" __declspec(dllexport) int __cdecl RunMenuHostW(int argc, wchar_t** argv) {
+    return runMenuHostImpl(argc, argv);
+}
+#else
+int main() {
+    int argc=0;
+    LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+    const int code=runMenuHostImpl(argc, argv);
+    if(argv) LocalFree(argv);
+    return code;
+}
+#endif

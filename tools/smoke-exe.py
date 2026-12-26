@@ -28,6 +28,9 @@ async def exercise(executable, workspace, port, show_control=False):
         folder = Path(folder)
         copy = folder/'151500px-menu.exe'
         shutil.copy2(executable,copy)
+        source_internal = Path(executable).resolve().parent/'_internal'
+        if source_internal.is_dir():
+            shutil.copytree(source_internal, folder/'_internal')
         data = folder/'用户数据'
         # This isolated service must not compete with the user's live CapsLock
         # hook. Native state-machine tests exercise actual key decisions.
@@ -94,8 +97,8 @@ async def exercise(executable, workspace, port, show_control=False):
                 for worker_pid in (status['menu']['pid'],status['menu']['hotkey_pid']):
                     handle=win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION|win32con.PROCESS_VM_READ,False,worker_pid)
                     try:
-                        worker_path=Path(win32process.GetModuleFileNameEx(handle,0))
-                        assert worker_path.parent==Path(status['service']['resource_root'])/'native','Worker came from another build'
+                        worker_path=Path(win32process.GetModuleFileNameEx(handle,0)).resolve()
+                        assert worker_path==copy.resolve() or worker_path.parent==Path(status['service']['resource_root'])/'native','Worker came from another build'
                     finally:win32api.CloseHandle(handle)
                 hwnd = status['menu']['hwnd']
                 assert hwnd and not win32gui.IsWindowVisible(hwnd), 'Menu must start hidden'
@@ -141,8 +144,13 @@ async def exercise(executable, workspace, port, show_control=False):
                     assert not recovered['settings']['enabled']
                     print('C++ hotkey host crash recovery passed')
                 page=(await client.fetch(url+'/')).body.decode()
-                assert 'assets/' in page and 'root' in page
-                assert (await client.fetch(url+'/icon.ico')).code==200
+                if (source_internal/'frontend/dist/index.html').is_file():
+                    assert 'assets/' in page and 'root' in page
+                    assert (await client.fetch(url+'/icon.ico')).code==200
+                else:
+                    assert '151500px-menu 后台运行中' in page and '打开管理窗口' in page
+                    for icon in ('icon.ico', 'tray.ico', 'tray-update.ico'):
+                        assert (folder/'_internal/frontend/public'/icon).read_bytes()[:4] == b'\x00\x00\x01\x00', icon
                 exported=(await client.fetch(url+'/api/plugins/export')).body
                 with zipfile.ZipFile(io.BytesIO(exported)) as archive:
                     assert 'manifest.json' in archive.namelist()

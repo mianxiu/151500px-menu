@@ -70,11 +70,12 @@ class GradientMapContractTest(unittest.TestCase):
         self.assertFalse(gradient_map.terminal({**failure, 'result': {**exact, 'after_count': 5}}, self.expected))
         self.assertFalse(gradient_map.terminal({**failure, 'result': {**exact, 'gradient': self.changed}}, self.expected))
 
-    def test_only_the_verified_host_executor_and_explicit_signal_grant_the_capability(self):
+    def test_only_the_verified_executor_and_explicit_signal_grant_the_capability(self):
         matched = {'photoshop_version': '24.0.1', 'probe_version': '0.3.199', 'gradient_map_commit_available': True}
         self.assertTrue(UxpCapabilities.from_heartbeat(matched).gradient_map_commit)
+        self.assertTrue(UxpCapabilities.from_heartbeat({**matched,'photoshop_version':'24.1.0'}).gradient_map_commit)
         for field, value in (
-            ('photoshop_version', '24.1.0'), ('probe_version', '0.3.198'),
+            ('probe_version', '0.3.198'),
             ('gradient_map_commit_available', False), ('gradient_map_commit_available', 1),
         ):
             with self.subTest(field=field):

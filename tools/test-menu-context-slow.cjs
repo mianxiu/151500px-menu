@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const code=process.argv.includes('--baseline')?require('node:child_process').execFileSync('git',['show','HEAD:uxp/offline-probe/main.js'],{encoding:'utf8'}):fs.readFileSync('uxp/offline-probe/main.js','utf8');
 const settle=async()=>{for(let i=0;i<30;i++)await new Promise(resolve=>setImmediate(resolve));};
-async function host(version){
+async function host(version,official=false){
  const files=new Map(),control={now:Date.now(),cost:0,reads:0,shapes:0,kind:'shape-fill',ids:[7],changed:false};
  let poll,release,releaseRead,releaseText,notify;
  const timers=[];
@@ -22,7 +22,9 @@ async function host(version){
  const sandbox={console:{log(){}},module:{exports:{}},Date:class extends Date{static now(){return control.now;}},setInterval(fn,ms){if(ms===16)poll=fn;},
    setTimeout(fn,ms){timers.push([ms,fn]);},require(name){
    if(name==='./labels.js')return (ps,session)=>{control.session=session;return labels;};if(name==='./probe-config.js')return 'token';
-   if(name==='photoshop')return {app:{documents:[]},action:{addNotificationListener(_,handler){notify=handler;}}};
+   if(name==='photoshop')return {app:{documents:[],activeDocument:null},
+     core:{executeAsModal(){throw Error('unexpected modal');},...(official?{redrawDocument(){throw Error('unexpected redraw');}}:{})},
+     action:{batchPlay(){throw Error('unexpected action');},addNotificationListener(_,handler){notify=handler;}}};
    if(name==='uxp')return {storage:{localFileSystem:{getDataFolder:async()=>folder,getPluginFolder:async()=>{throw Error('no manifest');}}},host:{version},versions:{}};
    throw Error(name);
  }};
@@ -101,7 +103,7 @@ async function main(){
  if(!process.argv.includes('--baseline')){
    await testShapeGrace();
    for(const variant of ['ready','menu','failed','consumed','invalid','other-host']){
-     const x=await host(variant==='other-host'?'24.2.0':'24.0.1'),session=x.control.session;
+     const x=await host(variant==='other-host'?'24.2.0':'24.0.1',variant==='other-host'),session=x.control.session;
      const request={id:'1'.repeat(32),session,token:'token',operation:'set_label',
        command:'shape.preview',gradient_view_v1:true,expires_at_ms:x.control.now+9000};
      x.control.preview={verified:true,cancelled:true,rollback_verified:variant!=='failed',

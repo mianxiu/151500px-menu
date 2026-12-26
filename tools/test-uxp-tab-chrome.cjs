@@ -116,6 +116,24 @@ function makeMockPs({ optionsChecked = true, toolsChecked = true, optionsEnabled
     assert.deepStrictEqual(calls.performed, [1194]);
   }
 
+  {
+    const {ps,state,calls}=makeMockPs({optionsChecked:false,toolsChecked:false});
+    ps.core.performMenuCommand=async ({commandID})=>{
+      calls.performed.push(commandID);
+      state[1111].checked=state[1194].checked=true;
+      return true;
+    };
+    const receipt=await createTabChrome(ps).restoreTabChrome();
+    assert.deepEqual(calls.performed,[1111]);
+    assert.equal(receipt.tools_checked,true);
+  }
+  {
+    const {ps}=makeMockPs({optionsChecked:false,toolsChecked:true});
+    ps.core.performMenuCommand=async ()=>true;
+    const receipt=await createTabChrome(ps).restoreTabChrome();
+    assert.deepEqual(receipt.restored,[]);
+    assert.equal(receipt.options_checked,false);
+  }
   console.log('PASS tab-chrome: live uiInfo check, modal double-check, no-op when visible, localized fallback');
 })().catch(error => {
   console.error(error);

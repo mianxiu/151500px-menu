@@ -9,6 +9,31 @@ TRAY_ICON_PATH = ICON_PATH.with_name("tray.ico")
 TRAY_UPDATE_ICON_PATH = ICON_PATH.with_name("tray-update.ico")
 
 
+class _NotifyIconData(ctypes.Structure):
+    # pywin32's ten-field tuple stops at dwInfoFlags. Windows needs the
+    # full Unicode structure for a separate, high-resolution balloon icon.
+    _fields_ = [
+        ("cbSize", W.DWORD), ("hWnd", W.HWND), ("uID", W.UINT), ("uFlags", W.UINT),
+        ("uCallbackMessage", W.UINT), ("hIcon", W.HICON), ("szTip", W.WCHAR * 128),
+        ("dwState", W.DWORD), ("dwStateMask", W.DWORD), ("szInfo", W.WCHAR * 256),
+        ("uTimeout", W.UINT), ("szInfoTitle", W.WCHAR * 64), ("dwInfoFlags", W.DWORD),
+        ("guidItem", ctypes.c_ubyte * 16), ("hBalloonIcon", W.HICON),
+    ]
+
+
+def show_update_banner(hwnd, title, body, icon):
+    import win32gui
+    info = _NotifyIconData()
+    info.cbSize = ctypes.sizeof(info)
+    info.hWnd, info.uID, info.uFlags = hwnd, 1, win32gui.NIF_INFO
+    info.szInfoTitle, info.szInfo = title, body
+    info.dwInfoFlags = 0x04 | 0x20 | 0x80  # NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME
+    info.hBalloonIcon = icon
+    submit = ctypes.WinDLL("shell32", use_last_error=True).Shell_NotifyIconW
+    submit.argtypes, submit.restype = [W.DWORD, ctypes.POINTER(_NotifyIconData)], W.BOOL
+    return bool(submit(win32gui.NIM_MODIFY, ctypes.byref(info)))
+
+
 class WindowIcons:
     def __init__(self):
         self.handles = {}

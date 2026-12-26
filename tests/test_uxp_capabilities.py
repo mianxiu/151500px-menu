@@ -20,7 +20,7 @@ def heartbeat(host, executor='0.3.174', **signals):
 
 class UxpCapabilityTests(unittest.TestCase):
     def test_install_eligibility_is_independent_of_preview_and_color_tools(self):
-        cases = [('23.2.99', False), ('23.3.0', True), ('24.0.1', True), ('25.2', True)]
+        cases = [('23.2.99', True), ('23.3.0', True), ('24.0.1', True), ('25.2', True)]
         for host, admitted in cases:
             with self.subTest(host=host):
                 observed = UxpCapabilities.from_heartbeat(heartbeat(host))
@@ -29,17 +29,19 @@ class UxpCapabilityTests(unittest.TestCase):
                 self.assertFalse(observed.legacy_preview)
                 self.assertFalse(observed.extended_label_colors)
 
-    def test_document_redraw_requires_the_host_floor_and_reported_api(self):
-        for host, flag, expected in (('23.3.0', True, False), ('24.0.1', True, False),
+    def test_document_redraw_requires_reported_api(self):
+        for host, flag, expected in (('23.2.9', True, True), ('23.3.0', True, True), ('24.0.1', True, True),
                                      ('24.1', True, True), ('25.0.0', False, False),
                                      ('25.2.0', None, False), ('26.1', 'true', False)):
             with self.subTest(host=host, flag=flag):
                 observed = UxpCapabilities.from_heartbeat(heartbeat(host, document_redraw_available=flag))
                 self.assertIs(observed.redraw_document, expected)
 
-    def test_standalone_preview_keeps_the_two_24_0_executor_floors(self):
-        cases = [('23.3.0', '0.3.174', False), ('24.0.0', '0.3.43', False), ('24.0.0', '0.3.44', True),
-                 ('24.0.1', '0.3.31', False), ('24.0.1', '0.3.32', True), ('24.1.0', '0.3.174', False)]
+    def test_standalone_requires_compatible_executor_and_explicit_capability(self):
+        cases = [('23.2.9', '0.3.274', True), ('23.3.0', '0.3.274', True),
+                 ('23.5.5', '0.3.273', True), ('23.5.5', '0.3.274', True),
+                 ('23.3.0', '0.3.174', True), ('24.0.0', '0.3.43', True), ('24.0.0', '0.3.44', True),
+                 ('24.0.1', '0.3.31', False), ('24.0.1', '0.3.32', True), ('24.1.0', '0.3.174', True)]
         for host, executor, expected in cases:
             with self.subTest(host=host, executor=executor):
                 state = heartbeat(host, executor, legacy_preview_available=True, document_redraw_available=False)
@@ -47,10 +49,26 @@ class UxpCapabilityTests(unittest.TestCase):
                 state['document_redraw_available'] = None
                 self.assertFalse(UxpCapabilities.from_heartbeat(state).legacy_preview)
 
-    def test_label_gate_uses_host_executor_and_advertisement(self):
-        cases = [('25.1.0', '0.3.174', True, False), ('25.2.0', '0.3.78', True, False),
+    def test_current_preview_prefers_actual_api_then_confirmed_native_support(self):
+        for host in ('23.3.1','23.5.5','24.0.0','24.0.1.112','24.0.2','24.1','25.5.1','30.0'):
+            state=heartbeat(host,'0.3.276',document_redraw_available=False,legacy_preview_available=True,
+                            native_gradient_view_available=True)
+            def caps(**changes):
+                return UxpCapabilities.from_heartbeat({**state, **changes})
+            self.assertTrue(caps().native_gradient_view,host)
+            for flag in (False,1,None):
+                self.assertFalse(caps(native_gradient_view_available=flag).native_gradient_view)
+            self.assertFalse(caps(document_redraw_available=True).native_gradient_view)
+            self.assertTrue(caps(document_redraw_available=True).redraw_document)
+            self.assertFalse(caps(document_redraw_available=None).legacy_preview)
+            self.assertFalse(caps(legacy_preview_available=False).legacy_preview)
+            self.assertFalse(caps(probe_version='0.4.0').native_gradient_view)
+            self.assertTrue(caps(photoshop_version='23.2.9').native_gradient_view)
+
+    def test_label_gate_uses_executor_and_advertisement(self):
+        cases = [('25.1.0', '0.3.174', True, True), ('25.2.0', '0.3.78', True, False),
                  ('25.2.0', '0.3.79', True, True), ('26.0', '0.3.174', False, False),
-                 ('26.0', '0.3.174', 1, False), ('garbage', '0.3.174', True, False)]
+                 ('26.0', '0.3.174', 1, False), ('garbage', '0.3.174', True, True)]
         for host, executor, flag, expected in cases:
             with self.subTest(host=host, executor=executor, flag=flag):
                 observed = UxpCapabilities.from_heartbeat(heartbeat(host, executor, extended_label_colors=flag))
@@ -84,7 +102,7 @@ class UxpCapabilityApiTests(AsyncHTTPTestCase):
         self.assertEqual(response.code, 200)
         value = json.loads(response.body)['photoshop']
         self.assertTrue(value['extended_label_colors'])
-        self.assertFalse(value['capabilities']['extended_label_colors'])
+        self.assertTrue(value['capabilities']['extended_label_colors'])
         self.assertTrue(value['capabilities']['redraw_document'])
         self.assertTrue(value['capabilities']['layer_pixel_preview'])
         self.assertFalse(value['capabilities']['gradient_view'])

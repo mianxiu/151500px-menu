@@ -61,7 +61,7 @@ $baseline = $baselineSource.Replace('\', '/')
 $include = Join-Path $menuRoot 'native'
 foreach ($variant in @('baseline', 'candidate')) {
     $exe = Join-Path $OutputDirectory ("measure-$variant.exe")
-    & $menuCompiler -std=c++17 -O2 -Wall -Wextra -static (Join-Path $OutputDirectory "$variant.cpp") -o $exe -luser32 -ladvapi32 "-I$include"
+    & $menuCompiler -std=c++17 -O2 -Wall -Wextra -static (Join-Path $OutputDirectory "$variant.cpp") -o $exe -luser32 -ladvapi32 -lole32 -loleaut32 -luuid -lwtsapi32 -lgdi32 "-I$include"
     if ($LASTEXITCODE -ne 0) { throw "Hook measurement build failed: $variant" }
 }
 $result = [ordered]@{

@@ -8,7 +8,7 @@ import stat
 from tempfile import NamedTemporaryFile
 
 from .plugins import MAX_PACKAGE
-from .settings import shortcut_issues
+from .settings import PREFIX_KEYS, shortcut_issues
 
 
 MAX_REQUEST = 32 * 1024
@@ -17,7 +17,7 @@ SHORTCUTS = {'toggle', 'hide', 'select', 'color', 'moveToTop', 'moveToBottom', '
              'selectBelow', 'extendAbove', 'extendBelow', 'copyShapeFill', 'copyStyle', 'pasteStyle', 'editStyle',
              'convertSmartObject', 'cutMove', 'renameLayer'}
 SETTINGS = dict.fromkeys(('enabled', 'ime_hook', 'shortcut_corner_tip', 'auto_restore_tab_chrome', 'right_click_hide', 'remote_compatibility', 'open_control_on_start'), bool)
-SETTINGS.update(dict.fromkeys(('render_mode', 'gradient_layer_tint', 'update_url'), str))
+SETTINGS.update(dict.fromkeys(('render_mode', 'gradient_layer_tint', 'update_url', 'shortcut_prefix'), str))
 SETTINGS.update(dict.fromkeys(('menu_width', 'menu_height'), int))
 SETTINGS.update({f'shortcuts.{key}': str for key in SHORTCUTS})
 
@@ -96,10 +96,11 @@ class ManagerProtocol:
             raise RuntimeError('后台正在关闭或更新，请稍后重试')
         if action == 'settings.shortcuts.validate':
             shortcuts = args.get('shortcuts')
-            if (set(args) != {'shortcuts'} or not isinstance(shortcuts, dict) or
+            prefix = args.get('shortcut_prefix',getattr(app.preferences,'data',{}).get('shortcut_prefix','capslock'))
+            if (prefix not in PREFIX_KEYS or set(args) - {'shortcuts','shortcut_prefix'} or not isinstance(shortcuts, dict) or
                     set(shortcuts) != SHORTCUTS or any(not isinstance(value, str) for value in shortcuts.values())):
                 raise ValueError('快捷键设置不完整')
-            return {'issues': {name: issue[0] for name, issue in shortcut_issues(shortcuts).items()}}
+            return {'issues': {name: issue[0] for name, issue in shortcut_issues(shortcuts,prefix).items()}}
         if action == 'settings.patch':
             patch = args.get('settings')
             if not isinstance(patch, dict) or not patch or any(
@@ -120,7 +121,7 @@ class ManagerProtocol:
             stamp = await asyncio.to_thread(file_stamp, path)
             current = app.preferences.get()['shortcuts']
             exported = {key: current.get(key, '') for key in sorted(SHORTCUTS)}
-            payload = {'format': '151500px-menu-shortcuts', 'version': 1, 'shortcuts': exported}
+            payload = {'format': '151500px-menu-shortcuts', 'version': 1, 'shortcut_prefix':app.preferences.get().get('shortcut_prefix','capslock'), 'shortcuts': exported}
             content = json.dumps(payload, ensure_ascii=False, indent=2).encode('utf-8')
             await asyncio.to_thread(write_export, path, stamp, content)
             return {'message': '已导出快捷键配置'}
@@ -149,9 +150,13 @@ class ManagerProtocol:
                     updates[key] = val.strip().lower()
                 if not updates:
                     raise ValueError('文件中未包含可识别的快捷键配置')
-                return updates
-            updates = await asyncio.to_thread(_read_shortcuts)
+                prefix = parsed.get('shortcut_prefix', 'capslock' if len(updates)==len(SHORTCUTS) else None)
+                if prefix is not None and prefix not in PREFIX_KEYS:
+                    raise ValueError('快捷键文件中的组合功能键无效')
+                return updates,prefix
+            updates,prefix = await asyncio.to_thread(_read_shortcuts)
             settings = app.preferences.get()
+            if prefix:settings['shortcut_prefix']=prefix
             merged = settings['shortcuts'].copy()
             merged.update(updates)
             settings['shortcuts'] = merged

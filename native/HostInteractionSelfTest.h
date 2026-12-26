@@ -361,6 +361,37 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         const auto gradient=Json::parse(R"({"kind":"gradient","method":"perceptual","stops":[{"location":0,"midpoint":30,"rgb":[24,60,92]},{"location":4096,"midpoint":50,"rgb":[255,255,255]}],"opacity_stops":[{"location":0,"midpoint":40,"opacity":90},{"location":4096,"midpoint":50,"opacity":100}],"options":{"style":"linear","angle":90,"scale":100,"smoothness":4096,"reverse":false,"dither":true,"align":true}})");
         {
             using Canvas=GradientCanvasPanel;
+            for(const char* style:{"linear","radial","diamond","reflected","angle"})for(int channel:{0,1}){
+                GradientPanel reset;
+                reset.phase="preview";reset.pending=true;reset.channel=channel;
+                reset.draft=Json{{"fill",gradient},{"stroke",gradient}};
+                auto& opts=reset.paint()["options"];
+                opts["style"]=style;opts["angle"]=127.5;opts["offset_x"]=13.2;opts["offset_y"]=-7;
+                opts["scale"]=249.75;
+                const Json original=reset.draft;
+                reset.history={original};
+                Canvas::RangeClick first{{100,200},100,1,channel,reset.overlayIndex,reset.paintRevision};
+                if(first.matches(first.point,110,1,reset))throw std::runtime_error("Unreleased range click");
+                first.released=true;
+                if(!first.matches(first.point,110,1,reset) || first.matches(first.point,110,0,reset) ||
+                   first.matches(first.point,101+GetDoubleClickTime(),1,reset) ||
+                   first.matches({100.+GetSystemMetrics(SM_CXDOUBLECLK),200},110,1,reset))
+                    throw std::runtime_error("Forwarded gradient double-click mismatch");
+                reset.resetScale();
+                if(std::strcmp(style,"angle")==0){
+                    if(reset.dirty || reset.draft!=original)throw std::runtime_error("Changed angular scale");
+                    continue;
+                }
+                Json expected=original;expected[channel?"stroke":"fill"]["options"]["scale"]=100;
+                if(first.matches(first.point,115,1,reset) || reset.draft!=expected ||
+                   !reset.released || reset.history.size()!=2 || reset.canResetScale())
+                    throw std::runtime_error("Gradient scale reset changed other fields or lost pending update");
+                reset.resetScale();
+                reset.undoDraft(-1);
+                if(reset.draft!=original || reset.history.size()!=2)throw std::runtime_error("Gradient scale undo failed");
+                reset.terminal=true;reset.resetScale();
+                if(reset.draft!=original)throw std::runtime_error("Reset a closed gradient");
+            }
             GradientPanel slots;
             slots.phase="preview";slots.multiEdit=true;
             slots.overlays=slots.overlayDrafts=Json::array({gradient,nullptr,gradient});

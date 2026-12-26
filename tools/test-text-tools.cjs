@@ -438,7 +438,7 @@ async function request(find,replacement){const read=await tools.read();return {t
  row=clone(original);req=await request('猫','x');nativeCommits=0;ps.core.endModalToolState=async()=>{throw Error('unconfirmed');};
  await assert.rejects(tools.replace(req),error=>error.resultUnknown===true);assert.equal(writes,protectedWrites);
  row=clone(original);
- Object.assign(ps.app.activeDocument,{id:1,saved:true,historyStates:[{id:sceneHistory}]});
+ Object.assign(ps.app.activeDocument,{id:1,saved:true,historyStates:[{id:sceneHistory}],saveAs:{png(){throw Error('saveProof must own PNG writes');}}});
  ps.app.documents=[ps.app.activeDocument];
  ps.core.getActiveTool=async()=>({classID:'moveTool',isModal:false});
  req=await request('猫','XY');

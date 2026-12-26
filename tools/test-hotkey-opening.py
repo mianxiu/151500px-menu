@@ -36,7 +36,7 @@ int main(int argc,char** argv) {
 def compile_writer(source,folder,name):
     cpp=folder/(name+'.cpp');exe=folder/(name+'.exe')
     cpp.write_text(HARNESS.replace('SOURCE',source.resolve().as_posix()),'utf-8')
-    subprocess.run(['g++','-std=c++17','-O2','-static',str(cpp),'-o',str(exe),'-luser32'],check=True,capture_output=True)
+    subprocess.run(['g++','-std=c++17','-O2','-static',str(cpp),'-o',str(exe),'-luser32','-lole32','-loleaut32','-luuid','-lwtsapi32','-lgdi32'],check=True,capture_output=True)
     return exe
 
 def run(exe,mode):

@@ -53,7 +53,7 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
     try {
         while (running) {
             const ULONGLONG frameT0=GetTickCount64();
-            if(!pumpMessages())break;
+            if(!pumpMessages() || !running || !IsWindow(window))break;
             const ULONGLONG frameT1=GetTickCount64();
             sharedGradientOffer.poll();
             if(!gradientWindow && !selfTest && canvasShape.active())canvasShape.positionDock();
@@ -125,13 +125,14 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                             prepareRendererResources();
                         }
                         idleTrimmed=true;
-                        WaitMessage();
+                        // Don't sleep past an already-queued close/quit after PS changes owner.
+                        MsgWaitForMultipleObjectsEx(0,nullptr,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
                     }else{
                         MsgWaitForMultipleObjectsEx(0,nullptr,DWORD(20000-elapsed),QS_ALLINPUT,MWMO_INPUTAVAILABLE);
                     }
                     continue;
                 }
-                WaitMessage();continue;
+                MsgWaitForMultipleObjectsEx(0,nullptr,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);continue;
             }
             hiddenSince=0;
             idleTrimmed=false;
@@ -422,10 +423,7 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 SetWindowPos(window,nullptr,testOrigin.x,testOrigin.y,static_cast<int>(620*scale),static_cast<int>(440*scale),SWP_NOZORDER|SWP_NOACTIVATE);
                 holdFinished=false;pieReady=true;renderedHit=-1;
                 panelKind=2;
-                for(const auto& host: {"24.0.1","25.0","25.1"})
-                    if(supportedLabelCount(Json{{"photoshop_version",host},{"uxp_version","0.3.79"},{"uxp_ready",true},{"extended_label_colors",true}})!=8)
-                        throw std::runtime_error("Old host enabled extended labels");
-                for(const auto& host: {"25.2","25.10","26.0","27.0"}) {
+                for(const auto& host: {"","22.0","24.0.1","25.0","25.1","25.2","25.10","26.0","27.0"}) {
                     Json state={{"photoshop_version",host},{"uxp_version","0.3.79"},{"uxp_ready",true},{"extended_label_colors",true}};
                     if(supportedLabelCount(state)!=12)throw std::runtime_error("Confirmed label capability hidden");
                     state.erase("extended_label_colors");if(supportedLabelCount(state)!=8)throw std::runtime_error("Missing label capability enabled controls");

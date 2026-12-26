@@ -16,6 +16,7 @@ static bool frameTypePending() {return GetTickCount64()<frameTypeUntil;}
 static UINT frameBeginMessage=0,frameCommitMessage=0,frameRestoreMessage=0,frameReleaseMessage=0,capsMissedMessage=0,keyMissedMessage=0;
 static UINT tabFallbackMessage=0;
 static bool tabFallbackHeld=false;
+static WPARAM fallbackKey=VK_TAB,comboHeld=0;
 static HANDLE capsClaimMapping=nullptr,tabHostMapping=nullptr,psInputMapping=nullptr;
 static const CapsClaimShared* capsClaimView=nullptr;
 static const TabHostShared* tabHostView=nullptr;
@@ -459,10 +460,11 @@ static std::uint64_t tabLayerDelegation=0;
 static POINT tabLayerPoint{};
 // Only this PS thread writes these properties. Clear the commit marker before
 // updating the payload so a late reader cannot join two different presses.
-static bool postTab(HWND focus,POINT pt,ULONGLONG tick,bool layer,std::uint64_t delegationId=0){
+static bool postTab(HWND focus,POINT pt,ULONGLONG tick,bool layer,std::uint64_t delegationId=0,TabRoute route=TabQueue){
     const auto id=++tabRequestId;
     const auto token=reinterpret_cast<HANDLE>(ULONG_PTR(id));
     RemovePropW(control,tabPressIdProp);
+    if(!SetPropW(control,tabRouteProp,reinterpret_cast<HANDLE>(ULONG_PTR(route))))return false;
     if(delegationId) {
         if(!SetPropW(control,tabPressDelegationProp,reinterpret_cast<HANDLE>(ULONG_PTR(delegationId))))return false;
     } else RemovePropW(control,tabPressDelegationProp);
@@ -530,30 +532,65 @@ static bool finishLayerEditOnTab(HWND edit,ULONGLONG tick,POINT pt,std::uint64_t
     dispatchLayerTab();
     return true;
 }
+// A secondary thread must not modify the main thread's press properties.
+// Give the main thread a single-use receipt, never a synthetic keystroke.
+static constexpr UINT secondaryTabMessage=WM_APP+87;
+struct SecondaryTab {
+    HWND host=nullptr,ctrl=nullptr,focus=nullptr;
+    POINT pt{};
+    DWORD time=0;
+    ULONG_PTR epoch=0;
+};
+static SRWLOCK secondaryLock=SRWLOCK_INIT;
+static SecondaryTab secondaryPress;
+static bool tabHostOwnsFocus(const TabHostState& state, HWND workspace, HWND focus){
+    return state.valid && (state.flags&TabHostGuardActive) && (state.flags&TabHostAllowRecover) &&
+        !(state.flags&TabHostInputActive) && workspace && focus &&
+        state.activeRoot==reinterpret_cast<ULONG_PTR>(workspace) &&
+        state.fallbackFocus==reinterpret_cast<ULONG_PTR>(focus);
+}
+static void forwardSecondaryTab(HWND window,DWORD time) {
+    if(!TryAcquireSRWLockExclusive(&secondaryLock))return;
+    const auto press=secondaryPress;
+    if(press.time==time)secondaryPress={};
+    ReleaseSRWLockExclusive(&secondaryLock);
+    const auto tick=GetTickCount64();
+    const auto age=DWORD(tick-time);
+    GUITHREADINFO info{};info.cbSize=sizeof(info);
+    if(!time || press.time!=time || age>250 || press.epoch!=frameInputEpoch ||
+       press.ctrl!=window || window!=control || !frameHost || press.host!=frameHost ||
+       GetPropW(frameHost,frameOwnerProp)!=reinterpret_cast<HANDLE>(ULONG_PTR(ownerId)) ||
+       !tabWorkspaceForeground(GetForegroundWindow()) || !GetGUIThreadInfo(0,&info) ||
+       info.hwndFocus!=press.focus || info.hwndCaret || info.hwndMenuOwner || info.hwndCapture ||
+       info.hwndMoveSize || canvasTextEditing || entryPending || compositionActive || candidateLists ||
+       !tabHostOwnsFocus(readTabHostState(tabHostView),root,press.focus))return;
+    postTab(press.focus,press.pt,tick-age,false,0,TabSecondary);
+}
 // Secondary PS UI threads run a non-blocking guard against missed bare Tab
 // so a floating palette/panel on another UI thread cannot leak Tab to PS's
 // hide-all UI shortcut.
 static bool takeSecondaryMissedTab(const MSG& message) {
-    thread_local bool secondaryTabHeld=false;
-    if(message.wParam!=VK_TAB)return false;
+    thread_local WPARAM secondaryTabHeld=0;
+    if(!fallbackCandidate(message.wParam))return false;
     if(message.message==WM_KEYUP || message.message==WM_SYSKEYUP){
-        const bool owned=secondaryTabHeld;
-        secondaryTabHeld=false;
-        return owned;
+        if(secondaryTabHeld!=message.wParam)return false;
+        secondaryTabHeld=0;
+        return true;
     }
-    if(message.message!=WM_KEYDOWN && message.message!=WM_SYSKEYDOWN)return false;
-    if(message.lParam&0x40000000L)return secondaryTabHeld;
-    secondaryTabHeld=false;
-    if(message.message==WM_SYSKEYDOWN || !message.hwnd)return false;
-    for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,VK_CAPITAL})
-        if(GetKeyState(vk)&0x8000)return false;
+    if(message.message!=WM_KEYDOWN || !message.hwnd)return false;
+    if(message.lParam&0x40000000L)return secondaryTabHeld==message.wParam;
     if(!TryAcquireSRWLockShared(&observationLock))return false;
     const auto channel=observationChannel;
     const auto hostState=readTabHostState(channel.tabHost);
     const auto tick=GetTickCount64();
-    const auto decision=lookupKeyClaim(channel.claims,VK_TAB,message.time,tick);
+    const auto decision=lookupKeyClaim(channel.claims,unsigned(message.wParam),message.time,tick);
     ReleaseSRWLockShared(&observationLock);
-    if(!hostState.valid || !(hostState.flags&TabHostGuardActive) || decision!=0)return false;
+    if(!channel.ctrl || !channel.host || !hostState.valid || !(hostState.flags&TabHostGuardActive) ||
+       message.wParam!=menuRoleKey(hostState.flags) ||
+       (hostState.flags&TabHostInputActive) || !tabCanRecover(decision))return false;
+    secondaryTabHeld=0;
+    for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,int(comboRoleKey(hostState.flags))})
+        if(vk!=int(message.wParam) && (GetKeyState(vk)&0x8000))return false;
     const HWND fg=GetForegroundWindow();
     if(!fg)return false;
     DWORD fgPid=0;
@@ -563,50 +600,90 @@ static bool takeSecondaryMissedTab(const MSG& message) {
     if(!GetClassNameW(fg,fgClass,64) || wcscmp(fgClass,L"#32770")==0 || wcscmp(fgClass,L"PSFloatC")==0 ||
        explicitInputClass(fgClass))return false;
     GUITHREADINFO info{};info.cbSize=sizeof(info);
-    if(!GetGUIThreadInfo(0,&info) || !info.hwndFocus || info.hwndCaret || info.hwndMenuOwner || info.hwndMoveSize)return false;
+    if(!GetGUIThreadInfo(0,&info) || !info.hwndFocus || info.hwndCaret || info.hwndMenuOwner || info.hwndMoveSize ||
+       info.hwndCapture || info.hwndFocus!=GetFocus() || info.hwndFocus!=message.hwnd)return false;
     wchar_t focusClass[64]{};
     if(!GetClassNameW(info.hwndFocus,focusClass,64) || explicitInputClass(focusClass))return false;
-    secondaryTabHeld=true;
-    observeMissedKey(message,false);
-    return true;
+    const HWND workspace=GetAncestor(fg,GA_ROOTOWNER);
+    if(!tabHostOwnsFocus(hostState,workspace,info.hwndFocus) ||
+       GetPropW(channel.ctrl,frameRootProp)!=workspace || GetPropW(channel.ctrl,frameHostProp)!=channel.host ||
+       !message.time || DWORD(tick-message.time)>250)return false;
+    const auto epoch=reinterpret_cast<ULONG_PTR>(GetPropW(channel.ctrl,frameCurrentProp));
+    if(!epoch || !TryAcquireSRWLockExclusive(&secondaryLock))return false;
+    secondaryPress={channel.host,channel.ctrl,info.hwndFocus,message.pt,message.time,epoch};
+    ReleaseSRWLockExclusive(&secondaryLock);
+    secondaryTabHeld=PostMessageW(channel.ctrl,secondaryTabMessage,message.time,0)?message.wParam:0;
+    return secondaryTabHeld;
 }
 // A missed bare Tab hides the toolbar as well as the palettes. Shift+Tab
 // restores only the palettes. Stop the original message before PS handles it.
-static bool takeMissedTab(const MSG& message) {
-    if(message.wParam!=VK_TAB)return false;
+static bool takeMissedTab(const MSG& message,bool keyboard=false) {
+    const auto key=message.wParam;
+    if(!fallbackCandidate(key))return false;
     if(message.message==WM_KEYUP || message.message==WM_SYSKEYUP){
+        if(comboHeld==key){comboHeld=0;return true;}
+        if(key!=fallbackKey)return false;
         const bool owned=tabFallbackHeld;
         tabFallbackHeld=false;
         return owned;
     }
     if(message.message!=WM_KEYDOWN && message.message!=WM_SYSKEYDOWN)return false;
-    if(message.lParam&0x40000000L)return tabFallbackHeld;
-    tabFallbackHeld=false;
+    if(message.lParam&0x40000000L)return (tabFallbackHeld && key==fallbackKey) || key==comboHeld;
+    if(comboHeld==key)comboHeld=0;
+    if(key==fallbackKey)tabFallbackHeld=false;
     if(message.message==WM_SYSKEYDOWN)return false;
+    const auto tick=GetTickCount64();
+    if(!capsClaimView || !tabHostView)keyClaimedRecently(unsigned(key),tick,message.time,true);
+    const auto hostState=readTabHostState(tabHostView);
+    if(tabHostView && !hostState.valid)return false;
+    const bool prefixOnly=key!=menuRoleKey(hostState.flags);
+    if(prefixOnly && (!(hostState.flags&TabHostPrefixActive) || key!=comboRoleKey(hostState.flags)))return false;
+    if(!prefixOnly)fallbackKey=key;
     const HWND fg=GetForegroundWindow();
     const HWND focus=GetFocus();
     if(!frameHost || !control || !tabFallbackMessage || !message.hwnd ||
        (!tabWorkspaceForeground(fg) && !menuReturning()) || !focus ||
        (focus!=message.hwnd && !IsChild(message.hwnd,focus) && !IsChild(focus,message.hwnd)) ||
        reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,frameOwnerProp))!=ownerId)return false;
-    for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,VK_CAPITAL})
-        if(GetKeyState(vk)&0x8000)return false;
-    const auto tick=GetTickCount64();
-    if(!capsClaimView || !tabHostView)keyClaimedRecently(VK_TAB,tick,message.time,true);
-    const auto hostState=readTabHostState(tabHostView);
+    for(int vk:{VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,int(comboRoleKey(hostState.flags))})
+        if(int(key)!=vk && (GetKeyState(vk)&0x8000))return false;
     const auto hostDelegation=readTabDelegation(tabHostView);
     const bool rootMatches=!hostState.activeRoot || hostState.activeRoot==reinterpret_cast<std::uint64_t>(root);
     const bool hostGuard=hostState.valid && (hostState.flags&TabHostGuardActive) && rootMatches;
     const bool hostMapped=hostState.valid && (hostState.flags&TabHostMapped) && rootMatches;
     const bool hostLayer=hostState.valid && (hostState.flags&TabHostLayerMapped) && rootMatches;
     const bool mapped=(GetPropW(frameHost,tabLayerClickProp)==frameHost) || hostLayer;
-    const bool guardActive=hostGuard || mapped;
+    const bool guardActive=hostState.valid?hostGuard:mapped;
     // The mapping is not authority to take text or an IME candidate.
     if(canvasTextEditing || entryPending || compositionActive || candidateLists || compositionBusy(focus))return false;
     const DWORD age=DWORD(tick-message.time);
+    if(prefixOnly){
+        // A missed prefix must not toggle PS palettes or run a tool. Never
+        // replay an action on its behalf or take a native edit/navigation key.
+        if((hostState.flags&TabHostInputActive) || !workspaceSurface(focus) || !tabHostOwnsFocus(hostState,root,focus) ||
+           !hostGuard || !capsClaimView || !message.time || (GetKeyState(VK_SHIFT)&0x8000) ||
+           !tabCanRecover(lookupKeyClaim(capsClaimView,unsigned(key),message.time,tick,true)))return false;
+        comboHeld=key;
+        return true;
+    }
+    if(GetKeyState(VK_SHIFT)&0x8000){
+        if(key!=VK_TAB)return false;
+        // The LL hook may be the very component that missed Tab. Observe the
+        // native chord on dequeue without taking either half from Photoshop.
+        bool allowed=false;
+        if(!keyboard && message.time && age<=250 && hostGuard && hostMapped && capsClaimView &&
+           !(hostState.flags&TabHostInputActive) && workspaceSurface(focus) &&
+           tabWorkspaceForeground(fg) && (tabHostOwnsFocus(hostState,root,focus) ||
+           (frameNonInput(&allowed,true) && allowed))){
+            const auto claim=lookupKeyClaim(capsClaimView,VK_TAB,message.time,tick);
+            if(claim==TabNativeChord || tabCanRecover(claim))
+                postTab(focus,message.pt,tick-age,false,0,TabChromeOnly);
+        }
+        return false;
+    }
     const bool delayed=age>250;
     std::uint64_t matchedDelegation=0;
-    if(hostDelegation.valid && hostDelegation.id!=0 &&
+    if(key==VK_TAB && hostDelegation.valid && hostDelegation.id!=0 &&
        hostDelegation.root==reinterpret_cast<std::uint64_t>(root) &&
        (hostDelegation.edit==reinterpret_cast<std::uint64_t>(focus) ||
         hostDelegation.panel==reinterpret_cast<std::uint64_t>(GetParent(focus))) &&
@@ -619,50 +696,67 @@ static bool takeMissedTab(const MSG& message) {
     }
     wchar_t name[64]{};
     const bool isInputClass=!GetClassNameW(focus,name,64) || explicitInputClass(name);
-    if(!tick || age>tabQueueDeadlineMs || age>=tick)return tabFallbackHeld=guardActive;
+    if(keyboard && (isInputClass || !tabHostOwnsFocus(hostState,root,focus) ||
+        !workspaceSurface(focus) || age>250))return false;
+    if(!tick || age>=tick || !message.time)return false;
+    if(age>tabQueueDeadlineMs){
+        const auto decision=lookupKeyClaim(capsClaimView,unsigned(key),message.time,tick,true);
+        return tabFallbackHeld=guardActive && !isInputClass && workspaceSurface(focus) &&
+            !(hostState.flags&TabHostInputActive) && decision!=TabNativeInput &&
+            decision!=TabNativeChord && decision!=TabChromeAnnounced;
+    }
     // PS can spend more than 250 ms applying the preceding digits. Only
     // extend an exact passed down still armed by the hook for this parent.
     const bool legacyDelayedArmed=mapped && message.time &&
         reinterpret_cast<ULONG_PTR>(GetPropW(frameHost,tabPreparedTickProp))==tick-age &&
         GetPropW(frameHost,tabFallbackFocusProp)==GetParent(focus);
-    const auto decision=lookupKeyClaim(capsClaimView,VK_TAB,message.time,tick,delayed);
+    const auto decision=lookupKeyClaim(capsClaimView,unsigned(key),message.time,tick,delayed);
+    if(decision==TabNativeChord || decision==TabChromeAnnounced)return false;
+    const auto route=keyboard?TabKeyboard:decision==TabRecheck?TabReclassified:TabQueue;
+    const bool approved=tabHostOwnsFocus(hostState,root,focus) && workspaceSurface(focus);
     if(delayed && !matchedDelegation && !(legacyDelayedArmed && decision==2)){
         // Never reinterpret a late edit as a workspace shortcut. The host
         // checks the original press against later input, not just post time.
-        if(!isInputClass && decision==2)return false;
+        // A late Tab delegated to a Layers field must never advance or
+        // commit a different value. Outside that list, preserve native Tab.
+        if(isInputClass)return tabFallbackHeld=mapped && frameLayerList(GetParent(focus));
+        if(decision==TabNativeInput || (hostState.flags&TabHostInputActive))return false;
         bool allowed=false;
-        if(!decision && capsClaimView && message.time && hostMapped && hostGuard &&
+        if(tabCanRecover(decision) && capsClaimView && message.time && hostMapped && hostGuard &&
            hostState.activeRoot==reinterpret_cast<std::uint64_t>(root) &&
-           !isInputClass && frameNonInput(&allowed,true) && allowed)
-            postTab(focus,message.pt,tick-age,false);
-        return tabFallbackHeld=guardActive;
+           (approved || (frameNonInput(&allowed,true) && allowed)))
+            postTab(focus,message.pt,tick-age,false,0,route);
+        return tabFallbackHeld=guardActive && workspaceSurface(focus);
     }
     // The low-level hook deliberately passes Edit messages to this thread.
     // A consumed key (1) must never commit a second time.
-    if((matchedDelegation || (mapped && capsClaimView)) && decision!=1 &&
+    if(key==VK_TAB && !keyboard && (matchedDelegation || (mapped && capsClaimView)) && decision!=TabConsumed &&
        finishLayerEditOnTab(focus,matchedDelegation?hostDelegation.tickMs:(tick-age),message.pt,matchedDelegation))
         return tabFallbackHeld=true;
-    if(decision==1)return tabFallbackHeld=true;
+    if(decision==TabConsumed)return tabFallbackHeld=true;
     if(isInputClass)return false;
-    // Deliberately passed non-delegated Tab must not be turned into a dead key.
-    if(decision==2)return false;
-    if(!capsClaimView)return tabFallbackHeld=guardActive;
-    // decision == 0: true LL hook miss in Photoshop. Never let a bare Tab in a
-    // verified non-input workspace surface leak to PS's hide-all UI shortcut.
+    if(!tabCanRecover(decision) || (hostState.flags&TabHostInputActive))return false;
+    GUITHREADINFO gui{};gui.cbSize=sizeof(gui);
+    if(!GetGUIThreadInfo(GetCurrentThreadId(),&gui) || gui.hwndFocus!=focus ||
+       gui.hwndCaret || gui.hwndMenuOwner || gui.hwndMoveSize || gui.hwndCapture)return false;
+    if(!capsClaimView)return tabFallbackHeld=guardActive && workspaceSurface(focus);
+    // A verified workspace can independently correct an uncertain LL pass.
+    // With IME protection disabled require the exact host-approved focus.
+    if(!focusPolicy && !approved)return false;
     bool allowed=false;
-    const bool nonInput=frameNonInput(&allowed,true) && allowed && !compositionActive && !candidateLists;
+    const bool nonInput=approved || (frameNonInput(&allowed,true) && allowed && !compositionActive && !candidateLists);
     const bool hostApproved=(GetPropW(frameHost,tabFallbackFocusProp)==focus) ||
         (hostState.valid && (hostState.flags&TabHostAllowRecover) && rootMatches &&
          (!hostState.fallbackFocus || hostState.fallbackFocus==reinterpret_cast<std::uint64_t>(focus)));
     if(hostApproved && nonInput) {
         tabFallbackHeld=true;
-        postTab(focus,message.pt,tick-age,false);
+        postTab(focus,message.pt,tick-age,false,0,route);
         return true;
     }
     if(guardActive && workspaceSurface(focus) && !compositionActive && !candidateLists) {
         tabFallbackHeld=true;
         if(nonInput && hostMapped) {
-            postTab(focus,message.pt,tick-age,false);
+            postTab(focus,message.pt,tick-age,false,0,route);
         } else {
             observeMissedKey(message,true);
         }

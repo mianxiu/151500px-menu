@@ -70,14 +70,14 @@ function rawBytes(value) {
 function createGradientMapProbe(ps,hostVersion,session,token) {
   const grants=new Set();
   function accepts(request) {
-    return hostVersion==='24.0.1' && keys(request)==='expires_at_ms,gradient_map_probe,id,operation,session,token' &&
+    return typeof ps.action?.batchPlay==='function' && keys(request)==='expires_at_ms,gradient_map_probe,id,operation,session,token' &&
       request.operation==='inspect' && request.session===session && request.token===token &&
       typeof request.id==='string' && idPattern.test(request.id) && Number.isSafeInteger(request.expires_at_ms) &&
       validBinding(request.gradient_map_probe);
   }
   function acceptsWrite(request) {
     const value=request?.gradient_map_write,target=request?.target;
-    if(!(hostVersion==='24.0.1' && keys(request)==='command,expires_at_ms,gradient_map_write,id,operation,session,target,token' &&
+    if(!(typeof ps.action?.batchPlay==='function' && keys(request)==='command,expires_at_ms,gradient_map_write,id,operation,session,target,token' &&
       request.command===writeCommand && request.operation==='set_label' && request.session===session && request.token===token &&
       typeof request.id==='string' && idPattern.test(request.id) && Number.isSafeInteger(request.expires_at_ms) &&
       keys(value)==='before_hex,binding' && validBinding(value.binding) &&

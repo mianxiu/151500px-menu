@@ -14,11 +14,10 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     preferredKinsokuOrder:['pushIn','pushOutFirst','pushOut']
   };
   function supportsEastAsianParagraph(raw){
-    if(String(options.hostVersion)==='24.0.1')return true;
-    return !!raw?.paragraphStyleRange?.length && raw.paragraphStyleRange.every(row=>{
-      const style={...row.paragraphStyle?.baseParentStyle,...row.paragraphStyle};
-      return Object.keys(eastAsianParagraph).every(key=>style[key]!==undefined);
-    });
+    // Default paragraph settings can be omitted from a valid descriptor.
+    // Verify the requested values during the existing transaction readback.
+    return Array.isArray(raw?.paragraphStyleRange) && raw.paragraphStyleRange.length>0 &&
+      raw.paragraphStyleRange.every(row=>row?.paragraphStyle && typeof row.paragraphStyle==='object');
   }
   const paragraphComposition=[...paragraphSwitches,...Object.keys(hyphenationFields),...Object.keys(justificationFields),...Object.keys(eastAsianParagraph)];
   const paragraphFields=[...paragraphDistances,'align',...paragraphComposition];
@@ -618,7 +617,7 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     }
   }
   function canProof(doc){
-    return typeof options.saveProof==='function' &&
+    return typeof options.saveProof==='function' && typeof doc.saveAs?.png==='function' &&
       doc.mode===ps.constants.DocumentMode.RGB && doc.bitsPerChannel===ps.constants.BitsPerChannelType.EIGHT &&
       doc.colorProfileName==='sRGB IEC61966-2.1' && doc.width<=8192 && doc.height<=8192 && doc.width*doc.height<=16777216;
   }

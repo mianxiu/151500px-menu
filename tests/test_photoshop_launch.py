@@ -163,26 +163,23 @@ class WorkerTests(unittest.TestCase):
              patch('win32gui.SetForegroundWindow') as activate, \
              patch('win32process.GetWindowThreadProcessId',return_value=(41,pid)), \
              patch('win32process.GetModuleFileNameEx',return_value='C:/Adobe/Photoshop.exe'), \
-             patch('win32api.OpenProcess',return_value=process), \
-             patch('backend.photoshop_launch.exe_version',return_value='24.0.1'):
+             patch('win32api.OpenProcess',return_value=process):
             focus_running_photoshop()
         self.assertEqual(restore.call_args.args[0],hwnd)
         activate.assert_called_once_with(popup)
         process.Close.assert_called_once()
 
-    def test_registered_unquoted_exe_with_spaces_and_version_floor(self):
+    def test_registered_unquoted_exe_with_spaces_and_no_version_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'Adobe Photoshop 2023'/'Photoshop.exe'
             path.parent.mkdir();path.write_bytes(b'test')
             key=MagicMock()
             with patch('winreg.QueryValue',return_value='{test}'),patch('winreg.OpenKey',return_value=key), \
-                 patch('winreg.QueryValueEx',side_effect=[FileNotFoundError(),(str(path)+' /Automation',1)]), \
-                 patch('backend.photoshop_launch.exe_version',return_value='24.0.1'):
+                 patch('winreg.QueryValueEx',side_effect=[FileNotFoundError(),(str(path)+' /Automation',1)]):
                 self.assertEqual(registered_executable(),path.resolve())
             with patch('winreg.QueryValue',return_value='{test}'),patch('winreg.OpenKey',return_value=key), \
-                 patch('winreg.QueryValueEx',return_value=(str(path),1)), \
-                 patch('backend.photoshop_launch.exe_version',return_value='23.2.9'):
-                with self.assertRaisesRegex(RuntimeError,'23.3.0'):registered_executable()
+                 patch('winreg.QueryValueEx',return_value=(str(path),1)):
+                self.assertEqual(registered_executable(),path.resolve())
     def test_frozen_worker_uses_the_same_exe_without_service_args(self):
         with patch.object(sys,'frozen',True,create=True),patch.object(sys,'executable','C:/app/151500px-menu.exe'):
             command=worker_command(Path('C:/data/request.json'))

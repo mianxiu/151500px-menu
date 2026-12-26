@@ -103,6 +103,9 @@ class NativeContextTransportTests(unittest.TestCase):
 
     def test_first_hook_error_survives_ctypes_last_error_swap(self):
         value=NativeImeContext(Mock())
+        with self.assertRaises(RuntimeError):
+            value.control({'root':1,'identity':[1,2,'created',0],'state':'unknown'})
+        value.user.SetWindowsHookExW.assert_not_called()
         value.library=SimpleNamespace(_handle=7,InputContextHook=1)
         value.user.SetWindowsHookExW.return_value=0
         with patch('backend.input_context.ctypes.cast',return_value=8),patch('backend.input_context.ctypes.get_last_error',return_value=126):
@@ -113,23 +116,23 @@ class NativeContextTransportTests(unittest.TestCase):
 
     def test_both_thread_hooks_are_owned_and_partial_install_is_unwound(self):
         import os
-        for queued in (0,222):
+        for queued,keyboard in ((0,0),(222,0),(222,444)):
             value=NativeImeContext(Mock())
-            value.library=SimpleNamespace(_handle=7,InputContextHook=1,InputContextQueueHook=2)
+            value.library=SimpleNamespace(_handle=7,InputContextHook=1,InputContextQueueHook=2,InputContextTabHook=4)
             def published(hwnd,name):
                 if name.endswith('Owner.v1'):return os.getpid()
                 if name.endswith('Window.v1'):
                     return 123
                 return 0
-            value.user=SimpleNamespace(SetWindowsHookExW=Mock(side_effect=[111,queued]),UnhookWindowsHookEx=Mock(),
+            value.user=SimpleNamespace(SetWindowsHookExW=Mock(side_effect=[111,queued,keyboard]),UnhookWindowsHookEx=Mock(),
                 GetPropW=Mock(side_effect=published))
             value.attach=9;sample={'root':1,'identity':[1,2,'created',3],'state':'unknown'}
             with patch('backend.input_context.ctypes.cast',return_value=8),patch('backend.input_context.ctypes.get_last_error',return_value=5),patch('win32gui.SendMessageTimeout'),patch('win32gui.IsWindow',return_value=True),patch('win32gui.GetClassName',return_value='PhotoshopMenu.InputContext.v1'),patch('win32process.GetWindowThreadProcessId',return_value=[3,2]):
                 if queued:
                     self.assertEqual(value.control(sample),123)
-                    self.assertEqual([c.args[0] for c in value.user.SetWindowsHookExW.call_args_list],[4,3])
+                    self.assertEqual([(c.args[0],c.args[3]) for c in value.user.SetWindowsHookExW.call_args_list],[(4,3),(3,3),(2,3)])
                     value.extra_hooks[tuple(sample['identity'])]={8:333}
-                    value.close();self.assertEqual([c.args[0] for c in value.user.UnhookWindowsHookEx.call_args_list],[111,222,333])
+                    value.close();self.assertEqual([c.args[0] for c in value.user.UnhookWindowsHookEx.call_args_list],[111,222]+([444] if keyboard else [])+[333])
                     self.assertEqual(value.extra_hooks,{})
                 else:
                     with self.assertRaises(OSError):value.control(sample)
@@ -160,8 +163,18 @@ class NativeContextTransportTests(unittest.TestCase):
     def context(self):
         value=NativeImeContext.__new__(NativeImeContext)
         value.user=SimpleNamespace(GetPropW=Mock(return_value=123));value.command=Mock(return_value=3)
-        value.frame_rejected={};value.extra_hooks={}
+        value.frame_rejected={};value.extra_hooks={};value.hooks={}
         return value
+
+    def test_tab_binding_without_ime_policy_does_not_issue_ime_commands(self):
+        value=self.context();value.control=Mock(return_value=7)
+        identity=(1,2,'created',3)
+        value.hooks[identity]=(11,12,13)
+        value.frame_host=lambda:77;value.sync_frame_binding=Mock(return_value='confirmed')
+        result=value.bind_shortcuts({'root':1,'identity':identity,'focus':2})
+        self.assertTrue(result['tab_keyboard_hook'])
+        self.assertEqual(result['frame_binding'],'confirmed')
+        value.command.assert_not_called()
 
     def test_nonce_mismatch_cannot_change_another_native_lease(self):
         value=self.context()

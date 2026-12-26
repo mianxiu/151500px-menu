@@ -9,7 +9,6 @@ from .shape_paint import paint
 
 COMMAND = 'gradient.map'
 MODAL_EXIT = {'schema': 1, 'engine': 'uxp-modal', 'exited': True}
-ACTIVE_HOST = (24, 0, 1)
 MIN_EXECUTOR = (0, 3, 199)
 ENDPOINTS = (0, 4096)
 COLOR_READBACK_TOLERANCE = (1 / 257) + 1e-8

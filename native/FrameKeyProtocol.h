@@ -37,6 +37,8 @@ static constexpr wchar_t tabPressEpochProp[]=L"PhotoshopMenu.Tab.PressEpoch.v2";
 static constexpr wchar_t tabPressXProp[]=L"PhotoshopMenu.Tab.PressX.v2";
 static constexpr wchar_t tabPressYProp[]=L"PhotoshopMenu.Tab.PressY.v2";
 static constexpr wchar_t tabPressIdProp[]=L"PhotoshopMenu.Tab.PressId.v2";
+static constexpr wchar_t tabRouteProp[]=L"PhotoshopMenu.Tab.Route.v1";
+enum TabRoute : unsigned { TabQueue=1, TabKeyboard=2, TabSecondary=3, TabReclassified=4, TabActivation=5, TabChromeOnly=6 };
 static constexpr wchar_t tabPressTimeProp[]=L"PhotoshopMenu.Tab.PressTime.v2";
 static constexpr wchar_t tabPressDelegationProp[]=L"PhotoshopMenu.Tab.DelegationId.v1";
 static constexpr ULONGLONG tabLayerDeadlineMs=450;
@@ -49,12 +51,23 @@ static inline HANDLE tabCoordinate(LONG value) {
 }
 static constexpr wchar_t capsClaimMapPrefix[]=L"Local\\PhotoshopMenu.CapsClaim.v1.";
 static constexpr std::size_t claimRingCapacity = 64;
+// Preserve the existing ABI and the two legacy decisions. Only a plain Tab
+// with no positive evidence of an input owner can be reconsidered by PS.
+enum TabDecision : std::uint32_t {
+    TabUnseen=0, TabConsumed=1, TabNativeInput=2, TabNativeChord=3, TabRecheck=4, TabChromeAnnounced=5
+};
+static inline TabDecision tabDecision(bool consumed,bool chord,bool nativeInput) {
+    return consumed?TabConsumed:chord?TabNativeChord:nativeInput?TabNativeInput:TabRecheck;
+}
+static inline bool tabCanRecover(std::uint32_t decision) {
+    return decision==TabUnseen || decision==TabRecheck;
+}
 struct ClaimEntry {
     std::atomic<std::uint64_t> seq;        // odd = write in progress, even > 0 = committed
     std::atomic<std::uint64_t> tickMs;
     std::atomic<std::uint32_t> vk;
     std::atomic<std::uint32_t> messageTime;
-    std::atomic<std::uint32_t> decision;   // 1 = consumed/blocked, 2 = passed
+    std::atomic<std::uint32_t> decision;   // TabDecision for Tab, 1/2 for other keys
     std::atomic<std::uint32_t> reserved;
 };
 struct CapsClaimShared {
@@ -98,7 +111,7 @@ static inline std::uint32_t lookupKeyClaim(const CapsClaimShared* shared, std::u
         const std::uint64_t s2 = slot.seq.load(std::memory_order_acquire);
         if (s1 != s2 || svk != vk) continue;
         const bool tickMatch = (stick > 0 && nowMs >= stick && (nowMs - stick) <=
-                                (queuedTab && vk==VK_TAB ? tabQueueDeadlineMs : 250u));
+                                (queuedTab ? tabQueueDeadlineMs : 250u));
         // A nearby press may be the first one missed by the low-level hook.
         // For observation-only keys a slow PS queue can retain the exact event.
         // External slow LL hooks can shift MSG::time slightly after KBDLLHOOKSTRUCT::time;
@@ -125,6 +138,21 @@ static constexpr std::uint32_t TabHostMapped       = 1u << 1;
 static constexpr std::uint32_t TabHostLayerMapped  = 1u << 2;
 static constexpr std::uint32_t TabHostAllowRecover = 1u << 3;
 static constexpr std::uint32_t TabHostGuardActive  = 1u << 4;
+static constexpr std::uint32_t TabHostInputActive  = 1u << 5;
+
+// A single seqlock publication binds the physical roles to the focus evidence.
+// Keep the original mapping layout. A legacy host without the marker used Tab.
+static constexpr std::uint32_t TabHostRoles = 1u << 6;
+static constexpr std::uint32_t TabHostPrefixActive = 1u << 7;
+static inline std::uint32_t tabRoleFlags(int menu,int prefix){
+    return TabHostRoles | (std::uint32_t(menu&255)<<8) | (std::uint32_t(prefix&255)<<16);
+}
+static inline unsigned menuRoleKey(std::uint32_t flags){return flags&TabHostRoles?(flags>>8)&255:VK_TAB;}
+static inline unsigned comboRoleKey(std::uint32_t flags){return flags&TabHostRoles?(flags>>16)&255:VK_CAPITAL;}
+static inline bool fallbackCandidate(WPARAM key){
+    return key==VK_TAB || key==VK_CAPITAL || key==VK_OEM_3 || key==VK_SPACE ||
+        (key>=VK_F1 && key<=VK_F24);
+}
 
 struct TabHostState {
     std::uint32_t flags=0;
@@ -148,7 +176,7 @@ struct TabHostShared {
     // Section 1: written solely by HotkeyHost controlThread.
     std::atomic<std::uint64_t> stateSeq;
     std::atomic<std::uint32_t> flags;
-    std::atomic<std::uint32_t> reserved0;
+    std::atomic<std::uint32_t> rawTabTime;  // former reserved0, WM_INPUT time for WH_KEYBOARD
     std::atomic<std::uint64_t> activeRoot;
     std::atomic<std::uint64_t> fallbackFocus;
     std::atomic<std::uint64_t> updatedTickMs;

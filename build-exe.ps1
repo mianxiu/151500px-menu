@@ -17,6 +17,8 @@ try {
     & (Join-Path $PSScriptRoot 'tools\build-control-host.ps1') -Python $menuPython
     & $menuPython -m PyInstaller --noconfirm --distpath $OutputDirectory 151500px-menu.spec
     if ($LASTEXITCODE -ne 0) { throw 'EXE build failed.' }
+    & $menuPython (Join-Path $PSScriptRoot 'tools\build-unified-exe.py') --dist-dir (Join-Path $OutputDirectory '151500px-menu')
+    if ($LASTEXITCODE -ne 0) { throw 'Unified launcher build failed.' }
     $menuExe = Join-Path $OutputDirectory '151500px-menu\151500px-menu.exe'
     $menuDigest = (Get-FileHash -LiteralPath $menuExe -Algorithm SHA256).Hash.ToLowerInvariant()
     "$menuDigest  151500px-menu.exe" | Set-Content -LiteralPath (Join-Path $OutputDirectory '151500px-menu.exe.sha256') -Encoding ascii

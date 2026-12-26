@@ -1,5 +1,13 @@
 # 项目协作与交付规则
 
+## Hyper-V 离线隔离测试虚拟机（2026-12-26）
+
+- **唯一测试机**：使用已建好的 Hyper-V 虚拟机 `PS-QA-22`（`F:\PS-QA\VM\`，4 核 / 12 GB 静态内存 / 无网卡完全断网 / `Single 1920×1080` 基本会话 / RTX 4080 GPU-P / 已装 Photoshop 2022 `23.3.1` 与 Photoshop 2023 `24.0.1`），默认开机不自启。
+- **磁盘链与快速回滚**：`QA-Windows-CleanBase.vhdx` → 只读基线盘 `PS-QA-Combined.vhdx` → 工作差异盘 `PS-QA-Active.vhdx`。因启用 GPU-P 不使用原生 `Checkpoint-VM`，统一用 `.\tools\test-vm.ps1 -Action Reset` 1 秒重建差异盘恢复干净环境；禁止直接改写只读基线盘或另建冗余 VM／VHDX。
+- **统一入口与离线通道**：所有启停、切 2/4 核对照、部署当前 `dist/`、执行交互测试与同步显卡驱动，均通过 [tools/test-vm.ps1](tools/test-vm.ps1)（及验收套件 [tools/vm-acceptance.ps1](tools/vm-acceptance.ps1)）完成；实时旁观测试一律使用 Hyper-V 原生 `vmconnect` 基本会话（`.\tools\test-vm.ps1 -Action Connect` 或 `-Watch`，验收脚本默认自动弹出）。主机与来宾一律走 Hyper-V 原生 **PowerShell Direct**（来宾账户 `PSQA`，自动登录 Session 1 1080p 基本桌面、已禁锁屏息屏，交互测试通过 `Limited` 交互任务运行在 Medium 完整性 8192），不写死插件版本号或构建哈希。
+- **禁止回退的做法**：禁止再编写自研缩略图轮询窗口、原始 `AF_HYPERV` Socket、按像素哈希盲点屏幕脚本、`Startup` 投递重启触发，或依赖 SYSTEM 固定计划任务套壳。宿主升级 NVIDIA 驱动后若来宾 GPU-P 异常，执行 `.\tools\test-vm.ps1 -Action SyncGpuDriver` 同步驱动。日常不测试时执行 `Stop` 释放 12 GB 内存。
+- **安全与限制**：本机用户已加入 `Hyper-V Administrators`（新登录会话免 UAC）。测试机始终保持无网卡离线、不挂载主机盘或用户 PSD、不登录个人账号。来宾离线英文镜像当前未安装 `Language.Basic~~~zh-CN~0.0.1.0`，拼音 IME 实机验证须在补装 FOD 后或宿主实机完成，不得跳过说明。
+
 - 2026-12-08 用户永久授权本项目在需要更新、重载插件或实机测试时，自动结束已核对身份的 Photoshop 进程并自动执行实机测试，无需逐次询问。结束前核对进程路径与 PID，确认仅定向结束 Photoshop（不触碰其他应用），并继续保留历史未知写入证据、不重发未知写入、不伪造终态。确认原进程退出后，经桌面 Explorer 启动已核验的 Photoshop 并核对新 UXP 会话继续自动测试。
 
 - 2026-12-07 用户授权本项目以后自动处理同类隔离测试阻塞。已确认原 Photoshop 进程退出、最新分层原稿备份可用、未知请求及最后收据完整归档，且只有该请求阻塞项目旧后台正常退出时，自动定向结束已核对路径、PID 和组件身份的旧后台。确认进程退出后归档匹配的活动信箱，保留原任务的未知状态，不重发。通过原桌面入口切换候选、恢复原稿并继续新的隔离测试。

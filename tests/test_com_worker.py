@@ -164,7 +164,7 @@ class MenuRouteTests(unittest.TestCase):
                 patch('backend.uxp_management.photoshop_process_ids',return_value=(17,)):
             self.assertFalse(route(kind='solid'))
             self.assertFalse(route(dict(heartbeat,probe_version='0.3.264')))
-            self.assertFalse(route(dict(heartbeat,photoshop_version='24.0.0')))
+            self.assertFalse(route(dict(heartbeat,photoshop_version='24.0.0',legacy_preview_available=False)))
             loaded.return_value=False
             self.assertFalse(route())
             transport.call.assert_not_called()
@@ -180,6 +180,10 @@ class MenuRouteTests(unittest.TestCase):
             self.assertFalse(solid(capable,mask_batch=True))
             self.assertFalse(solid(capable,stroke={'kind':'solid','native':{'model':'gray'}}))
             self.assertTrue(solid(capable))
+            ps22=dict(heartbeat,photoshop_version='23.3.1',probe_version='0.3.275')
+            self.assertTrue(route(ps22))
+            self.assertTrue(solid(ps22))
+            self.assertFalse(solid(dict(ps22,probe_version='0.3.274')))
             view['document']=[4096,4096]
             self.assertFalse(route())
             transport.call.return_value['session']='stale'

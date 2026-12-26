@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from backend.paths import ROOT, resource_root, runtime_dir, overlay_command
+from backend.paths import ROOT, resource_root, runtime_dir, overlay_command, hotkey_host_command, menu_host_command
 from backend.uxp_files import FILES, MODULES, source_files
 from tools.frontend_build import check
 
@@ -34,9 +34,10 @@ class PackagingTests(unittest.TestCase):
         spec=(ROOT/'151500px-menu.spec').read_text('utf-8')
         build=(ROOT/'build-exe.ps1').read_text('utf-8')
         package=(ROOT/'tools/build-backend-package.py').read_text('utf-8')
-        for component in ('native/MenuHost.exe','native/HotkeyHost.exe','native/InputContext.dll','native/control/ControlHost.exe'):
+        for component in ('native/MenuHost.dll','native/HotkeyHost.dll','native/InputContext.dll','native/control/ControlHost.exe'):
             self.assertIn(component,spec)
             self.assertIn(component,package)
+        self.assertIn('build-unified-exe.py',build)
         self.assertNotIn('GlyphOutlineHost.exe',spec)
         self.assertNotIn('frontend/dist',spec)
         self.assertIn('backend.text_object_render',spec)
@@ -107,6 +108,24 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(args[0], str(Path(folder)/'extracted/native/MenuHost.exe'))
                 self.assertNotIn('-m', args)
                 self.assertEqual(args[-2:], ['--icon', str(Path(folder)/'extracted/frontend/public/icon.ico')])
+
+    def test_unified_frozen_host_dispatches_via_main_exe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            exe = root / '151500px-menu.exe'
+            exe.write_bytes(b'stub')
+            native = root / '_internal/native'
+            native.mkdir(parents=True)
+            (native / 'HotkeyHost.dll').write_bytes(b'dll')
+            (native / 'MenuHost.dll').write_bytes(b'dll')
+            with patch.object(sys, 'frozen', True, create=True), \
+                 patch.object(sys, '_MEIPASS', str(root / '_internal'), create=True), \
+                 patch.object(sys, 'executable', str(exe)):
+                self.assertEqual(hotkey_host_command('--parent', '123'), [str(exe.resolve()), '--hotkey-host', '--parent', '123'])
+                self.assertEqual(menu_host_command('--self-test'), [str(exe.resolve()), '--menu-host', '--self-test'])
+                overlay = overlay_command('http://localhost:15151', 'secret', root / 'runtime')
+                self.assertEqual(overlay[:2], [str(exe.resolve()), '--menu-host'])
+                self.assertIn('--parent', overlay)
 
 
 if __name__ == '__main__':

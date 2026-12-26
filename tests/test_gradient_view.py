@@ -5,6 +5,19 @@ from backend.uxp_bridge import gradient_view_candidate
 
 
 class GradientViewTests(unittest.TestCase):
+    def test_photoshop_2022_fitted_ellipse_checks_both_physical_extents(self):
+        hb=dict(photoshop_version='23.3.1',probe_version='0.3.279',legacy_preview_available=True,
+                document_redraw_available=False,native_gradient_view_available=True)
+        matrix=[2.1996672212978368,0,0,2.1988600379987333,-406.21963394342765,-133.03103229892338]
+        view=dict(document=[1983,1736],matrix=matrix)
+        def accepts(env):
+            return gradient_view_candidate(env,SimpleNamespace(gradient_overlay=True,gradient_view=view),
+                                           {'fill':{'kind':'gradient'}})
+        self.assertTrue(accepts(hb))
+        self.assertFalse(accepts({**hb,'probe_version':'0.3.278'}))
+        matrix[3]+=0.0001
+        self.assertFalse(accepts(hb))
+
     def test_large_canvas_needs_physical_pixels_and_new_executor(self):
         def accepts(doc, axes, version='0.3.252'):
             heartbeat=dict(photoshop_version='24.0.1',probe_version=version,
@@ -49,6 +62,22 @@ class GradientViewTests(unittest.TestCase):
         hb['probe_version']='0.3.229'
         self.assertFalse(accepts([0,1,-1,0]))
 
+    def test_photoshop_2022_requires_both_preview_protocols(self):
+        preview = SimpleNamespace(gradient_overlay=True, gradient_view=dict(
+            matrix=[1, 0, 0, 1, 30, 15], document=[1300, 800]))
+        hb = dict(photoshop_version='23.3.1', probe_version='0.3.275',
+                  document_redraw_available=False, legacy_preview_available=True)
+        def allowed(**changes):
+            return gradient_view_candidate({**hb, **changes}, preview, {'fill': {'kind': 'gradient'}})
+        self.assertTrue(allowed())
+        self.assertTrue(allowed(photoshop_version='23.5.5'))
+        for host in ('23.2.9', '24.0.0', '24.1.0', '23.x', None):
+            self.assertTrue(allowed(photoshop_version=host))
+        self.assertFalse(allowed(probe_version='0.3.274'))
+        self.assertFalse(allowed(legacy_preview_available=False))
+        self.assertFalse(allowed(document_redraw_available=None))
+        self.assertFalse(allowed(document_redraw_available=True))
+
     def test_host_and_target_fences(self):
         heartbeat = dict(photoshop_version='24.0.1', probe_version='0.3.220',
                          document_redraw_available=False, legacy_preview_available=True)
@@ -56,7 +85,7 @@ class GradientViewTests(unittest.TestCase):
         preview = SimpleNamespace(gradient_overlay=True, gradient_view=view)
         paint = {'fill': {'kind': 'gradient'}}
         self.assertTrue(gradient_view_candidate(heartbeat, preview, paint))
-        for change in [dict(photoshop_version='24.1.0'), dict(probe_version='0.3.219'),
+        for change in [dict(probe_version='0.3.219'),
                        dict(legacy_preview_available=False), dict(document_redraw_available=True)]:
             self.assertFalse(gradient_view_candidate({**heartbeat, **change}, preview, paint))
         for bad in [dict(mask_batch=True, **paint), {'fill': {'kind': 'solid'}}]:

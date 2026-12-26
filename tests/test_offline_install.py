@@ -114,6 +114,6 @@ class OfflineInstallTests(unittest.TestCase):
         self.assertFalse(self.installer.plugin_is_current(self.payload))
         self.assertTrue(self.installer.plugin_is_current(self.payload,True))
         self.installer.install(self.payload,self.setup,preserve_plugin=True)
-        self.assertEqual(json.loads(path.read_text('utf-8'))['host']['minVersion'],'23.3.0')
+        self.assertEqual(json.loads(path.read_text('utf-8'))['host']['minVersion'],'1.0.0')
         self.assertEqual(code.stat().st_mtime_ns,mtime)
         self.assertEqual((self.installer.root/'uxp-config.json').read_bytes(),credential)

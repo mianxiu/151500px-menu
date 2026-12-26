@@ -5,7 +5,7 @@ import re
 import threading
 import time
 
-# Spellings are Action Manager enums, not UI names; the last four need PS25.2+.
+# Spellings are Action Manager enums, not UI names.
 LABEL_COLORS = [
     {"id": "none", "label": "无颜色", "rgb": [105, 109, 117]},
     {"id": "red", "label": "红色", "rgb": [224, 91, 88]},
@@ -72,9 +72,17 @@ class LabelPalette:
         self.source='fallback'
         self.attempts=0;self.retry_at=0
 
+    def available(self, status):
+        """Generic label commands don't prove that the host has the extra slots."""
+        colors = self.refresh(status)
+        if status.get('extended_label_colors') is True and all(
+                entry['source'] == 'host-ui-colors' for entry in colors[8:]):
+            return colors
+        return colors[:8]
+
     def refresh(self, status):
         host=status.get('photoshop_version')
-        session=status.get('layer_context',{}).get('session')
+        session=status.get('label_session') or (status.get('layer_context') or {}).get('session')
         with self._lock:
             if status.get('connected') and isinstance(host,str) and isinstance(session,str):
                 identity=(host,session)
@@ -86,11 +94,10 @@ class LabelPalette:
                         with self.locate(host).open('rb') as stream:data=stream.read(1024*1024+1)
                         if len(data)>1024*1024:raise ValueError('Photoshop标签色表过大')
                         self.colors=read_label_palette(data.decode('utf-8-sig'))
-                        from .photoshop_version import version_tuple
-                        count=12 if version_tuple(host)>=(25,2,0) else 8
+                        count=12 if status.get('extended_label_colors') is True else 8
                         self.source='host-ui-colors' if all('rgb' in self.colors.get(v['id'],{}) for v in LABEL_COLORS[:count]) else 'host-ui-colors-partial'
                     except (OSError,ValueError,TypeError,KeyError):pass
-            colors=self.colors
+            colors = self.colors if status.get('connected') and session and self.identity == (host, session) else {}
         index=THEME_NAMES.index(status.get('ui_theme')) if status.get('ui_theme') in THEME_NAMES else 3
         result=[]
         for item in LABEL_COLORS:
@@ -108,7 +115,6 @@ def label_script(action):
         if (!app.documents.length) throw new Error('请先打开文档');
         var s = stringIDToTypeID;
         var color = %s;
-        if (/^(seafoam|indigo|magenta|fuchsia)$/.test(color) && (parseInt(app.version.split('.')[0],10)<25 || parseInt(app.version.split('.')[0],10)===25 && parseInt(app.version.split('.')[1]||'0',10)<2)) throw new Error('此标签颜色需要Photoshop25.2或更新版本');
         var selected = [], wanted = {}, inherited = 0;
         var selection = new ActionReference();
         selection.putProperty(s('property'), s('targetLayersIDs'));

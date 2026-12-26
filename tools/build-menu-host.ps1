@@ -5,8 +5,10 @@ $menuPython = Join-Path $menuRoot 'Scripts/python.exe'
 if (!(Test-Path -LiteralPath $menuPython)) { $menuPython = (Get-Command python.exe -ErrorAction Stop).Source }
 & $menuPython -m unittest discover -s "$menuRoot/tests" -p test_menu_ui_contract.py
 if ($LASTEXITCODE -ne 0) { throw 'Native panel UI contract failed; use the shared Caps controls.' }
-if (!$OutputPath) { $OutputPath = Join-Path $menuRoot 'native/MenuHost.exe' }
+$buildDefault = [string]::IsNullOrWhiteSpace($OutputPath)
+if ($buildDefault) { $OutputPath = Join-Path $menuRoot 'native/MenuHost.exe' }
 $menuCompiler = (Get-Command g++.exe -ErrorAction Stop).Source
+$menuWindres = (Get-Command windres.exe -ErrorAction SilentlyContinue)
 $menuVendor = Join-Path $menuRoot 'native/vendor/imgui'
 # Seed only characters used in our source; dynamic document/error text is
 # added by the renderer before its next frame. Keep new UI labels covered.
@@ -45,6 +47,67 @@ $menuGlyphPath = "$menuRoot/native/MenuGlyphs.h"
 if (!(Test-Path -LiteralPath $menuGlyphPath) -or [System.IO.File]::ReadAllText($menuGlyphPath) -ne $menuGlyphHeader) {
     [System.IO.File]::WriteAllText($menuGlyphPath, $menuGlyphHeader, [System.Text.UTF8Encoding]::new($false))
 }
+$resArgs = @()
+if ($menuWindres) {
+    $versionText = Get-Content -LiteralPath "$menuRoot/backend/version.py" -Raw -Encoding utf8
+    $ver = if ($versionText -match "APP_VERSION\s*=\s*'(\d+\.\d+\.\d+)'") { $Matches[1] } else { '0.0.0' }
+    $verComma = ($ver -replace '\.', ',') + ',0'
+    $resDir = Join-Path $menuRoot '.runtime/build-res'
+    New-Item -ItemType Directory -Path $resDir -Force | Out-Null
+    $iconPath = (Join-Path $menuRoot 'native/assets/icon.ico') -replace '\\', '/'
+    $rcPath = Join-Path $resDir 'MenuHost.rc'
+    $resPath = Join-Path $resDir 'MenuHost.res'
+    @"
+1 ICON "$iconPath"
+1 VERSIONINFO
+FILEVERSION $verComma
+PRODUCTVERSION $verComma
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "151500px-menu"
+            VALUE "FileDescription", "151500px-menu UI Host"
+            VALUE "FileVersion", "$ver"
+            VALUE "InternalName", "MenuHost"
+            VALUE "OriginalFilename", "MenuHost.exe"
+            VALUE "ProductName", "151500px-menu"
+            VALUE "ProductVersion", "$ver"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+"@ | Set-Content -LiteralPath $rcPath -Encoding ascii
+    & $menuWindres.Source "$rcPath" -O coff -o "$resPath"
+    if ($LASTEXITCODE -ne 0) { throw 'MenuHost resource compilation failed.' }
+    $resArgs = @($resPath)
+}
 $menuSources = @('imgui.cpp','imgui_draw.cpp','imgui_tables.cpp','imgui_widgets.cpp','backends/imgui_impl_win32.cpp','backends/imgui_impl_dx11.cpp') | ForEach-Object { Join-Path $menuVendor $_ }
-& $menuCompiler -std=c++17 -O2 -s -ffunction-sections -fdata-sections '-Wl,--gc-sections' -static -mwindows -DUNICODE -D_UNICODE -DIMGUI_USE_WCHAR32 -DIMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS -finput-charset=UTF-8 "-I$menuVendor" "$menuRoot/native/MenuHost.cpp" @menuSources -o "$OutputPath" -ld3d11 -ldcomp -ld3dcompiler -ldxgi -ld2d1 -ldwrite -ldwmapi -lgdi32 -lgdiplus -limm32 -lole32 -loleaut32 -lwindowscodecs -luuid -luser32 -lshell32
-if ($LASTEXITCODE -ne 0) { throw 'Dear ImGui menu host build failed.' }
+$menuObjDir = Join-Path $menuRoot '.runtime/build-res/imgui-obj'
+New-Item -ItemType Directory -Path $menuObjDir -Force | Out-Null
+$menuObjects = @()
+foreach ($src in $menuSources) {
+    $obj = Join-Path $menuObjDir (([System.IO.Path]::GetFileNameWithoutExtension($src)) + '.o')
+    if (!(Test-Path -LiteralPath $obj) -or (Get-Item -LiteralPath $src).LastWriteTimeUtc -gt (Get-Item -LiteralPath $obj).LastWriteTimeUtc) {
+        & $menuCompiler -std=c++17 -O2 -ffunction-sections -fdata-sections -DUNICODE -D_UNICODE -DIMGUI_USE_WCHAR32 -DIMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS -finput-charset=UTF-8 "-I$menuVendor" -c "$src" -o "$obj"
+        if ($LASTEXITCODE -ne 0) { throw "Dear ImGui object build failed: $src" }
+    }
+    $menuObjects += $obj
+}
+$menuLibs = @('-ld3d11','-ldcomp','-ld3dcompiler','-ldxgi','-ld2d1','-ldwrite','-ldwmapi','-lgdi32','-lgdiplus','-limm32','-lole32','-loleaut32','-lwindowscodecs','-luuid','-luser32','-lshell32')
+& $menuCompiler -std=c++17 -O2 -s -ffunction-sections -fdata-sections '-Wl,--gc-sections' -static -mwindows -DUNICODE -D_UNICODE -DIMGUI_USE_WCHAR32 -DIMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS -finput-charset=UTF-8 "-I$menuVendor" "$menuRoot/native/MenuHost.cpp" @menuObjects @resArgs -o "$OutputPath" @menuLibs
+if ($LASTEXITCODE -ne 0) { throw 'Dear ImGui menu host EXE build failed.' }
+if ($buildDefault) {
+    $dllPath = Join-Path $menuRoot 'native/MenuHost.dll'
+    & $menuCompiler -std=c++17 -O2 -s -ffunction-sections -fdata-sections '-Wl,--gc-sections' -shared -static -DMENU_HOST_DLL -DUNICODE -D_UNICODE -DIMGUI_USE_WCHAR32 -DIMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS -finput-charset=UTF-8 "-I$menuVendor" "$menuRoot/native/MenuHost.cpp" @menuObjects -o "$dllPath" @menuLibs
+    if ($LASTEXITCODE -ne 0) { throw 'Dear ImGui menu host DLL build failed.' }
+}

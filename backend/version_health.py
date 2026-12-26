@@ -84,21 +84,16 @@ def assessment(value, system):
     if host_expected and not ready:
         add('plugin_not_ready')
     if ready:
-        if not versions['photoshop']:
-            add('host_version_unrecognized')
-        elif not host.host_supported:
-            add('host_version_unsupported')
         if not versions['loaded_uxp']:
             add('plugin_version_unrecognized')
         if versions['loaded_uxp'] != versions['installed_uxp']:
             add('plugin_reload_required')
-        if host.redraw_expected:
-            if capability is False:
-                add('redraw_api_missing')
-            elif capability is None:
-                add('redraw_capability_unreported')
-        elif versions['photoshop']:
-            add('legacy_preview_available' if host.legacy_preview_reported else 'legacy_preview_pending', 'info')
+        if host.legacy_preview:
+            add('legacy_preview_available', 'info')
+        elif capability is False:
+            add('legacy_preview_pending', 'info')
+        elif capability is None:
+            add('redraw_capability_unreported', 'info')
     return versions, capability, findings, ready or host_expected or bool(findings)
 
 
@@ -169,7 +164,8 @@ class VersionHealth:
             self.candidate = None
             return
         previous = self.state.get('versions', {})
-        if capability is False and (self.state.get('last_success') or {}).get('redraw_document') is True:
+        if (capability is False and (self.state.get('last_success') or {}).get('redraw_document') is True
+                and not any(item['code']=='legacy_preview_available' for item in findings)):
             findings.append({'code':'redraw_capability_lost','severity':'warning'})
         latest = (value.get('tasks', {}).get('items') or [{}])[0]
         failure = latest.get('id') if latest.get('state') in ('failed', 'result-unknown') else None

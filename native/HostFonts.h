@@ -87,9 +87,14 @@ public:
         WideCharToMultiByte(CP_UTF8,0,fontPath.c_str(),-1,font.data(),size,nullptr,nullptr);
         requiredGlyphs.AddRanges(io.Fonts->GetGlyphRangesDefault());
         for (ImWchar c:menuStaticGlyphs) requiredGlyphs.AddChar(c);
-        wchar_t executable[MAX_PATH]{};
-        GetModuleFileNameW(nullptr,executable,MAX_PATH);
-        fontFolder=std::filesystem::path(executable).parent_path()/L"fonts";
+        wchar_t modulePath[MAX_PATH]{};
+        HMODULE selfModule=nullptr;
+        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&menuStaticGlyphs),&selfModule)) {
+            selfModule=nullptr;
+        }
+        GetModuleFileNameW(selfModule,modulePath,MAX_PATH);
+        fontFolder=std::filesystem::path(modulePath).parent_path()/L"fonts";
         const auto windowsFonts=std::filesystem::path(windowsPath)/L"Fonts";
         extensionFont=windowsFonts/L"simsunb.ttf";
         extensionGFont=windowsFonts/L"SimsunExtG.ttf";

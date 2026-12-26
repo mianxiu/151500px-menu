@@ -53,7 +53,7 @@ function fixture(fault = '', knownStyle = false) {
       if (fields.includes('targetLayersIDs') && fault === 'legacy' && stats.calls.length === 1) {
         return commands.map(() => ({_obj: 'error'}));
       }
-      return commands.map(command => {
+      const rows = commands.map(command => {
         if (command._obj === 'pasteEffects') {
           stats.writes++;
           if (fault === 'cancel') return {_obj: 'error', result: -128, message: 'cancelled'};
@@ -75,6 +75,12 @@ function fixture(fault = '', knownStyle = false) {
           ...(l.effects ? {layerEffects: structuredClone(l.effects)} : {})};
         return Object.fromEntries(command.extendedReference[0].filter(name => name in row).map(name => [name, row[name]]));
       });
+      if (fields[0] === 'pasteEffects' && fields.length > 1) {
+        if (fault === 'short readback') rows.pop();
+        if (fault === 'bad readback') rows[2] = {_obj:'error', message:'get failed'};
+        if (fault === 'changed active') rows[rows.length-1] = {layerID:1};
+      }
+      return rows;
     }}
   };
   const capture = async () => {stats.captures++; return target();};
@@ -83,7 +89,11 @@ function fixture(fault = '', knownStyle = false) {
     const actual = target();
     return fault === 'captured other session' ? {...actual, session: 'other'} : actual;
   };
-  const caps = createCapsActions(ps, 's', capture, target, () => {throw Error('unneeded document-wide scan');}, captureSelection,
+  const feedback = () => {
+    if (knownStyle && !fault) throw Error('unexpected synchronous menu read');
+    return target();
+  };
+  const caps = createCapsActions(ps, 's', capture, feedback, () => {throw Error('unneeded document-wide scan');}, captureSelection,
     false, clipboardLayerWritable);
   const paste = (target = bound) => caps.execute({command: 'pasteStyle', target, expires_at_ms: Date.now()+2000,
     ...(knownStyle ? {known_style_paste:true} : {})});
@@ -154,7 +164,22 @@ function fixture(fault = '', knownStyle = false) {
   const knownResult = await known.paste();
   assert.ok(Number.isFinite(knownResult.style_timings_ms.before_snapshot_ms));
   assert.equal(known.stats.selectionCaptures, 0);
-  assert.deepEqual(known.stats.calls, [snapshot, ['pasteEffects'], snapshot]);
+  assert.equal(knownResult.selection_context, null);
+  assert.ok(Number.isFinite(knownResult.style_timings_ms.write_and_read_ms));
+  assert.deepEqual(known.stats.calls, [snapshot, ['pasteEffects', ...snapshot]]);
+  for (const mode of ['short readback', 'bad readback', 'changed active', 'visibility', 'order', 'bad rollback']) {
+    const f = fixture(mode, true), original = f.snapshot();
+    await assert.rejects(f.paste(), e => !!e.resultUnknown === (mode === 'bad rollback'));
+    assert.equal(f.stats.writes, 1);
+    assert.deepEqual(f.stats.history, ['suspend','rollback']);
+    if (mode !== 'bad rollback') assert.deepEqual(f.snapshot(), original);
+  }
+  const nested = fixture('group', true); // Members selected, not their parent.
+  assert.equal((await nested.paste()).verified, true);
+  assert.deepEqual(nested.stats.calls, [snapshot, ['pasteEffects', ...snapshot]]);
+  const legacy = fixture('legacy', true);
+  assert.equal((await legacy.paste()).verified, true);
+  assert.ok(legacy.stats.calls.some(row => row.length === 1 && row[0] === 'pasteEffects'));
   for (const mode of ['locked', 'pixelsLocked', 'transparentPixelsLocked', 'locked ancestor']) {
     const blocked = fixture(mode, true);
     const result = await blocked.paste();
@@ -169,5 +194,5 @@ function fixture(fault = '', knownStyle = false) {
   const lost = fixture('refusal rollback unknown', true);
   await assert.rejects(lost.paste(), error => error.resultUnknown === true && !error.notExecuted);
   assert.equal(lost.stats.writes, 0);
-  console.log('PASS style paste: 3 host batches, exact selection, visibility, legacy, one history and rollback');
+  console.log('PASS style paste: 2 batches for known styles, 3 for direct paste, exact selection, visibility, legacy, one history and rollback');
 })().catch(error => {console.error(error); process.exitCode = 1;});

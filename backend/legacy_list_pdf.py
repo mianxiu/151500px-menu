@@ -11,7 +11,7 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, ByteStringObject, ContentStream, DecodedStreamObject, DictionaryObject, FloatObject, NameObject, NumberObject
 
 from . import text_list
-from .paths import ROOT
+from .paths import ROOT, menu_host_command
 
 
 def _require(condition):
@@ -126,9 +126,9 @@ def _list_rows(model):
 def local_outlines(font,letters,pairs,directory,exe=None):
     """Read only the exact PostScript face, including Photoshop-private local fonts."""
     request={'font':font,'letters':''.join(sorted(letters)),'pairs':sorted(pairs),'directory':str(directory)}
-    executable=Path(exe) if exe else ROOT/'native/MenuHost.exe'
+    command=[str(Path(exe)),'--legacy-list-glyphs'] if exe else menu_host_command('--legacy-list-glyphs')
     try:
-        result=subprocess.run([str(executable),'--legacy-list-glyphs'],input=json.dumps(request).encode('ascii'),
+        result=subprocess.run(command,input=json.dumps(request).encode('ascii'),
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW,timeout=10)
     except (OSError,subprocess.TimeoutExpired) as error:
         raise ValueError('本机字体轮廓读取未完成') from error

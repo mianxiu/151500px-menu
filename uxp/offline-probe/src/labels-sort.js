@@ -374,9 +374,8 @@ function createCapsActions(ps,session,capture,selectionContext,readNativeTree,ca
         return chain;
       });
     }
-    async function nativeSnapshot(doc,clipboardProof) {
-      let values;
-      try{values=await ps.action.batchPlay(descriptors,{});}catch(_){return null;}
+    async function nativeSnapshot(doc,clipboardProof,values) {
+      if(values===undefined)try{values=await ps.action.batchPlay(descriptors,{});}catch(_){return null;}
       checkDocument();
       if(!Array.isArray(values) || values.length!==descriptors.length)return null;
       const [chosen,active]=values.slice(-2),refs=chosen?.targetLayersIDs;
@@ -396,10 +395,10 @@ function createCapsActions(ps,session,capture,selectionContext,readNativeTree,ca
       const selected=clipboardProof || parents.some(id=>id>0) || rows.some(row=>missingDOM(row) || !row.layerSection)?selectedLayers(doc):null;
       const position=rows.map(row=>{
         const layer=selected?.get(row.layerID);
-        const known=(native,dom)=>typeof native==='boolean'?native:dom;
-        const locks=[known(row.background,layer?.isBackgroundLayer),known(row.layerLocking?.protectAll,layer?.allLocked),
-          known(row.layerLocking?.protectPosition,layer?.positionLocked)];
-        const visible=known(row.visible,layer?.visible);
+        const known=(native,key)=>typeof native==='boolean'?native:layer?.[key];
+        const locks=[known(row.background,'isBackgroundLayer'),known(row.layerLocking?.protectAll,'allLocked'),
+          known(row.layerLocking?.protectPosition,'positionLocked')];
+        const visible=known(row.visible,'visible');
         if(locks.some(value=>typeof value!=='boolean') || typeof visible!=='boolean')throw Error('图层锁定或可见性读回不完整');
         checkUnlocked(locks.some(Boolean) || clipboardProof && !clipboardLayerWritable(layer,true));
         const section=row.layerSection?._value;
@@ -436,9 +435,9 @@ function createCapsActions(ps,session,capture,selectionContext,readNativeTree,ca
       return {scope:'legacy',hasGroup:ids.some(id=>selected.get(id).kind===ps.constants.LayerKind.GROUP),
         effects:rows.map(row=>row.layerEffects??null),structure:[tree,ancestors]};
     }
-    async function snapshot(doc,scope,clipboardProof=false){
+    async function snapshot(doc,scope,clipboardProof=false,values){
       checkDocument();
-      let state=scope==='legacy'?null:await nativeSnapshot(doc,clipboardProof);
+      let state=scope==='legacy'?null:await nativeSnapshot(doc,clipboardProof,values);
       if(!state && scope==='native')throw Error('粘贴样式图层状态读回不完整');
       if(!state)state=await legacySnapshot(doc,clipboardProof);
       if(!state.hasGroup)return state;
@@ -465,10 +464,12 @@ function createCapsActions(ps,session,capture,selectionContext,readNativeTree,ca
     }
     async function play(commands) {
       const results=await ps.action.batchPlay(commands,{});
-      if(!Array.isArray(results) || results.length!==commands.length)throw Error('图层样式粘贴回执不完整');
+      if(!Array.isArray(results))throw Error('图层样式粘贴回执不完整');
       for(const result of results)if(!result || result._obj==='error'){
         const error=Error(result?.message || 'Photoshop rejected command');error.cancelled=result?.result===-128;throw error;
       }
+      if(results.length!==commands.length)throw Error('图层样式粘贴回执不完整');
+      return results;
     }
     let uncertain=false,committed=false;
     try{return await ps.core.executeAsModal(async context=>{
@@ -493,15 +494,21 @@ function createCapsActions(ps,session,capture,selectionContext,readNativeTree,ca
         // Without this flag Photoshop applies effects to the group's contents.
         // Use the current Photoshop style clipboard, including native copies.
         check();checkDocument();attempted=true;
-        await play([{_obj:'pasteEffects',...(before.hasGroup?{allowPasteFXOnLayerSet:true}:{}),
-          _options:{dialogOptions:'dontDisplay'}}]);
-        timings.write_ms=Date.now()-at;at=Date.now();
-        const after=await snapshot(doc,before.scope);
+        // Only batch reads already proven to work by this modal's preflight.
+        // Keep the write first and unique, even if a following get fails.
+        const combined=knownStyle && before.scope==='native' && !before.hasGroup;
+        const paste={_obj:'pasteEffects',...(before.hasGroup?{allowPasteFXOnLayerSet:true}:{}),
+          _options:{dialogOptions:'dontDisplay'}};
+        const replies=await play(combined?[paste,...descriptors]:[paste]);
+        timings[combined?'write_and_read_ms':'write_ms']=Date.now()-at;at=Date.now();
+        const after=await snapshot(doc,before.scope,false,combined?replies.slice(1):undefined);
         if(after.effects.some(value=>!value) || !sameDescriptor(after.children,before.children) ||
            after.hasGroup!==before.hasGroup || !sameDescriptor(after.structure,before.structure))
           throw Error('粘贴样式未通过读回核验');
         timings.after_snapshot_ms=Date.now()-at;at=Date.now();
-        const feedback=readFeedback();
+        // The smart clipboard refreshes the menu cooperatively after its
+        // receipt. Don't enumerate siblings in the modal for that same UI.
+        const feedback=knownStyle?null:readFeedback();
         timings.feedback_ms=Date.now()-at;at=Date.now();
         check();uncertain=true;await context.hostControl.resumeHistory(history,true);committed=true;uncertain=false;
         timings.history_commit_ms=Date.now()-at;
@@ -844,7 +851,7 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
     const tool=shapeTools.get(command);
     if (!tool && !['label','select','moveToTop','moveToBottom'].includes(command) && quickIndex<0) throw Error('Unknown command');
     if (command === 'label' && !colors.has(request.color)) throw Error('Unknown label color');
-    if(command==='label' && ['seafoam','indigo','magenta','fuchsia'].includes(request.color) && !extendedColors)throw Error('此标签颜色需要Photoshop25.2或更新版本');
+    if(command==='label' && ['seafoam','indigo','magenta','fuchsia'].includes(request.color) && !extendedColors)throw Error('当前 Photoshop 缺少图层标签操作接口');
     const expected = request.target;
     if (!expected || expected.session !== session) throw Error('Plugin session changed');
     if(tool)return selectShapeTool(request,expected,tool);

@@ -7,13 +7,13 @@ function implicitShapeStroke(raw) {
 
 // Full layer reads include empty shadow slots. Serializing their default
 // contour through batchPlay can change its name. Leave only absent, disabled
-// singleton slots to Photoshop. Compare the complete readback including them.
+// singleton slots to Photoshop. Existing styles, including hidden styles, remain protected.
 function effectPayload(fx){
     const payload={...fx,_obj:'layerEffects'};
     for(const key of ['innerShadowMulti','dropShadowMulti']){
         const list=fx[key],shadow=list?.[0],curve=shadow?.transferSpec;
         if(Array.isArray(list)&&list.length===1&&shadow?.enabled===false&&shadow.present===false&&
-           ['Linear','线性','$$/Contours/Defaults/Linear=Linear'].includes(curve?.name)&&Object.keys(curve).every(k=>k==='_obj'||k==='name'))delete payload[key];
+           ['Linear','线性','$$/Contours/Defaults/Linear=Linear','$$$/Contours/Defaults/Linear=Linear'].includes(curve?.name)&&Object.keys(curve).every(k=>k==='_obj'||k==='name'))delete payload[key];
     }
     return payload;
 }

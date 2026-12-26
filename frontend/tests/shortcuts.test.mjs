@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {prefixOptions,triggerKeys,shortcutParts,triggerAllowed,changePrefix,changeTrigger,shortcutError,shortcutErrors} from '../src/shortcuts.mjs';
+import {prefixOptionsFor,followPrefix,prefixOptions,triggerKeys,shortcutParts,triggerAllowed,changePrefix,changeTrigger,shortcutError,shortcutErrors} from '../src/shortcuts.mjs';
 
 test('current bindings and noncanonical modifier order remain editable without loss',()=>{
   for(const value of ['capslock','esc','capslock+w','shift+capslock+s','ctrl+alt+f12','tab+a','capslock+tab+w','capslock+shift+w','f5','']){
@@ -10,7 +10,7 @@ test('current bindings and noncanonical modifier order remain editable without l
   }
   assert.equal(prefixOptions.length,32);
   assert.equal(new Set(prefixOptions.map(option=>option.value)).size,32);
-  assert.equal(triggerKeys.length,52);
+  assert.equal(triggerKeys.length,67);
 });
 
 test('incomplete prefix changes never silently choose an unrelated trigger',()=>{
@@ -40,5 +40,17 @@ test('trigger choices exclude duplicate prefixes, bare letters and invalid singl
   for(const key of triggerKeys)for(const option of prefixOptions){
     const value=[option.value,key].filter(Boolean).join('+');
     assert.equal(shortcutError(value)==='',triggerAllowed(option.value,key),value);
+  }
+});
+
+test('role changes follow prefix tokens only, including Shift and disabled rows',()=>{
+  for(const role of ['tab','f18','space','xbutton1']){
+    const draft=followPrefix({shortcuts:{toggle:'f8',hide:'esc',a:'shift+capslock+w',b:'ctrl+w',c:''}},role);
+    assert.equal(draft.shortcuts.a,'shift+'+role+'+w');
+    assert.equal(draft.shortcuts.b,'ctrl+w');
+    assert.equal(draft.shortcuts.c,'');
+    assert.ok(prefixOptionsFor(role).some(o=>o.value==='shift+'+role));
+    assert.deepEqual(shortcutErrors(draft.shortcuts,role),{});
+    assert.ok(shortcutErrors({toggle:role},role).toggle);
   }
 });

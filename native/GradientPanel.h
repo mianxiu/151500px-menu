@@ -66,6 +66,33 @@ struct GradientPanel {
     void resetDraft(){
         if(baseDraft.is_object() && draft!=baseDraft){checkpoint();replaceDraft(baseDraft);checkpoint();flush(true);}
     }
+    bool canResetScale(){
+        if(!editable() || comparing || embeddedPaint || mapMode() || !ready())return false;
+        const auto& options=paint().at("options");
+        return options.at("style")!="angle" && options.at("scale")!=100;
+    }
+    void resetScale(){
+        if(!canResetScale())return;
+        checkpoint();
+        paint()["options"]["scale"]=100;
+        paintChanged(false);
+        flush(true);
+        showNotice("渐变缩放已恢复到 100%");
+    }
+    void scaleValue(const char* label){
+        optionValue(label,"scale",1,1000,.25f,"%.2f%%");
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip("拖动调整渐变缩放，双击输入 1% 至 1000%，按 Enter 确认",scale);
+    }
+    void scaleResetButton(){
+        if(paint().at("options").at("style")=="angle")return;
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!canResetScale());
+        if(MenuControls::button("恢复缩放",scale,true))resetScale();
+        ImGui::EndDisabled();
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+            MenuControls::tip("将当前渐变缩放恢复到 100%，保留中心和角度",scale);
+    }
     int overlayPosition() const {
         return int(std::find(overlayOrder.begin(),overlayOrder.end(),overlayIndex)-overlayOrder.begin());
     }
@@ -1357,6 +1384,7 @@ struct GradientPanel {
             ImGui::BeginDisabled(!hasCustomMidpoint());
             if(MenuControls::button("重置中点",scale,true))resetMidpoints();
             ImGui::EndDisabled();
+            scaleResetButton();
             ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
             const char* methods[]={"classic","linear","perceptual"},*methodNames[]={"经典","线性","感知"};
             choice("插值",paint()["method"],methods,methodNames);
@@ -1365,7 +1393,7 @@ struct GradientPanel {
             ImGui::TableSetColumnIndex(1);
             if(!radial){optionValue(angular?"起始角度":"方向","angle",-360,360,.01f,"%.2f°");ImGui::SameLine();direction();}
             ImGui::TableSetColumnIndex(2);
-            if(!angular)optionValue(radial?"半径缩放":"缩放","scale",1,1000,.25f,"%.1f%%");
+            if(!angular)scaleValue(radial?"半径缩放":"缩放");
             ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
             if(paint()["options"].contains("offset_x"))optionValue("中心 X","offset_x",-1000,1000,.25f,"%.1f%%");
             ImGui::TableSetColumnIndex(1);
@@ -1748,7 +1776,16 @@ struct GradientPanel {
                 ImGui::BeginDisabled(!hasCustomMidpoint());
                 if(MenuControls::button("重置中点",scale,true))resetMidpoints();
                 ImGui::EndDisabled();
-                if(overlays.size()>1 || !overlayStack.empty()){
+                const auto& style=paint().at("options").at("style");
+                const bool hasAngle=style!="radial",hasScale=style!="angle";
+                const float gap=ImGui::GetStyle().ItemSpacing.x;
+                const float labelWidth=ImGui::CalcTextSize("缩放").x+menuDenseGap*scale;
+                const float angleX=hasAngle?closeX-fieldWidth*scale-gap:closeX+side;
+                const float controlsX=hasScale?angleX-fieldWidth*scale-labelWidth-(hasAngle?menuPanelGap*scale:0):angleX;
+                // Keep both numeric fields accessible beside the compact stack actions.
+                const bool stacked=overlays.size()>1 || !overlayStack.empty();
+                if(!stacked || size.x>=(minWidth+fieldWidth)*scale)scaleResetButton();
+                if(stacked){
                     ImGui::SameLine();
                     ImGui::BeginDisabled(!canEdit || !stackReady() || overlays.size()==1);
                     const auto label=(creatingOverlay?"新叠加 ":"叠加 ")+std::to_string(overlayPosition()+1)+"/"+std::to_string(overlays.size());
@@ -1777,7 +1814,7 @@ struct GradientPanel {
                     }
                     if(!overlayStack.empty()){
                         ImGui::SameLine();
-                        const float room=closeX-fieldWidth*scale-menuControlHeight*scale-ImGui::GetCursorScreenPos().x;
+                        const float room=controlsX-menuPanelGap*scale-ImGui::GetCursorScreenPos().x;
                         if(room>=scale*(fieldWidth*3+menuControlHeight*6))stackControls();
                         else{
                             if(MenuControls::button("样式",scale,true))ImGui::OpenPopup("##overlay-actions");
@@ -1788,11 +1825,15 @@ struct GradientPanel {
                         }
                     }
                 }
-                if(paint().at("options").at("style")!="radial"){
-                    const float angleX=closeX-fieldWidth*scale-ImGui::GetStyle().ItemSpacing.x;
-                    if(checkLayout && ImGui::GetItemRectMax().x+menuPanelGap*scale>angleX)
-                        throw std::runtime_error("Gradient stop actions overlap the angle control");
-                    ImGui::SameLine(0,std::max(menuPanelGap*scale,angleX-ImGui::GetItemRectMax().x));
+                if(checkLayout && ImGui::GetItemRectMax().x+menuPanelGap*scale>controlsX)
+                    throw std::runtime_error("Gradient stop actions overlap the scale or angle controls");
+                ImGui::SameLine(0,std::max(menuPanelGap*scale,controlsX-ImGui::GetItemRectMax().x));
+                if(hasScale){
+                    MenuControls::fieldLabel("缩放",labelWidth);
+                    scaleValue("##timeline-scale");
+                    if(hasAngle)ImGui::SameLine(0,menuPanelGap*scale);
+                }
+                if(hasAngle){
                     direction();ImGui::SameLine();
                     optionValue("##timeline-angle","angle",-360,360,.01f,"%.2f°");
                     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))

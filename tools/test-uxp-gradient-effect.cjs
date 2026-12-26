@@ -98,6 +98,7 @@ function fixture(historyIds=[88,89,90]) {
     assert.ok(suspended);
     const originalEffects=native.layerEffects;
     events.push('set');native.layerEffects=clone(d.to);
+    if(flags.readShadow)flags.readShadow(native.layerEffects.dropShadow);
     if(flags.siblingChanged)native.layerEffects.gradientFillMulti[1].opacity._value=17;
     if(flags.deriveVisibility)native.layerFXVisible=native.layerEffects.gradientFill.enabled;
     if(flags.newStyle){
@@ -380,6 +381,38 @@ async function main() {
     assert.deepEqual(f.native().layerEffects.gradientFillMulti.map(e=>e.$gs99._value),expected);
     const pair=await f.labels.observeEffectGradient(f.target,true);
     assert.deepEqual(pair.overlays.map(e=>e.method),expected);
+  }
+  {
+    const f=fixture();
+    f.native().layerEffects.innerShadowMulti=[{_obj:'innerShadow',enabled:false,present:false,
+      transferSpec:{_obj:'shapeCurveType',name:'线性'}}];
+    const obs=await f.labels.observeEffectGradient(f.target,true);
+    await f.write(obs,obs.gradient,{effect_gradient:{revision:obs.revision,gradient:obs.gradient,
+      stack:[{...obs.stack[0],mode:'darkerColor',opacity:62},obs.stack[0]]}});
+    assert.equal(f.native().layerEffects.gradientFillMulti.length,2);
+    assert.equal(f.native().layerEffects.innerShadowMulti,undefined);
+  }
+  for(const mode of ['linear','resource','custom','extra','changed','curve']){
+    const f=fixture(),shadow=f.native().layerEffects.dropShadow;
+    shadow.transferSpec={_obj:'shapeCurveType',name:mode==='custom'?'Custom':'Default',
+      curve:[{_obj:'curvePoint',horizontal:0,vertical:0},{_obj:'curvePoint',horizontal:255,vertical:255}]};
+    if(mode==='curve')shadow.transferSpec.curve[1].vertical=254;
+    if(mode==='extra')shadow.transferSpec.extra=1;
+    const before=clone(f.native()),obs=await f.labels.observeEffectGradient(f.target,true);
+    f.flags.readShadow=read=>{
+      read.transferSpec={_obj:'shapeCurveType',name:mode==='resource'?'$$$/Contours/Defaults/Linear=Linear':'Linear'};
+      if(mode==='changed')read.enabled=!read.enabled;
+    };
+    const apply=()=>f.write(obs,obs.gradient,{effect_gradient:{revision:obs.revision,gradient:obs.gradient,
+      stack:[obs.stack[0],{...obs.stack[0],mode:'pinLight'}]}});
+    if(['linear','resource'].includes(mode)){
+      await apply();
+      assert.equal(f.native().layerEffects.gradientFillMulti.length,2);
+    }else{
+      await assert.rejects(apply,/保留样式读回不符/);
+      assert.deepEqual(f.events,['suspend','set','rollback']);
+      assert.deepEqual(f.native(),before);
+    }
   }
   for(const mode of ['edit','corrupt','stale','invalid','legacy']){
     const f=fixture(),obs=await f.labels.observeEffectGradient(f.target,mode!=='legacy');

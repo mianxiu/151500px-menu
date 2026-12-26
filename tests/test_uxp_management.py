@@ -281,7 +281,7 @@ class MinimumDeclarationMigrationTests(unittest.TestCase):
         self.assertTrue(self.manager.status()['minimum_declaration_pending'])
         auto.step(self.manager,blocked=True);self.assertEqual(json.loads(path.read_text('utf-8'))['host']['minVersion'],'24.0.1')
         result=auto.step(self.manager);self.assertEqual(result['phase'],'current')
-        self.assertEqual(json.loads(path.read_text('utf-8'))['host']['minVersion'],'23.3.0')
+        self.assertEqual(json.loads(path.read_text('utf-8'))['host']['minVersion'],'1.0.0')
         self.assertTrue(self.manager.status()['matches_builtin']);self.assertFalse(self.manager.status()['error'])
         for n,(content,mtime) in before.items():
             self.assertEqual((self.manager.plugin/n).read_bytes(),content);self.assertEqual((self.manager.plugin/n).stat().st_mtime_ns,mtime)

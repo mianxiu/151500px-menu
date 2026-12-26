@@ -12,7 +12,7 @@ import shutil
 if not getattr(sys,'frozen',False):sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from offline_install import OfflineInstall, verify_payload
 from backend.version import APP_VERSION
-from backend.photoshop_version import MIN_PHOTOSHOP_TEXT,installed_paths,check_install_hosts,exe_version,require_version
+from backend.photoshop_version import MIN_PHOTOSHOP_TEXT,installed_paths,check_install_hosts
 
 running_host_paths=[]
 
@@ -117,8 +117,8 @@ def main():
         if args.operation=='install':
             hosts=check_install_hosts(installed_paths(args.photoshop_exe))
             for host in running_host_paths:
-                if host is None:raise RuntimeError('无法核验运行中的 Photoshop 版本，请正常关闭 PS 后再安装')
-                require_version(exe_version(host))
+                if host is None or Path(host).name.casefold()!='photoshop.exe':
+                    raise RuntimeError('无法核验运行中的 Photoshop 路径，请正常关闭 PS 后再安装')
             running='photoshop.exe' in names
             if running and not installer.plugin_is_current(source/'payload',True):
                 raise RuntimeError('请先保存并正常关闭 Photoshop，再重新运行安装包。插件版本或凭据有变化，需要下次启动重新加载。')

@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 DEFAULT_GRADIENT_TINT = '#58c778'
 DEFAULTS = {"enabled": True, "menu_width": 360, "menu_height": 300, "render_mode":"cpu", "remote_compatibility": False,
             "gradient_layer_tint": DEFAULT_GRADIENT_TINT, "gradient_direct_overlay": True,
-            "shortcut_corner_tip": True, "auto_restore_tab_chrome": True,
+            "shortcut_prefix": "capslock", "shortcut_corner_tip": True, "auto_restore_tab_chrome": True,
             "right_click_open": False, "ime_hook": True,
             "right_click_hide": False, "open_control_on_start": False, "update_url": "",
             "shortcuts": {"toggle": "tab", "hide": "esc", "select": "capslock+a",
@@ -21,10 +21,27 @@ DEFAULTS = {"enabled": True, "menu_width": 360, "menu_height": 300, "render_mode
                           "copyShapeFill":"capslock+d", "copyStyle":"capslock+c", "pasteStyle":"capslock+v", "editStyle":"capslock+f",
                           "convertSmartObject":"f5", "cutMove":"capslock+x", "renameLayer":"f2"}}
 KEYS = {"tab": 9, "esc": 27, "space": 32, "capslock": 20, "`": 192, "ctrl": 17, "shift": 16, "alt": 18,
-        **{f"f{i}": 111+i for i in range(1, 13)},
+        "xbutton1": 5, "xbutton2": 6, **{f"f{i}": 111+i for i in range(1, 25)},
         **{chr(i).lower(): i for i in range(65, 91)}, **{str(i): 48+i for i in range(10)}}
 MODIFIERS = {16, 17, 18, 91, 92}
 ALIASES = {160: 16, 161: 16, 162: 17, 163: 17, 164: 18, 165: 18}
+
+
+PREFIX_KEYS = ("capslock", "tab", "`", "space", "xbutton1", "xbutton2", *(f"f{i}" for i in range(1,25)))
+
+
+def follow_prefix(shortcuts, previous, old, new):
+    """Only migrate prefix tokens. Keep explicit edits, disabled commands and unrelated bindings."""
+    result = dict(shortcuts)
+    if old == new:
+        return result
+    for name, value in shortcuts.items():
+        if not isinstance(value, str) or value != previous.get(name):
+            continue
+        parts = value.strip().lower().split("+")
+        if old in parts[:-1]:
+            result[name] = "+".join([new if key == old else key for key in parts[:-1]] + parts[-1:])
+    return result
 
 
 def chord(value):
@@ -33,17 +50,17 @@ def chord(value):
     if not value.strip():return ()
     names = value.lower().strip().split("+")
     if not names or any(name not in KEYS for name in names) or len(set(names)) != len(names):
-        raise ValueError("快捷键支持 ctrl/alt/shift/capslock/tab 加字母、数字、F1–F12、`、Space、Esc")
-    if any(name not in ("ctrl", "alt", "shift", "capslock", "tab") for name in names[:-1]):
-        raise ValueError("组合键前缀仅支持 ctrl、alt、shift、capslock、tab")
+        raise ValueError("快捷键支持 ctrl/alt/shift/capslock/tab 加字母、数字、F1–F24、鼠标侧键、`、Space、Esc")
+    if any(name not in ("ctrl", "alt", "shift", *PREFIX_KEYS) for name in names[:-1]):
+        raise ValueError("请使用修饰键或已设置的组合功能键")
     if names[-1] in ("ctrl", "alt", "shift") or (names[-1] == "capslock" and len(names) > 1):
         raise ValueError("快捷键需要一个触发键")
-    if len(names) == 1 and names[-1] not in ("capslock", "tab", "`", "esc", "space") and not names[-1].startswith("f"):
-        raise ValueError("单键快捷键仅支持 CapsLock、Tab、`、Esc、Space、F1–F12")
+    if len(names) == 1 and names[-1] not in (*PREFIX_KEYS, "esc") and not names[-1].startswith("f"):
+        raise ValueError("单键快捷键仅支持 CapsLock、Tab、`、Esc、Space、F1–F24、鼠标侧键")
     return tuple(KEYS[name] for name in names)
 
 
-def shortcut_issues(shortcuts):
+def shortcut_issues(shortcuts, prefix="capslock"):
     """Return row codes and save errors using the same chord and conflict rules."""
     issues = {}
     seen = {}
@@ -52,6 +69,15 @@ def shortcut_issues(shortcuts):
             continue
         try:
             keys = chord(value)
+            parts = value.strip().lower().split("+")
+            if any(k not in ("ctrl","alt","shift","tab",prefix) for k in parts[:-1]):
+                raise ValueError("组合键前缀与当前组合功能键不一致")
+            if name != 'toggle' and parts[-1] == prefix and prefix != 'capslock':
+                raise ValueError("触发键不能占用组合功能键")
+            if name == 'toggle' and parts[-1] == prefix and prefix != 'capslock':
+                raise ValueError("菜单键与组合功能键不能相同")
+            if name != 'toggle' and any(k.startswith('xbutton') for k in parts[-1:]):
+                raise ValueError("鼠标侧键只能用作菜单键或组合功能键")
         except ValueError as error:
             incomplete = isinstance(value, str) and value.rstrip().endswith("+")
             issues[name] = ("incomplete" if incomplete else "invalid", str(error))
@@ -75,7 +101,7 @@ def validate(data):
         data={k:v for k,v in data.items() if k!='t_key_hook'}
         data={"render_mode":"cpu","remote_compatibility":False,"ime_hook":DEFAULTS['ime_hook'],"gradient_layer_tint":DEFAULT_GRADIENT_TINT,
               "gradient_direct_overlay":DEFAULTS['gradient_direct_overlay'],"shortcut_corner_tip":DEFAULTS['shortcut_corner_tip'],
-              "auto_restore_tab_chrome":DEFAULTS['auto_restore_tab_chrome'],**data}
+              "shortcut_prefix":DEFAULTS["shortcut_prefix"],"auto_restore_tab_chrome":DEFAULTS['auto_restore_tab_chrome'],**data}
     if not isinstance(data, dict) or set(data) != set(DEFAULTS):
         raise ValueError("设置字段不完整或包含未知字段")
     result = copy.deepcopy(data)
@@ -116,7 +142,11 @@ def validate(data):
         raise ValueError("快捷键设置不完整")
     # User removed step movement shortcuts; these remain menu-only commands.
     shortcuts['moveUp'] = shortcuts['moveDown'] = ''
-    issues = shortcut_issues(shortcuts)
+    prefix = result["shortcut_prefix"]
+    if not isinstance(prefix,str) or prefix.strip().lower() not in PREFIX_KEYS:
+        raise ValueError("组合功能键支持 CapsLock、Tab、反引号、Space、F1–F24、XButton1 和 XButton2")
+    result["shortcut_prefix"] = prefix.strip().lower()
+    issues = shortcut_issues(shortcuts, result["shortcut_prefix"])
     if issues:
         raise ValueError(next(iter(issues.values()))[1])
     for name, value in shortcuts.items():
@@ -156,7 +186,7 @@ class Settings:
                 data.setdefault("right_click_open", DEFAULTS["right_click_open"])
                 shortcuts = data.get('shortcuts', {})
                 legacy = {'select':'capslock+a','color':'tab+a','moveToTop':'tab+w','moveToBottom':'tab+s'}
-                if isinstance(shortcuts, dict) and all(shortcuts.get(k)==v for k,v in legacy.items()):
+                if 'shortcut_prefix' not in data and isinstance(shortcuts, dict) and all(shortcuts.get(k)==v for k,v in legacy.items()):
                     for key in ('color','moveToTop','moveToBottom'):
                         shortcuts[key] = DEFAULTS['shortcuts'][key]
             shortcuts=data.get('shortcuts',{})
@@ -168,7 +198,7 @@ class Settings:
                         if isinstance(value,str) and value.strip().lower()=='f5':shortcuts[key]=''
                 # Only replace stock legacy collisions; retain custom chords.
                 for key,old in {'color':'capslock+c','moveToTop':'capslock+w','moveToBottom':'capslock+s'}.items():
-                    if shortcuts.get(key)==old:shortcuts[key]=''
+                    if ('shortcut_prefix' not in data or 'copyStyle' not in shortcuts) and shortcuts.get(key)==old:shortcuts[key]=''
                 for key,value in DEFAULTS['shortcuts'].items():
                     if key not in shortcuts:
                         # Existing custom assignments win over new stock keys.
@@ -178,6 +208,13 @@ class Settings:
             self.data = copy.deepcopy(DEFAULTS)
 
     def save(self, data):
+        if isinstance(data,dict) and isinstance(data.get('shortcuts'),dict):
+            old = self.data['shortcut_prefix']
+            new = data.get('shortcut_prefix',old)
+            if isinstance(new,str):
+                new = new.strip().lower()
+                data = {**data,'shortcut_prefix':new,
+                        'shortcuts':follow_prefix(data['shortcuts'],self.data['shortcuts'],old,new)}
         data = validate(data)
         atomic_json(self.path, data)
         self.data = data

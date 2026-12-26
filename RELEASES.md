@@ -1,5 +1,25 @@
 # 发行记录
 
+## 0.4.786（UXP 0.3.284，目录版）
+
+- **统一单 EXE 启动器（`151500px-menu.exe`）**：将热键、原生菜单与后台统一至同一入口启动，任务管理器归组显示统一应用图标并减少额外子进程开销。
+- **原生高速选层与样式粘贴**：新增原生直连通道（`CapsLock+W/S` 上下选层、`Shift+CapsLock+W/S` 扩展选层与 `CapsLock+C/V` 图层样式复制／粘贴），在会话、目标与锁校验通过时直接原生执行，保留单步撤销与异常安全回退至 UXP。
+- **Photoshop 2022（`23.3.x`）完整能力适配（UXP `0.3.284`）**：取消按宿主版本号硬性筛选，改为按实际会话能力协商原生视图、独立预览与滤镜接收端；补齐 PS 2022 预览与滤镜兼容路径。
+- **渐变范围缩放控件**：在渐变「时间轴」右侧及「参数」页新增 1%–1000% 范围缩放，支持拖拽、双击输入数值及「恢复缩放」／双击范围端点复原 100%。
+- **快捷键前缀与角色迁移增强**：支持独立的组合前缀迁移并保留用户自定义绑定，自动拒绝键位冲突与非法组合。
+- **离线隔离 Hyper-V 测试工具链**：新增 `tools/test-vm.ps1` 与 `tools/vm-acceptance.ps1`，支持断网 `PS-QA-22`（RTX 4080 GPU-P + PowerShell Direct + 差异盘快速重置 + 原生 `vmconnect` 基本会话监看）。
+
+### 更新方法
+
+请先保存文档并正常退出 Photoshop，更新后台与内置 UXP（`0.3.284`）后再启动 Photoshop。确认后台为 `0.4.786`，实际加载的 UXP 为 `0.3.284`。[下载后台完整包](https://github.com/mianxiu/151500px-menu/releases/download/v0.4.786/151500px-menu-Backend-0.4.786.zip)后请完整解压，保留同级 `_internal` 文件夹。详见[安装说明](https://github.com/mianxiu/151500px-menu/wiki/Installation)。
+
+### 验证范围
+
+- **自动单测与专项**：受影响的 11 项 Python 单测（`test_native_style`、`test_shortcut_roles`、`test_tab_chrome`）、3 项原生选层／样式粘贴 Node 专项（`test-direct-layer-selection`、`test-native-style`、`test-caps-style-paste`）与 5 项前端快捷键契约测试全部通过；构建包 `151500px-menu-Backend-0.4.786.zip` SHA-256 核验一致。
+- **隔离虚拟机 1080p 双版本实机验收（`PS-QA-22`，1920×1080 @ 100% 缩放，RTX 4080 GPU-P）**：在 **Photoshop 2022 (`23.3.1`)** 与 **Photoshop 2023 (`24.0.1`)** 的正常（4 核）与双核低优先级（`BelowNormal`）两档下，均核验后台／菜单／热键／PS 完整性为 Medium (`8192`)、`Tab` 唤出匹配与 `Esc` 收起（`130.9–148.5 ms`）、`CapsLock+S/W` 原生选层（原生 `47–188 ms`，CapsLock 状态不残留）以及 `CapsLock+C/V` 原生样式粘贴（原生 `47–63 ms`）与单步撤销恢复。
+- **主机大文件接口实测（PS 23.3.1，256 层多图层副本）**：正常与双核低优先级下通过 20 次选层与 9 次样式粘贴及单步撤销校验。
+- **未覆盖范围**：256 层大文档在独立 1080p 桌面的端到端视觉耗时对照、离线来宾中文拼音 IME（测试镜像未装 `zh-CN` 基础输入包）及 PS 24.1+／25.x 实体键盘复验仍待后续补充。
+
 ## 0.4.769（UXP 0.3.272，目录版）
 
 合入 [PR #7](https://github.com/mianxiu/151500px-menu/pull/7)：

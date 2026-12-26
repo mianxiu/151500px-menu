@@ -6,7 +6,7 @@ import {diagnosticClock,diagnosticScopes,diagnosticComponents,diagnosticFinding,
 import {healthView,healthFinding} from './version-health.mjs';
 import {applyMenuTheme} from './theme.mjs';
 import {stabilityIssue} from './stability.mjs';
-import {prefixOptions,triggerKeys,keyLabel,shortcutParts,triggerAllowed,changePrefix,changeTrigger,shortcutErrors} from './shortcuts.mjs';
+import {prefixOptionsFor,roleKeys,followPrefix,triggerKeys,keyLabel,shortcutParts,triggerAllowed,changePrefix,changeTrigger,shortcutErrors} from './shortcuts.mjs';
 import {pages,tabsFor,readRoute,routeHref} from './navigation.mjs';
 import {photoshopAction, photoshopStartupMessage} from './photoshop-start.mjs';
 import './admin.css';
@@ -119,7 +119,7 @@ function App() {
   </section>;}
   function edit(key,value){setDirty(true);setForm({...form(),[key]:value});}
   function shortcut(key,value){setDirty(true);setForm({...form(),shortcuts:{...form().shortcuts,[key]:value}});}
-  const shortcutIssues=createMemo(()=>shortcutErrors(form()?.shortcuts));
+  const shortcutIssues=createMemo(()=>shortcutErrors(form()?.shortcuts,form()?.shortcut_prefix));
   const invalidShortcuts=()=>Object.keys(shortcutIssues()).length>0;
   async function save(){
     if(invalidShortcuts()){setNotice({ok:false,message:t('请先修正快捷键设置')});return;}
@@ -316,7 +316,7 @@ function App() {
     <details class="help"><summary>{t("安装详情与维护")}</summary>
       <UxpFollow/>
       <p>{t("保存并关闭 Photoshop 后安装、更新或卸载插件。重新打开 Photoshop 后查看连接状态。")}</p>
-      <div class="status-grid"><div><span>{t("安装版本")}</span><strong>{state().uxp?.version || '—'}</strong></div><div><span>{t("内置版本")}</span><strong>{state().uxp?.bundled_version || '—'}</strong></div><div><span>{t("最低 Photoshop")}</span><strong>{state().uxp?.minimum_photoshop || '24.0.1'}</strong></div></div>
+      <div class="status-grid"><div><span>{t("安装版本")}</span><strong>{state().uxp?.version || '—'}</strong></div><div><span>{t("内置版本")}</span><strong>{state().uxp?.bundled_version || '—'}</strong></div><div><span>{t("Photoshop 兼容性")}</span><strong>{t("按功能检测")}</strong></div></div>
       <p>{t('PS 加载登记：')}{t(({directory:'使用 External 目录扫描',registered:'已登记到用户索引',missing:'用户索引缺少本插件',disabled:'本插件加载登记已禁用',outdated:'本插件加载登记待同步',invalid:'加载索引需要检查'})[state().uxp?.registration?.state] || '检查中…')}</p>
       <p>{t('安装检测：')}{t(({missing:'未安装',invalid:'安装不完整或凭据异常',installed:'文件与凭据校验通过'})[state().uxp?.installation] || '检查中…')}</p><p>{t('检测目录：')}{state().uxp?.plugin_dir || '—'}</p><div class="buttons"><button disabled={managedBusy()} onClick={()=>installUxp(null)}>{t("安装／更新为内置版本")}</button><button disabled={managedBusy() || !state().uxp?.can_rollback} onClick={()=>perform('uxp.rollback')}>{t("回退上次安装")}</button><button class="danger" disabled={managedBusy() || !state().uxp?.installed} onClick={()=>perform('uxp.uninstall')}>{t("卸载 UXP 插件")}</button></div><label class="advanced-field">{t("Photoshop.exe 完整路径")}<input value={photoshopExe()} placeholder={t("留空自动检测")} onInput={e=>setPhotoshopExe(e.target.value)}/></label></details>
   </section></div>;}
@@ -329,17 +329,27 @@ function App() {
       <span class="shortcut-title">{t(props.label)}</span>
       <div class="shortcut-controls">
         <select aria-label={`${t(props.label)} · ${t('组合键')}`} aria-invalid={!!issue()} disabled={disabled()} value={parts().prefix} onChange={e=>shortcut(props.name,changePrefix(value(),e.target.value))}>
-          <For each={prefixOptions}>{option=><option value={option.value}>{t(option.label)}</option>}</For>
+          <For each={prefixOptionsFor(form().shortcut_prefix)}>{option=><option value={option.value}>{t(option.label)}</option>}</For>
         </select>
         <select aria-label={`${t(props.label)} · ${t('按键')}`} aria-invalid={!!issue()} disabled={disabled()} value={parts().key} onChange={e=>shortcut(props.name,changeTrigger(value(),e.target.value))}>
           <option value="">{t(required() || parts().prefix?'请选择按键':'未绑定')}</option>
-          <For each={triggerKeys}>{key=><option value={key} disabled={!triggerAllowed(parts().prefix,key)}>{keyLabel(key)}</option>}</For>
+          <For each={triggerKeys}>{key=><option value={key} disabled={!triggerAllowed(parts().prefix,key) || (key.startsWith('xbutton') && props.name!=='toggle')}>{keyLabel(key)}</option>}</For>
         </select>
       </div>
       <Show when={issue()}><p class="field-error" role="alert">{t(issue())}</p></Show>
     </div>;
   }
-  function KeySettings(){return <div class="panel-scroll"><section><h2>{t("菜单快捷键")}</h2><div class="checks"><label><input type="checkbox" checked={form().remote_compatibility} onChange={e=>edit("remote_compatibility",e.target.checked)}/>{t("远程兼容（默认关闭）")}</label><label><input type="checkbox" checked={form().ime_hook} onChange={e=>edit("ime_hook",e.target.checked)}/>{t("启用输入法钩子")}</label></div><p class="caption">{t("开启时在 Photoshop 非输入区临时禁用输入法，进入输入时恢复。关闭后恢复原输入法状态。")}</p><Show when={form().remote_compatibility}><p class="caption">{t("远程操作时启用。保存后先点击 Photoshop 工作区，再使用菜单快捷键。")}</p></Show><div class="fields shortcut-fields"><For each={Object.entries(keyLabels).filter(([key])=>['toggle','hide'].includes(key))}>{([key,label])=><ShortcutPicker name={key} label={label}/>}</For></div><details class="help"><summary>{t("使用说明")}</summary><p>{t("先选组合键，再选按键；图层快捷键可选择未绑定。唤出与收起必须保留，重复或未完成的组合不能保存。")}</p></details></section><section><h2>{t("图层操作快捷键")}</h2><div class="fields shortcut-fields"><For each={Object.entries(keyLabels).filter(([key])=>!['toggle','hide'].includes(key))}>{([key,label])=><ShortcutPicker name={key} label={label}/>}</For></div></section></div>;}
+  function KeySettings(){
+    function changeRole(role){
+      setDirty(true);
+      setForm(followPrefix(form(),role));
+    }
+    return <div class="panel-scroll"><section><h2>{t("菜单快捷键")}</h2>
+      <label class="option-row"><span>{t("组合功能键")}</span>
+        <select disabled={disabled()} value={form().shortcut_prefix || 'capslock'} onChange={e=>changeRole(e.target.value)}>
+          <For each={roleKeys}>{key=><option value={key}>{keyLabel(key)}</option>}</For>
+        </select>
+      </label><div class="checks"><label><input type="checkbox" checked={form().remote_compatibility} onChange={e=>edit("remote_compatibility",e.target.checked)}/>{t("远程兼容（默认关闭）")}</label><label><input type="checkbox" checked={form().ime_hook} onChange={e=>edit("ime_hook",e.target.checked)}/>{t("启用输入法钩子")}</label></div><p class="caption">{t("开启时在 Photoshop 非输入区临时禁用输入法，进入输入时恢复。关闭后恢复原输入法状态。")}</p><Show when={form().remote_compatibility}><p class="caption">{t("远程操作时启用。保存后先点击 Photoshop 工作区，再使用菜单快捷键。")}</p></Show><div class="fields shortcut-fields"><For each={Object.entries(keyLabels).filter(([key])=>['toggle','hide'].includes(key))}>{([key,label])=><ShortcutPicker name={key} label={label}/>}</For></div><details class="help"><summary>{t("使用说明")}</summary><p>{t("先选组合键，再选按键；图层快捷键可选择未绑定。唤出与收起必须保留，重复或未完成的组合不能保存。")}</p></details></section><section><h2>{t("图层操作快捷键")}</h2><div class="fields shortcut-fields"><For each={Object.entries(keyLabels).filter(([key])=>!['toggle','hide'].includes(key))}>{([key,label])=><ShortcutPicker name={key} label={label}/>}</For></div></section></div>;}
   async function installUxp(token){try{await call('uxp.install',{token,photoshop_exe:photoshopExe()});setUxpPreview(null);}catch{}}
   function exportTasks() {
     const report={exported_at:new Date().toISOString(),version:state().version,connection:connection(),service:state().service,tasks:state().tasks};

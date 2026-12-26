@@ -196,7 +196,8 @@ async function main() {
     {id:'unbounded'},{stability_run:'unused'},{clipboard_smart_copy:{}},
     {gradient_map_probe:{...f.request.gradient_map_probe,source_layer_id:7}}])
     assert.equal(f.probe.accepts({...f.request,...invalid}),false);
-  assert.equal(createGradientMapProbe(f.ps,'24.2.0',f.request.session,f.request.token).accepts(f.request),false);
+  assert.equal(createGradientMapProbe(f.ps,'24.2.0',f.request.session,f.request.token).accepts(f.request),true);
+  assert.equal(createGradientMapProbe({...f.ps,action:{}},'24.0.1',f.request.session,f.request.token).accepts(f.request),false);
   assert.equal(f.markerReads(),0);
   f.setupArm(null);
   await assert.rejects(f.read(),/not armed/);

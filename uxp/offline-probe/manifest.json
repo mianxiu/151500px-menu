@@ -1,12 +1,12 @@
 {
   "manifestVersion": 5,
   "id": "com.15100px.menu.offline-probe",
-  "name": "151500px-menu v0.3.272",
-  "version": "0.3.272",
+  "name": "151500px-menu v0.3.284",
+  "version": "0.3.284",
   "main": "main.js",
   "host": {
     "app": "PS",
-    "minVersion": "23.3.0",
+    "minVersion": "1.0.0",
     "data": {
       "apiVersion": 2,
       "loadEvent": "startup"

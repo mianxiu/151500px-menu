@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.272';
+const probeVersion = '0.3.284';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -111,22 +111,23 @@ async function inputToolEvent(event,descriptor) {
     }
   } finally {inputToolEventWriting=false;}
 }
-// PS24.0.0 shares the standalone app.refresh channel with 24.0.1.
-// A 24.1+ host still needs its actual official redraw API; no nested JSX.
-const legacyPreview=/^24\.0(?:\.\d+)*$/.test(String(uxp.host?.version || ''));
-const nativeSelection=/^24\.2(?:\.\d+)*$/.test(String(uxp.host?.version || ''));
-const hostVersion=uxp.host.version;
-const [probeMajor,probeMinor,probePatch]=probeVersion.split('.').map(Number);
-const gradientMapCommit=hostVersion==='24.0.1' && (probeMajor>0 || probeMinor>3 || probeMinor===3 && probePatch>=199);
+const hostVersion=uxp.host?.version;
+const previewHost=require('photoshop');
+const hasActions=typeof previewHost.action?.batchPlay==='function';
+const modalActions=hasActions && typeof previewHost.core?.executeAsModal==='function';
+// Prefer the normal DOM. An action-only host must obtain native selection IDs.
+const nativeSelection=hasActions && !('activeDocument' in app);
+const officialRedraw=typeof previewHost.core?.redrawDocument==='function';
+const legacyPreview=!officialRedraw && typeof previewHost.core?.executeAsModal==='function';
+const nativeGradientView=legacyPreview && modalActions;
+const gradientMapCommit=modalActions;
 let gradientMapProbe;
 function mapProbe() {
   if(!gradientMapProbe)gradientMapProbe=labels.createGradientMapProbe(token);
   return gradientMapProbe;
 }
-// Add a host only after its silent PNG, rollback and pixel-equivalence checks pass.
-const verifiedDraftHosts=new Set(['24.0.1']);
-const labels = require('./labels.js')(require('photoshop'), session, {legacyPreview,nativeSelection,hostVersion,gradientMapCommit,
-  saveProof:verifiedDraftHosts.has(hostVersion)?saveProof:undefined});
+const labels = require('./labels.js')(require('photoshop'), session, {legacyPreview,nativeGradientView,nativeSelection,hostVersion,gradientMapCommit,
+  saveProof:modalActions && typeof previewHost.constants?.PNGMethod?.QUICK!=='undefined'?saveProof:undefined});
 const gradientMapCommitAvailable=gradientMapCommit && typeof labels.gradientMap?.observe==='function' &&
   typeof labels.gradientMap?.apply==='function' && typeof labels.gradientMap?.accepts==='function';
 const seen = new Set();
@@ -146,13 +147,13 @@ function rotationHandoff(request,response) {
   const result=response.result,gesture=result?.preview?.native_rotate_ready;
   // handoff consumes rotation_exit before serialization. Only the verified
   // rollback and its positive gesture id attest that Rotate is now active.
-  return hostVersion==='24.0.1' && legacyPreview && request.command==='shape.preview' &&
+  return nativeGradientView && request.command==='shape.preview' &&
     request.gradient_view_v1===true && response.phase==='completed' &&
     result?.verified===true && result.cancelled===true && result.rollback_verified===true &&
     Number.isInteger(gesture) && gesture>0 && gesture<=0xffffffff;
 }
 function navigationOnly(request) {
-  return hostVersion==='24.0.1' && legacyPreview && (
+  return nativeGradientView && (
     request.command==='gradient.restoreTool' ||
     request.command==='layer.frame' && request.gradient_frame===true ||
     request.operation==='inspect' && request.gradient_view_target!==undefined);
@@ -723,7 +724,8 @@ async function probe(reason) {
         photoshop_version: hostVersion,
         extended_label_colors:labels.extendedLabelColors,
         uxp_version: optional(() => uxp.versions.uxp),
-        document_redraw_available: typeof require('photoshop').core?.redrawDocument === 'function',
+        document_redraw_available:officialRedraw,
+        native_gradient_view_available:nativeGradientView,
         legacy_preview_available:legacyPreview,
         plugin_id: 'com.15100px.menu.offline-probe',
         metadata_time_ms:0,metadata_phase:'pending',phase:'ready'
@@ -893,7 +895,7 @@ async function probe(reason) {
         response.gradient_view=await labels.inspectGradientView(request.gradient_view_target);
       else if(request.operation==='inspect'&&request.effect_gradient_target!==undefined)
         response.effect_gradient={...await labels.observeEffectGradient(request.effect_gradient_target,request.effect_stack_v1===true,request.effect_empty_v1===true,request.effect_names_v1===true,request.convert_fill_revision),
-          native_preview:hostVersion==='24.0.1' && legacyPreview};
+          native_preview:nativeGradientView};
       else if(request.operation==='inspect'&&request.gradient_map_target!==undefined)
         response.gradient_map=await labels.gradientMap.observe(request.gradient_map_target);
       else if(request.operation==='inspect'&&request.gradient_map_probe!==undefined)
@@ -1010,7 +1012,7 @@ async function probe(reason) {
       }else if (request.operation === 'set_label' && !['shape.legacy.preview','text.object'].includes(request.command)) response.result = await labels.setLabel(request,
         (request.command==='shape.preview'||request.command==='layer.frame'&&request.frame_preview===true)?{
           stage:async(name,seq)=>{await executionStage(name,seq);const stage=progressStage(name);if(stage)await previewProgress(stage,0,0,seq);},
-          gradientView:request.gradient_view_v1===true && hostVersion==='24.0.1' && legacyPreview,
+          gradientView:request.gradient_view_v1===true && nativeGradientView,
           reportEffectWriteMismatch:diagnostic=>{response.effect_write_diagnostic=diagnostic;},
           progress:previewProgress,
           read:boundedPreviewRead(async()=>{

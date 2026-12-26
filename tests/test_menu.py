@@ -254,6 +254,95 @@ class MenuTests(unittest.TestCase):
             desktop.close()
         self.assertFalse(desktop.thread.is_alive())
 
+    def test_destroyed_owner_window_retires_connected_reader_but_not_startup(self):
+        from unittest.mock import Mock
+        from backend.desktop import Desktop
+        desk=Desktop('http://localhost',lambda action:None)
+        process=desk.process=Mock(pid=82)
+        process.poll.return_value=None
+        desk.menu_thread=Mock()
+        desk.menu_thread.is_alive.return_value=True
+        desk.overlay_can_idle=lambda:True
+        desk._launch_overlay=Mock()
+        try:
+            desk._apply_menu_host_presence(True)
+            desk.menu_ready.set()
+            desk.hwnd=43
+            desk._apply_menu_host_presence(True)
+            desk.hwnd=None
+            desk.restore_pending=True
+            desk._apply_menu_host_presence(True)
+            process.stdin.close.assert_not_called()
+            desk.restore_pending=False
+            desk._apply_menu_host_presence(True)
+            process.stdin.close.assert_called_once()
+            process.poll.return_value=0
+            desk._apply_menu_host_presence(True)
+            process.stdout.close.assert_not_called()
+            desk.menu_thread.is_alive.return_value=False
+            desk._apply_menu_host_presence(True)
+            process.stdout.close.assert_called_once()
+        finally:
+            desk.process=desk.overlay_closing=None
+            desk.close()
+
+    def test_stuck_windowless_menu_after_eof_does_not_block_a_fresh_session(self):
+        from unittest.mock import Mock,patch
+        from backend.desktop import Desktop
+        desk=Desktop('http://localhost',lambda action:None)
+        old=desk.process=desk.overlay_closing=Mock(pid=77)
+        old.poll.return_value=None
+        old.stdin.closed=True
+        desk.menu_thread=Mock()
+        desk.overlay_close_started=0
+        desk._launch_overlay=Mock()
+        try:
+            with patch('backend.desktop.threading.Thread') as spawn:
+                desk.overlay_can_idle=lambda:False
+                desk._reap_parked_overlay()
+                self.assertIs(desk.process,old)
+                desk.overlay_can_idle=lambda:True
+                desk._apply_menu_host_presence(True)
+                spawn.return_value.start.assert_called_once()
+                self.assertIsNone(desk.overlay_closing)
+                desk._launch_overlay.assert_called_once()
+                old.terminate.assert_not_called()
+        finally:
+            desk.process=desk.overlay_closing=None
+            desk.close()
+
+    def test_orphaned_menu_pipe_restarts_only_when_idle_and_reader_stopped(self):
+        from unittest.mock import Mock
+        from backend.desktop import Desktop
+        desk=Desktop('http://localhost',lambda action:None)
+        process=desk.process=Mock(pid=81)
+        process.poll.return_value=None
+        desk.menu_thread=Mock()
+        desk.menu_thread.is_alive.return_value=True
+        desk._launch_overlay=Mock()
+        try:
+            desk._apply_menu_host_presence(True)
+            desk._launch_overlay.reset_mock()
+            desk.menu_thread.is_alive.return_value=False
+            desk.overlay_can_idle=lambda:False
+            desk._apply_menu_host_presence(True)
+            desk.overlay_can_idle=lambda:True
+            desk.preview_input_guard=True
+            desk._apply_menu_host_presence(True)
+            process.stdin.close.assert_not_called()
+            desk.preview_input_guard=False
+            desk._apply_menu_host_presence(True)
+            desk._apply_menu_host_presence(True)
+            process.stdin.close.assert_called_once()
+            desk._launch_overlay.assert_not_called()
+            process.poll.return_value=0
+            desk._apply_menu_host_presence(True)
+            process.stdout.close.assert_called_once()
+            desk._launch_overlay.assert_called_once()
+        finally:
+            desk.process=desk.overlay_closing=None
+            desk.close()
+
     def test_menu_host_parks_only_after_confirmed_photoshop_exit_and_idle(self):
         from unittest.mock import Mock
         from backend.desktop import Desktop

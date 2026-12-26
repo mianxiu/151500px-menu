@@ -1,4 +1,5 @@
 import unittest
+import tempfile
 import os
 from pathlib import Path
 import runpy
@@ -13,8 +14,8 @@ from backend.window_icons import TRAY_ICON_PATH, TRAY_UPDATE_ICON_PATH
 
 
 class TrayTests(unittest.TestCase):
-    def run_tray(self, failures, messages, cached_version=''):
-        tray = Tray(Mock())
+    def run_tray(self, failures, messages, cached_version='', runtime=None, banner=None):
+        tray = Tray(Mock(), runtime)
         tray.set_update_version(cached_version)
         icons = Mock()
         icons.u.GetDpiForWindow.return_value = 96
@@ -28,11 +29,15 @@ class TrayTests(unittest.TestCase):
                 if message == 'update':
                     tray.set_update_version(wparam)
                     continue
+                if message == 'notification':
+                    state['procedure'](42, c.WM_USER+1, wparam, Tray.BALLOON_CLICK)
+                    continue
                 if message == 'right-click':
                     state['procedure'](42, c.WM_USER+1, 1, c.WM_RBUTTONUP)
                     continue
                 state['procedure'](42, message, wparam, 0)
-        with patch('backend.desktop.WindowIcons', return_value=icons), \
+        with patch('backend.desktop.show_update_banner', banner or Mock(return_value=False)), \
+             patch('backend.desktop.WindowIcons', return_value=icons), \
              patch.object(g, 'RegisterWindowMessage', return_value=0xc123), \
              patch.object(g, 'RegisterClass', side_effect=register), \
              patch.object(g, 'CreateWindow', return_value=42), \
@@ -43,6 +48,9 @@ class TrayTests(unittest.TestCase):
              patch.object(g, 'Shell_NotifyIcon') as notify, \
              patch('backend.desktop.logging.exception'):
             def registration(operation, data):
+                if operation == g.NIM_MODIFY and data[2]==g.NIF_INFO and failures and failures[0]=='notification':
+                    failures.pop(0)
+                    raise RuntimeError('notify failed')
                 if operation == g.NIM_ADD and failures:
                     fail = failures.pop(0)
                     if fail:
@@ -50,6 +58,54 @@ class TrayTests(unittest.TestCase):
             notify.side_effect = registration
             tray._run()
         return tray, icons, notify
+
+    def test_native_banner_once_per_version_across_explorer_and_app_restarts(self):
+        def banners(shell):
+            return [data for operation,data in (item.args for item in shell.call_args_list)
+                    if operation==g.NIM_MODIFY and data[2]==g.NIF_INFO]
+        with tempfile.TemporaryDirectory() as runtime:
+            events=[('update','9.0.1'),(0xc123,0),('update','9.0.1'),('update',''),
+                    ('update','9.0.2'),('notification',2),('notification',1)]
+            tray, icons, shell=self.run_tray([],events,runtime=runtime)
+            self.assertEqual(len(banners(shell)),2)
+            self.assertIn('v9.0.1',banners(shell)[0][8])
+            self.assertIn('v9.0.2',banners(shell)[1][8])
+            self.assertEqual([item.args[1] for item in icons.load.call_args_list if len(item.args)>1][-1],TRAY_UPDATE_ICON_PATH)
+            tray.notify.assert_called_once_with('control.updates')
+            tray, icons, shell=self.run_tray([],[('update','9.0.1')],'9.0.2',runtime)
+            self.assertEqual(banners(shell),[])
+            self.assertEqual([item.args[1] for item in icons.load.call_args_list if len(item.args)>1][-1],TRAY_UPDATE_ICON_PATH)
+            self.assertEqual(len(banners(self.run_tray([],[], '9.0.3',runtime)[2])),1)
+
+    def test_large_app_icon_is_independent_of_the_tray_dot(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            banner = Mock(return_value=True)
+            tray, icons, shell = self.run_tray([], [('update', '9.0.1'), (0xc123, 0)], runtime=runtime, banner=banner)
+            banner.assert_called_once_with(42, '151500px-menu v9.0.1 已发布', '点击查看更新内容和安装选项', 123)
+            icons.load.assert_any_call(32)
+            icons.load.assert_any_call(16, TRAY_UPDATE_ICON_PATH)
+            self.assertFalse(any(item.args[1][2]==g.NIF_INFO for item in shell.call_args_list if item.args[0]==g.NIM_MODIFY))
+            self.assertFalse(tray.error)
+
+    def test_icon_failure_falls_back_to_system_notification(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            banner = Mock(side_effect=OSError('icon unavailable'))
+            tray, _, shell = self.run_tray([], [('update','9.0.2'), (0xc123, 0)], runtime=runtime, banner=banner)
+            banners = [item.args[1] for item in shell.call_args_list
+                       if item.args[0]==g.NIM_MODIFY and item.args[1][2]==g.NIF_INFO]
+            self.assertEqual(len(banners), 1)
+            self.assertTrue(banners[0][9] & g.NIIF_INFO)
+            self.assertFalse(tray.error)
+
+    def test_failed_notice_leaves_dot_and_retries_at_next_check(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            tray, icons, shell=self.run_tray([False,'notification'],[('update','9.1.1')],'9.1.1',runtime)
+            self.assertFalse(tray.error)
+            self.assertEqual([item.args[1] for item in icons.load.call_args_list if len(item.args)>1][-1],TRAY_UPDATE_ICON_PATH)
+            self.assertEqual(sum(item.args[0]==g.NIM_MODIFY and item.args[1][2]==g.NIF_INFO for item in shell.call_args_list),2)
+            self.assertTrue((Path(runtime)/'update-notifications/9.1.1.json').is_file())
+            t,_,n=self.run_tray([], [('update',APP_VERSION),('update','../invalid')],runtime=runtime)
+            self.assertFalse(any(item.args[0]==g.NIM_MODIFY and item.args[1][2]==g.NIF_INFO for item in n.call_args_list))
 
     def test_restart_is_separate_from_quit_and_pause(self):
         with patch.object(g, 'CreatePopupMenu', return_value=101), \

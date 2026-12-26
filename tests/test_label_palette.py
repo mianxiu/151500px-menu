@@ -21,6 +21,22 @@ def fixture(modern=False):
 
 
 class LabelPaletteTests(unittest.TestCase):
+    def test_only_confirmed_host_colors_enable_a_third_row(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'UIColors.txt'
+            reader = LabelPalette(lambda _: path)
+            status = dict(connected=True, photoshop_version='23.3.1',
+                          extended_label_colors=True, label_session='first')
+            path.write_text(fixture(), encoding='utf-8')
+            self.assertEqual(len(reader.available(status)), 8)
+            path.write_text(fixture(True), encoding='utf-8')
+            status['label_session'] = 'second'
+            self.assertEqual(len(reader.available(status)), 12)
+            self.assertEqual(len(reader.available({**status,'connected':False})), 8)
+            self.assertEqual(len(reader.available({**status,'extended_label_colors':False})), 8)
+            path.write_text(fixture(True).replace('SlotColorIndigo:', 'Unavailable:'), encoding='utf-8')
+            self.assertEqual(len(reader.available({**status,'label_session':'third'})), 8)
+
     def test_four_host_themes_and_disabled_colors_keep_enum_identity(self):
         data=read_label_palette(fixture(True))
         self.assertEqual(set(data),{v['id'] for v in LABEL_COLORS})
@@ -56,7 +72,7 @@ class LabelPaletteTests(unittest.TestCase):
             path=Path(folder)/'UIColors.txt'
             path.write_text(fixture().replace('[10, 30, 50, 1.0]','[10.5, 30.0, 50, 1.0]'),encoding='utf-8')
             reader=LabelPalette(lambda _:path)
-            values=reader.refresh({'connected':True,'photoshop_version':'25.2','layer_context':{'session':'a'},'ui_theme':'light'})
+            values=reader.refresh({'connected':True,'photoshop_version':'25.2','extended_label_colors':True,'layer_context':{'session':'a'},'ui_theme':'light'})
             self.assertEqual(values[0]['rgb'],[11,30,50])
             self.assertEqual(reader.source,'host-ui-colors-partial')
             self.assertEqual(values[8]['source'],'fallback')

@@ -87,7 +87,7 @@ class NativeImeContext:
                 self.frame_bindings.pop(window,None);self.frame_rejected.pop(window,None)
 
     def sync_extra_threads(self, identity):
-        """D-6: Attach read-only queue hook to additional visible PS UI threads."""
+        """Observe additional PS UI threads and guard verified workspace Tab."""
         if self.library is None:return 0
         import win32gui,win32process
         main_thread,pid=identity[3],identity[1]
@@ -117,6 +117,8 @@ class NativeImeContext:
         import win32gui,win32process
         root=sample['root'];thread,pid=sample['identity'][3],sample['identity'][1]
         identity=tuple(sample['identity'])
+        if not thread or not pid or not root or identity[0]!=root:
+            raise RuntimeError('PS 输入线程身份无效')
         window=self.controls.get(identity)
         if window and win32gui.IsWindow(window) and win32gui.GetClassName(window)=='PhotoshopMenu.InputContext.v1' and list(win32process.GetWindowThreadProcessId(window))==[thread,pid]:
             if sample.get('state')=='outside':return window
@@ -146,6 +148,10 @@ class NativeImeContext:
             if not queued:
                 error=ctypes.get_last_error();self.user.UnhookWindowsHookEx(hook);raise ctypes.WinError(error)
             self.hooks[identity]=(hook,queued)
+            # WH_KEYBOARD is thread-local, never a desktop-wide registration.
+            # Keep the queue fallback and IME protection on unsupported hosts.
+            keyboard=self.user.SetWindowsHookExW(2,ctypes.cast(self.library.InputContextTabHook,ctypes.c_void_p),self.library._handle,thread)
+            if keyboard:self.hooks[identity]+=(keyboard,)
         nonce=secrets.randbelow(0x7ffffffe)+1
         win32gui.SendMessageTimeout(root,self.attach,os.getpid(),nonce,2,200)
         window=self.user.GetPropW(root,'PhotoshopMenu.InputContext.Window.v1')
@@ -192,7 +198,7 @@ class NativeImeContext:
         self.frame_rejected.pop(window,None)
         return 'confirmed' if host else 'detached'
 
-    def read(self,sample):
+    def bind_shortcuts(self,sample):
         value={**sample,'ime':None,'ime_open':None}
         if not sample.get('root'):return value
         window=self.control(sample)
@@ -201,6 +207,18 @@ class NativeImeContext:
             value['frame_binding']=self.sync_frame_binding(window,sample['root'])
         identity=tuple(sample['identity'])
         value['second_channel_threads']=1+len(self.extra_hooks.get(identity,{}))
+        value['tab_keyboard_hook']=len(self.hooks.get(identity,()))==3
+        wheel=self.user.GetPropW(window,'PhotoshopMenu.InputContext.Wheel.v1') or 0
+        if wheel:
+            value['last_wheel']={'tick_ms':wheel>>3,'alt':bool(wheel&1),
+                                 'left_alt':bool(wheel&2),'right_alt':bool(wheel&4)}
+        value['ime']=window
+        return value
+
+    def read(self,sample):
+        value=self.bind_shortcuts(sample)
+        window=value['ime']
+        if not window:return value
         status=self.command(window,1,sample['focus'])
         if not status&1 or status&8:raise RuntimeError('PS输入上下文恢复待核对')
         tick=self.user.GetPropW(window,'PhotoshopMenu.InputContext.PolicyTick.v1') or 0

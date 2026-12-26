@@ -14,10 +14,10 @@ import json
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
-from .window_icons import WindowIcons, TRAY_ICON_PATH, TRAY_UPDATE_ICON_PATH
+from .window_icons import WindowIcons, TRAY_ICON_PATH, TRAY_UPDATE_ICON_PATH, show_update_banner
 from .version import APP_VERSION
-from .settings import DEFAULTS, chord, ALIASES, MODIFIERS
-from .paths import ROOT, runtime_dir, overlay_command
+from .settings import DEFAULTS, KEYS, chord, ALIASES, MODIFIERS
+from .paths import ROOT, runtime_dir, overlay_command, hotkey_host_command, hotkey_host_present, menu_host_present
 from .plugin_data_watcher import PluginDataSignal
 from .panel_context import PanelContext, panel_flags
 from .layer_context import fresh
@@ -253,6 +253,7 @@ class Desktop:
         self.icons = None
         self.process = None
         self.overlay_closing = None
+        self.overlay_close_started = None
         self.photoshop_absent = False
         self._menu_presence=None
         self.overlay_can_idle = lambda: True
@@ -337,10 +338,9 @@ class Desktop:
         self.input_language.thread.start()
         self.icons = WindowIcons()
         self.ready = threading.Event()
-        host = ROOT / "native/HotkeyHost.exe"
-        if not host.is_file():
+        if not hotkey_host_present():
             raise RuntimeError("缺少 Windows 热键组件，请运行 tools/build-hotkey-host.ps1")
-        if not (ROOT / 'native/MenuHost.exe').is_file():
+        if not menu_host_present():
             raise RuntimeError('缺少原生操作菜单组件，请运行 tools/build-menu-host.ps1')
         self._spawn_native()
         self.thread = threading.Thread(target=self._native_events, name="photoshop-hotkeys", daemon=True)
@@ -361,7 +361,7 @@ class Desktop:
         with self.native_lock:
             if self.stop.is_set():
                 return
-            self.native = subprocess.Popen([str(ROOT / "native/HotkeyHost.exe"), "--parent", str(os.getpid())], stdin=subprocess.PIPE,
+            self.native = subprocess.Popen(hotkey_host_command("--parent", str(os.getpid())), stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
                 bufsize=1, creationflags=0x08000000)
             self.native_payload = None
@@ -393,6 +393,7 @@ class Desktop:
             "diagnostic_trace": bool(getattr(self,"diagnostic_trace",False)),
             "remote_compatibility": self.settings.get("remote_compatibility",False),
             "ime_hook": self.settings.get("ime_hook",True),
+            "shortcut_prefix": KEYS[self.settings.get("shortcut_prefix","capslock")],
             "shortcut_corner_tip": bool(self.settings.get("shortcut_corner_tip",True)),
             "right_click_open": False,
             "hwnd": self.hwnd or 0, "visible": self.visible,
@@ -421,6 +422,10 @@ class Desktop:
                          gradient_window=gradient_window,gradient_owner=gradient_owner,
                          text_tool_owner=(self.text_tool_owner or 0) if self.visible else 0,
                          typeset_open=bool(self.visible and self.typeset_open))
+            style=getattr(self,'native_style',None)
+            if style and not self.visible and not guarded:
+                for key,config in (('native_style',style.config),('native_selection',style.selection_config)):
+                    if config and config['owner']==self.target:value[key]=config
             payload=json.dumps(value)
             if payload != self.native_payload:
                 try:
@@ -575,6 +580,27 @@ class Desktop:
         self.window_wake.set()
         if self.status_changed:self.status_changed()
 
+    def _native_style_result(self,event):
+        selecting=event.get('type')=='layer.direct'
+        logging.info('Native %s receipt %s','layer' if selecting else 'style',json.dumps({k:v for k,v in event.items() if k!='grant'},separators=(',',':')))
+        outcome=event['outcome']
+        owner=event['owner']
+        if outcome=='verified':
+            self.layer_wake.set()
+        if self.visible or self.target!=owner or self.gui.GetForegroundWindow()!=owner:return
+        if outcome in ('legacy','unavailable'):
+            self.notify({'action':'style.preflight','params':event})
+            return
+        messages={'verified':'已粘贴图层样式','busy':'操作进行中，请稍后再试',
+                  'locked':'请先解锁目标图层或父组','restored':'未通过粘贴核验，已确认原样式',
+                  'unknown':'粘贴结果待确认，已暂停写入，请勿重复粘贴'}
+        if selecting:
+            if outcome=='verified':return
+            messages.update(restored='未能选择相邻图层，已确认原选区',unknown='选层结果待确认，已暂停写入')
+        fallback='焦点或图层已变化，未选层' if selecting else '目标或焦点已改变，未粘贴样式'
+        try:self.clipboard_feedback(owner,messages.get(outcome,fallback))
+        except Exception:logging.exception('Native style feedback unavailable')
+
     def _read_native_events(self):
         try:
             for line in self.native.stdout:
@@ -607,6 +633,8 @@ class Desktop:
                 elif event.get('type') == 'text.thumbnail':
                     logging.info('Native text thumbnail consumed: %s',event['identity'])
                     self.notify({'action':'text.thumbnail','params':event})
+                elif event.get('type') in ('style.direct','layer.direct'):
+                    self._native_style_result(event)
                 elif event.get('type') == 'text.thumbnail.trace':
                     logging.info('Native text thumbnail click: %s',event)
                 elif event.get('type') == 'input.language.protect':
@@ -624,6 +652,9 @@ class Desktop:
                     if self.input_language:self.input_language.edit_end()
                     if self.input_focus:self.input_focus.edit_end(event.get('input_epoch'))
                 elif event.get("type") == "action":
+                    if event['action']=='recover_tab':
+                        route={1:'queue',2:'keyboard',3:'secondary',4:'reclassified',5:'activation'}.get(event.get('tab_route'),'unknown')
+                        self.hook_event_log.append('tab.recovery_requested',route=route)
                     logging.info('Native hook action: %s cursor=%s', event['action'], event.get('cursor'))
                     if event.get('action') in ('layer.frame','view.screenMode') and event.get('native_non_input') is True:
                         with self.frame_grant_lock:
@@ -908,12 +939,37 @@ class Desktop:
             running = None
         self._apply_menu_host_presence(running)
 
+    def _overlay_idle(self):
+        return (not (self.visible or self.hold_active or self.restore_pending or self.preview_input_guard)
+                and not self.shared_map_ipc.busy(self.process) and self.overlay_can_idle())
+
+    @staticmethod
+    def _finish_retired_overlay(process, reader):
+        # The old input pipe is closed. Drain only its own stream until exit.
+        process.wait()
+        reader.join()
+        process.stdout.close()
+
     def _reap_parked_overlay(self):
         process = self.overlay_closing
         if process is not None and process.poll() is not None and not self.menu_thread.is_alive():
             with self.menu_lock:
                 process.stdout.close()
                 self.process = self.overlay_closing = None
+                self.overlay_close_started = None
+        elif (process is not None and self.overlay_close_started is not None and not self.hwnd
+              and time.monotonic() - self.overlay_close_started >= 3 and self._overlay_idle()):
+            # After confirmed window loss, an idle child may outlive the PS
+            # process. Its late messages must not reach a replacement window.
+            with self.menu_lock:
+                if self.process is not process or not process.stdin.closed or self.hwnd:
+                    return
+                logging.warning('Detaching idle windowless MenuHost after EOF: %s',process.pid)
+                reader = self.menu_thread
+                self.process = self.overlay_closing = None
+                self.overlay_close_started = None
+                threading.Thread(target=self._finish_retired_overlay, args=(process, reader),
+                                 daemon=True, name='retired-menu').start()
 
     @window_transition
     def _apply_menu_host_presence(self, running):
@@ -929,22 +985,30 @@ class Desktop:
         self.photoshop_absent = not running
         if changed and self.status_changed:self.status_changed()
         if running:
-            self._launch_overlay()
-            return
+            # An owned HWND can die with the previous PS instance while the
+            # child still waits on stdin. Do not confuse this with startup:
+            # require a previously attached window or an ended event stream.
+            if not (self.process and self.process.poll() is None and not self.hwnd
+                    and (self.menu_ready.is_set() or self.menu_thread and not self.menu_thread.is_alive())):
+                self._launch_overlay()
+                return
         with self.menu_lock:
             if (self.process and self.overlay_closing is None and self.process.poll() is None
-                    and not (self.visible or self.hold_active or self.restore_pending or self.preview_input_guard)
-                    and not self.shared_map_ipc.busy(self.process)
-                    and self.overlay_can_idle()):
+                    and self._overlay_idle()):
                 # MenuHost exits normally on EOF. An earlier window can finish
                 # exiting before a fresh process publishes a new menu window.
                 self.overlay_closing = self.process
+                self.overlay_close_started = time.monotonic()
+                if running:
+                    logging.warning('MenuHost window disconnected, retiring idle process %s', self.process.pid)
                 self.process.stdin.close()
 
     def _menu_events(self, process):
         shared_map = getattr(self, 'shared_map_ipc', None)
         try:
             for line in process.stdout:
+                if process is not self.process or process is self.overlay_closing:
+                    continue
                 event = json.loads(line)
                 if shared_map and shared_map.ingest(process, event):
                     continue
@@ -1287,14 +1351,15 @@ class Desktop:
 
     def _shortcut_tip_items(self):
         shortcuts = self.settings.get('shortcuts') or {}
+        prefix = self.settings.get('shortcut_prefix','capslock')
         def caps_key(name):
             raw = str(shortcuts.get(name, '')).strip().lower()
             if not raw:
                 return ''
             parts = raw.split('+')
-            if 'capslock' not in parts[:-1]:
+            if prefix not in parts[:-1]:
                 return ''
-            others = [p.upper() for p in parts if p != 'capslock']
+            others = [p.upper() for p in parts if p != prefix]
             return '+'.join(others)
         items = []
         d_key = caps_key('copyShapeFill')
@@ -1898,6 +1963,10 @@ class Desktop:
                     next_host_check = now + 2
                     self._sync_menu_host()
                 panel_target=None
+                if getattr(self,'native_style',None):
+                    owner=self.target if (not self.visible and self.target and
+                        self.gui.GetForegroundWindow()==self.target and self._is_photoshop(self.target)) else None
+                    self.refresh_native_style(owner)
                 with self.window_lock:
                     scoped = self._scope()
                     if self.layer_tab_stage and (not scoped or self.target!=self.layer_tab_stage[3]):
@@ -1916,7 +1985,11 @@ class Desktop:
                     if not self.visible and self.panel_context and ps_foreground:
                         panel_target=self.target
                     if self.hwnd and not self.gui.IsWindow(self.hwnd):
+                        logging.warning('Lost menu window %s for child %s',self.hwnd,getattr(self.process,'pid',None))
                         self.hwnd, self.visible = None, False
+                        self.hold_active = self.restore_pending = False
+                        self.menu_context_pending = None
+                        next_host_check = 0
                     if self.hwnd and time.monotonic() >= next_icon_refresh:
                         self.icons.apply(self.hwnd)
                         next_icon_refresh = time.monotonic() + 2
@@ -2228,7 +2301,7 @@ class Desktop:
         # ordinary hold path. PS may still be finishing that preceding key.
         finishing=bool(not stage_panel and hold and not activate and trigger_tick and
                        panel.get('input_focused') and panel.get('kind')=='text' and
-                       self.settings.get('shortcuts',{}).get('toggle') in ('tab','`'))
+                       '+' not in self.settings.get('shortcuts',{}).get('toggle',''))
         if finishing:
             self.gui.EnableWindow(self.hwnd,False)
             try:
@@ -2877,8 +2950,13 @@ class Desktop:
 class Tray:
     UPDATE_MESSAGE = 0x8001  # WM_APP + 1 on the tray's own window
 
-    def __init__(self, notify):
+    BALLOON_CLICK = 0x405  # NIN_BALLOONUSERCLICK, legacy tray callback format
+    RESPECT_QUIET_TIME = 0x80
+
+    def __init__(self, notify, runtime=None):
         self.notify, self.hwnd = notify, None
+        self.notification_dir = Path(runtime) / "update-notifications" if runtime else None
+        self.notified_versions = set()
         self.ready = threading.Event()
         self.error = ""
         self.update_version = ""
@@ -2913,8 +2991,40 @@ class Tray:
                 if win32gui.IsWindow(hwnd):
                     logging.exception("Tray warning notification failed")
 
+    def _notify_update(self, shell, available, icons, dpi):
+        # Run only on the tray thread, after Explorer has accepted the icon.
+        if not self.notification_dir or not available or available in self.notified_versions:
+            return
+        from .application_updates import version
+        try:
+            if version(available) <= version(APP_VERSION):
+                return
+            marker = self.notification_dir / (available + ".json")
+            if marker.is_file():
+                self.notified_versions.add(available)
+                return
+            title = f"151500px-menu v{available} 已发布"
+            body = "点击查看更新内容和安装选项"
+            try:
+                # A dedicated large app icon keeps the smaller tray dot intact.
+                shown = show_update_banner(self.hwnd, title, body, icons.load(max(32, round(32 * dpi / 96))))
+            except (OSError, ValueError, AttributeError, ctypes.ArgumentError):
+                logging.warning("Custom update icon unavailable", exc_info=True)
+                shown = False
+            if not shown:
+                info = (self.hwnd, 1, shell.NIF_INFO, 0, 0, "", body, 10000,
+                        title, shell.NIIF_INFO | self.RESPECT_QUIET_TIME)
+                shell.Shell_NotifyIcon(shell.NIM_MODIFY, info)
+            self.notified_versions.add(available)
+            from .settings import atomic_json
+            atomic_json(marker, {"version": available})
+            logging.info("Submitted Windows update notification for %s", available)
+        except Exception:
+            # A failed balloon must never affect registration or the update dot.
+            logging.exception("Windows update notification failed for %r", available)
+
     def set_update_version(self, version):
-        if self.update_version == version:
+        if self.update_version == version and (not self.notification_dir or not version or version in self.notified_versions):
             return
         self.update_version = version
         hwnd = self.hwnd
@@ -2966,6 +3076,8 @@ class Tray:
                 else:
                     g.Shell_NotifyIcon(g.NIM_ADD, data)
                 icon_added, self.error = True, ""
+                if version == self.update_version:
+                    self._notify_update(g, version, icons, tray_dpi)
             except Exception as exc:
                 self.error = str(exc)
                 logging.exception("Tray icon registration failed")
@@ -2983,7 +3095,9 @@ class Tray:
                 add_icon()
                 return 0
             if message == c.WM_USER + 1:
-                if lparam == c.WM_LBUTTONDBLCLK:
+                if lparam == self.BALLOON_CLICK and wparam == 1:
+                    self.notify("control.updates")
+                elif lparam == c.WM_LBUTTONDBLCLK:
                     self.notify("control")
                 elif lparam == c.WM_RBUTTONUP:
                     menu = g.CreatePopupMenu()

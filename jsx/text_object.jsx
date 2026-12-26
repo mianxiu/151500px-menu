@@ -206,6 +206,26 @@
     function applyText(raw){
         var to={_obj:'textLayer'},keys=['textKey','textStyleRange','paragraphStyleRange','antiAlias','orientation','textGridding','textShape','textClickPoint','transform','warp','kerningRange'];
         for(var i=0;i<keys.length;i++)if(raw.hasOwnProperty(keys[i]))to[keys[i]]=raw[keys[i]];
+        // PS can give a stale, derived impliedFontSize precedence over size.
+        // Only strip the derived fields on the write copy, never on the source
+        // used for verification, the editable object or rollback.
+        function writableStyle(style){
+            var out={};
+            for(var key in style)if(style.hasOwnProperty(key)){
+                if((key==='impliedFontSize'&&style.size!==undefined)||
+                   (key==='impliedLeading'&&(style.leading!==undefined||style.autoLeading===true)))continue;
+                out[key]=key==='baseParentStyle'&&style[key]?writableStyle(style[key]):style[key];
+            }
+            return out;
+        }
+        if(to.textStyleRange){
+            to.textStyleRange=[];
+            for(var j=0;j<raw.textStyleRange.length;j++){
+                var row=raw.textStyleRange[j],copy={};
+                for(var k in row)if(row.hasOwnProperty(k))copy[k]=k==='textStyle'?writableStyle(row[k]):row[k];
+                to.textStyleRange.push(copy);
+            }
+        }
         if(to.kerningRange)to.kerningRange=to.kerningRange.slice().reverse();
         var a=new ActionDescriptor(),r=new ActionReference();r.putEnumerated(s('textLayer'),s('ordinal'),s('targetEnum'));a.putReference(s('null'),r);a.putObject(s('to'),s('textLayer'),descriptor(to));executeAction(s('set'),a,DialogModes.NO);
     }
@@ -292,13 +312,13 @@
                 return true;
             }
             if(!supported(a)||!supported(b))return false;
-            if(a._unit===b._unit)return a._value===b._value;
+            if(a._unit===b._unit)return a._value===b._value||matchesSingleReadback(a._value,b._value);
             var dpi=source.canvas.resolution;
             if(typeof dpi!=='number'||!isFinite(dpi)||dpi<=0)return false;
             var points=a._unit==='pointsUnit'?a._value:b._value,pixels=a._unit==='pixelsUnit'?a._value:b._value;
             var exact=points*dpi/72;
-            if(pixels===exact)return true;
-            return pixels===nearestSingle(exact);
+            if(pixels===exact||matchesSingleReadback(pixels,exact))return true;
+            return a._unit==='pointsUnit'&&matchesSingleReadback(points,pixels*72/dpi);
         }
         function sameLeadingRatio(actualRatio,wantedRatio){
             if(actualRatio===undefined||wantedRatio===undefined)return actualRatio===wantedRatio;

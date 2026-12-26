@@ -15,7 +15,7 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DictionaryObject, NameObject
 
 from . import text_list
-from .paths import ROOT
+from .paths import ROOT, menu_host_command
 from .windows_font_subset import embed_truetype, pdf_stream, sfnt_tables, verify_embedded_font
 
 
@@ -156,7 +156,8 @@ def directwrite(parts,directory,exe,canonical=False):
         if canonical:request['pair_kerning']=True
         payload=json.dumps(request).encode('ascii')
         require(len(payload)<=65536)
-        proc=subprocess.run([str(exe),'--legacy-list-glyphs'],input=payload,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+        cmd=[*exe,'--legacy-list-glyphs'] if isinstance(exe,(list,tuple)) else [str(exe),'--legacy-list-glyphs']
+        proc=subprocess.run(cmd,input=payload,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                             creationflags=subprocess.CREATE_NO_WINDOW,timeout=10)
         require(not proc.returncode and 0<len(proc.stdout)<=32*1024*1024)
         data=json.loads(proc.stdout)
@@ -474,7 +475,7 @@ def write_page(page,positions,faces,mapping):
 
 
 def reflow(data,previous,changed,directory,exe=None):
-    glyph_host=exe or ROOT/'native/MenuHost.exe'
+    glyph_host=exe if exe is not None else menu_host_command()
     try:
         return _reflow(data,previous,changed,directory,glyph_host)
     except ValueError as layout_error:

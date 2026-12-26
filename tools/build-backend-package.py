@@ -37,8 +37,11 @@ if onedir:
             path = f'tools/photoshop-filter-probe/{folder}/{filename}'
             assert digest(filename, all_files[path].read_bytes()) == REVISIONS[filename][-1], path
     assert not any(Path(name).name.lower() == 'inputservice.dll' for name in all_files), 'Retired machine-wide TIP in package'
-    for n in ('native/MenuHost.exe', 'native/HotkeyHost.exe', 'native/InputContext.dll'):
+    for n in ('native/MenuHost.dll', 'native/HotkeyHost.dll', 'native/InputContext.dll', 'PYZ.pyz', 'pyi_boot.zip'):
+        assert n in all_files and all_files[n].stat().st_size > 0, n
+    for n in ('native/MenuHost.dll', 'native/HotkeyHost.dll', 'native/InputContext.dll'):
         assert all_files[n].read_bytes() == (ROOT / n).read_bytes(), n
+    assert 'native/MenuHost.exe' not in all_files and 'native/HotkeyHost.exe' not in all_files
     assert 'native/GlyphOutlineHost.exe' not in all_files
     assert not any(name.startswith('frontend/dist/') for name in all_files)
     control = 'native/control/ControlHost.exe'

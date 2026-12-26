@@ -27,6 +27,16 @@ class FilterInstallTest(unittest.TestCase):
         self.manager.step([self.host], lambda: running)
         return self.manager.state['phase']
 
+    def test_x64_architecture_and_receiver_without_host_gate(self):
+        exe = self.host.parent / 'Photoshop.exe'
+        exe.write_bytes(b'MZ' + bytes(58) + b'\x40\0\0\0PE\0\0\x64\x86')
+        with patch('backend.photoshop_version.exe_version',side_effect=AssertionError('unexpected version check')):
+            self.assertEqual(filters.supported_folders([exe]), [self.host.resolve()])
+        exe.write_bytes(exe.read_bytes()[:-2] + b'\x4c\x01')
+        self.assertEqual(filters.supported_folders([exe]), [])
+        manifest = json.loads((filters.BUNDLE / 'uxp/manifest.json').read_bytes())
+        self.assertEqual(manifest['host']['minVersion'], '1.0.0')
+
     def test_closed_host_installs_all_and_open_host_only_checks(self):
         self.assertEqual(self.run_check(True), 'waiting')
         self.assertEqual(list(self.host.iterdir()), [])

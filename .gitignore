@@ -170,8 +170,10 @@ frontend/node_modules/
 frontend/dist/
 .runtime/
 native/HotkeyHost.exe
+/native/HotkeyHost.dll
 
 /native/MenuHost.exe
+/native/MenuHost.dll
 /native/GlyphOutlineHost.exe
 /native/InputContext.dll
 /native/InputService.dll
@@ -190,3 +192,4 @@ uxp/offline-probe/probe-config.js
 # Private local design, archives and recovery data
 /.local/
 /legacy/extendScriptTest/*.psd
+/测试文件/

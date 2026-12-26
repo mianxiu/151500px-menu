@@ -14,7 +14,7 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
     return true;
   }
   function hasKnownStyleClipboard() {
-    return /^24\.0\.1(?:\.\d+)*$/.test(hostVersion) && lastPasteCommand==='pasteStyle' && caps.styleClipboard();
+    return lastPasteCommand==='pasteStyle' && caps.styleClipboard();
   }
   function clipboardParentID(parent,documentID) {
     if(!parent)return null;
@@ -49,8 +49,7 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
     const k=ps.constants.LayerKind;
     const fillKinds={solidColorLayer:k.SOLIDFILL,gradientLayer:k.GRADIENTFILL,patternLayer:k.PATTERNFILL};
     const saved=copying || lastPasteCommand==='pasteStyle'?null:paintClipboard.contents();
-    const knownFill=preferKnownFill && single && lastPasteCommand==='shape.pasteFill' && saved?.part==='Fill' &&
-      /^24\.0\.1(?:\.\d+)*$/.test(hostVersion);
+    const knownFill=preferKnownFill && single && lastPasteCommand==='shape.pasteFill' && saved?.part==='Fill';
     const kind=(keepSource || knownFill) && single?layers[0].kind:undefined;
     const shapeCandidates=(copying || lastPasteCommand!=='pasteStyle' && paintClipboard.available()) && supportsPaintClipboard(doc,layers,kind);
     const writable=(!copying || shapeCandidates) && layers.every(layer=>clipboardWritable(layer));
@@ -200,7 +199,7 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
     const fixed={...request,target,command};
     let result;
     if(paint)result=await paintClipboard.copyPrepared(fixed,paint,checkSource);
-    else if(command==='copyStyle' && history!==null && /^24\.0\.1(?:\.\d+)*$/.test(hostVersion)){
+    else if(command==='copyStyle' && history!==null){
       checkLease();
       result=await caps.execute(fixed,{effects:row.layerEffects,check:checkSource,cachedSelection:true,optionsMs});
     }else{

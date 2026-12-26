@@ -205,9 +205,9 @@ async function testSmartCopy(){
   for(const hostVersion of ['23.3.0','24.1.0']){
     const old=smartFixture({hostVersion,shape:false,mask:false,style:true});
     const style=await old.smart({});
-    assert.equal(style.command,'copyStyle');assert.equal(style.copy_timing,undefined);
-    assert.equal(old.dom.selection,12,'Other hosts retain the existing capture sequence');
-    assert.equal(old.api.hasKnownStyleClipboard(),false);
+    assert.equal(style.command,'copyStyle');assert.equal(style.copy_timing.route,'cached-style');
+    assert.equal(old.dom.selection,4,'The same history proof requires the same modal guards');
+    assert.equal(old.api.hasKnownStyleClipboard(),true);
   }
 }
 
@@ -293,8 +293,8 @@ async function testKnownFillBinding(){
   assert.deepEqual(multiBinding.target.layer_ids,[1,3]);
   const otherHost=smartFixture({hostVersion:'24.2.0',mask:false});
   await otherHost.smart({});
-  assert.equal((await bind(otherHost)).route,undefined);
-  assert.equal(otherHost.maskReads(),1);
+  assert.equal((await bind(otherHost)).route,'known-shape-fill');
+  assert.equal(otherHost.maskReads(),0);
 }
 
 async function testDirectCopyModes(){

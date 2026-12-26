@@ -90,6 +90,23 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
         const sameUnit = structuredClone(expected);
         sameUnit.textStyleRange[0].textStyle.size._value += 1e-10;
         assert.throws(() => verify(sameUnit), /at 0 size/);
+        const fractional = structuredClone(expected);
+        fractional.textStyleRange[0].textStyle.size={_unit:'pointsUnit',_value:11.3};
+        const stored = structuredClone(fractional);
+        const size = stored.textStyleRange[0].textStyle.size;
+        for(const scale of [1,dpi/72]){
+            size._unit=scale===1?'pointsUnit':'pixelsUnit';
+            const exact=Math.fround(11.3*scale);
+            for(const value of [exact,Number(exact.toPrecision(15))]){
+                size._value=value;
+                assert.doesNotThrow(()=>verify(stored,fractional));
+            }
+            const bits=new Uint32Array(new Float32Array([exact]).buffer)[0];
+            for(const delta of [-1,1]){
+                size._value=new Float32Array(new Uint32Array([bits+delta]).buffer)[0];
+                assert.throws(()=>verify(stored,fractional),/at 0 size/);
+            }
+        }
         const ratioReadback = structuredClone(actual);
         const ratio = ratioReadback.paragraphStyleRange[1].paragraphStyle;
         assert.equal(ratio.autoLeadingPercentage,1.35);
