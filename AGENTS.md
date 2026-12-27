@@ -1,5 +1,13 @@
 # 项目协作与交付规则
 
+## 测试脚本与杀毒合规强制规则（2026-12-27，强制遵守）
+
+- **严禁在宿主机脚本或命令行中出现「截屏 + 模拟键鼠」组合**：任何写到宿主磁盘的 `.ps1` / `.cs` 文件，以及通过宿主机 PowerShell `-Command` 传给 `test-vm.ps1` 的内联命令，**一律禁止**包含 `Add-Type` P/Invoke 组合 `CopyFromScreen` / `BitBlt` 与 `keybd_event` / `mouse_event` / `SendInput`（会直接命中火绒 `TrojanSpy/PS.Stealer.y` 启发式报毒）。
+- **强制替代方案**：
+  1. 功能逻辑、图层结构、导出兼容、XMP 读写与参数回读一律走 **纯接口验证**（Photoshop COM / ExtendScript、HTTP `/api/status` & `/api/tasks`、WebSocket、Python `unittest`、Node `.cjs` 专项与 C++ `--self-test`），零截屏、零键鼠注入。
+  2. 常规菜单／热键响应压测仅调用项目既有、已核验的专用脚本（`tools/vm-acceptance.ps1`、`tools/vm-real-psd-bench.ps1`），禁止临时拼装带 `CopyFromScreen` + `keybd_event`/`mouse_event` 的内联测试命令。
+  3. 仅当用户明确要求截屏查画面时，才允许单独只读截屏，严禁与任何模拟键鼠或 `user32.dll` 输入注入写在同一脚本或同一命令行中。
+
 ## Hyper-V 离线隔离测试虚拟机（2026-12-26）
 
 - **唯一测试机**：使用已建好的 Hyper-V 虚拟机 `PS-QA-22`（`F:\PS-QA\VM\`，4 核 / 12 GB 静态内存 / 无网卡完全断网 / `Single 1920×1080` @ 100% 基本会话 / RTX 4080 GPU-P / 已装 **Photoshop 2022 `23.3.1`、2023 `24.0.1`、2024 `25.5.1`、2025 `26.0` 与 Illustrator 2023 `27.3.1`**），默认开机不自启，宿主 `EnableEnhancedSessionMode` 保持关闭（避免 `vmconnect` 抢走 4K 增强会话）。

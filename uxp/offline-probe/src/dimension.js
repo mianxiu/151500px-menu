@@ -794,8 +794,20 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
               }
             }
           }
-          if (!createdInsideParent && doc.layers.length > 0) {
-            await selectLayerIds([doc.layers[0].id]);
+          if (!createdInsideParent) {
+            // Deselect layers so new vector/text layers land cleanly at document root top
+            // instead of nesting inside a top-level MAIN group (even if MAIN is expanded or locked).
+            try {
+              await batch([{
+                _obj: 'selectNoLayers',
+                _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }],
+                _options: { dialogOptions: 'dontDisplay' }
+              }]);
+            } catch (_) {
+              if (doc.layers.length > 0 && doc.layers[0].kind !== ps.constants.LayerKind.GROUP) {
+                await selectLayerIds([doc.layers[0].id]);
+              }
+            }
           }
         }
 
@@ -931,6 +943,22 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
               }]);
               resolvedParentName = parentGroupName;
             }
+          }
+
+          // Guarantee newly created top-level SIZE (or standalone dimension group) sits at document root
+          // above any existing top-level group (such as MAIN) so 151500px-py always finds top-level SIZE.
+          const topMostId = (parentGroupName && !createdInsideParent && !targetParentGroup)
+            ? resolvedParentId
+            : (!parentGroupName ? groupId : 0);
+          if (topMostId > 0) {
+            const topMostNode = findGroupById(doc.layers, topMostId);
+            if (topMostNode && topMostNode.parent && doc.layers.length > 0 && topMostNode.id !== doc.layers[0].id &&
+                typeof topMostNode.move === 'function') {
+              topMostNode.move(doc.layers[0], ps.constants.ElementPlacement.PLACEBEFORE);
+            }
+          }
+          if (parentGroupName && !findTopLevelGroupByName(doc, parentGroupName)) {
+            throw Error(`未能将 ${parentGroupName} 组置于文档顶层`);
           }
         }
 

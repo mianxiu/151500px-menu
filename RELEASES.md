@@ -1,5 +1,25 @@
 # 发行记录
 
+## 0.4.807（UXP 0.3.307，目录版）
+
+- **尺寸标注工具与 `151500px-py` 顶层 `SIZE` 组兼容修复（UXP `0.3.307`）**：
+  - 修复文档顶层已存在 `MAIN` 图层组时新建 `SIZE` 组误嵌套在 `MAIN/SIZE` 内部的问题：新建前取消选层并在建组后强制置于文档根顶层 `doc.layers[0]` 之上并做顶层存在性核验，确保 `151500px-py` 批量导出直接识别顶层 `SIZE` 组。
+  - 移除标注面板右侧可编辑「图层组名」输入框，改为只读自动唯一组标识提示行（悬停可查看完整唯一组名），减少界面干扰并节省右侧面板空间。
+- **形状填充／描边独立显隐开关与多渐变叠加精度修复**：
+  - 单选可编辑形状图层时，在「填充」与「描边」图标右侧新增独立眼睛开关，可分别关闭／恢复填充或描边并保留颜色、渐变、图案与描边宽度，支持一次编辑同步确认或 `Esc` 取消。
+  - 多层图层样式渐变叠加编辑时仅量化当前修改的不透明度并保持独立副本与原始来源一致。
+- **测试脚本安全规范固化**：在 `AGENTS.md` 新增强制合规规则，禁止在宿主机测试脚本或命令行中组合截屏与键鼠 P/Invoke 注入。
+
+### 更新方法
+
+请先保存文档并正常退出 Photoshop，更新后台与内置 UXP（`0.3.307`）后再启动 Photoshop。确认后台为 `0.4.807`，实际加载的 UXP 为 `0.3.307`。[下载后台完整包](https://github.com/mianxiu/151500px-menu/releases/download/v0.4.807/151500px-menu-Backend-0.4.807.zip)后请完整解压，保留同级 `_internal` 文件夹。详见[安装说明](https://github.com/mianxiu/151500px-menu/wiki/Installation)。
+
+### 验证范围
+
+- **自动单测与构建**：113 项 Python 单测（`tests.test_gradient_editor`、`tests.test_dimension_tools`、`tests.test_menu_ui_contract`）、`node --check uxp/offline-probe/src/dimension.js`、`MenuHost` 原生编译与全套 `HostInteractionSelfTest`、PyInstaller 冻结打包与统一启动器校验全部通过。
+- **隔离测试机 `151500px-py` 真实导出核验（`PS-QA-22`，Photoshop 2023 `24.0.1`）**：已将 `1500px-export 产品图导出插件.exe` 置入测试机并确认 `--com-status` 连通；使用真实 `export.jsx`（默认 1500 px 批量参数）实测「`MAIN` + 顶层 `SIZE`（内含已锁定标注组与 XMP）」与「纯 `SIZE`」双场景，均成功输出 `1875×1500` JPG 与分层 TIFF，且分层 TIFF 完整保留 `SIZE` 结构、锁组状态、可编辑文字与标注 XMP。
+- **未覆盖范围**：Photoshop 2022 / 2024 / 2025 实机复验、形状填充／描边眼睛开关在 1080p 之外高 DPI 宿主机实屏复验与中文拼音 IME 实屏输入仍待后续补充。
+
 ## 0.4.806（UXP 0.3.306，目录版）
 
 - **2D / 3D-XYZ 尺寸标注工具（全新独立入口，画布／图层面板菜单直达）**：

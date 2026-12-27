@@ -1352,8 +1352,10 @@ struct GradientPanel {
         ImGui::SameLine(0,menuDenseGap*scale);
         double opacity=row.at("opacity").get<double>();
         ImGui::BeginDisabled(!canEdit || !stackReady());
-        if(MenuControls::number("##overlay-opacity",opacity,62.f*scale,0.25f,0,100,"%.1f%%")){
-            row["opacity"]=std::round(opacity*100)/100;dirty=true;
+        if(MenuControls::number("##overlay-opacity",opacity,62.f*scale,0.25f,0,100,"%.0f%%")){
+            // Layer effects store whole percent opacity, unlike the gradient stops.
+            const auto percent=std::round(opacity);
+            if(percent!=row.at("opacity").get<double>()){row["opacity"]=percent;dirty=true;}
         }
         if(ImGui::IsItemDeactivatedAfterEdit())released=true;
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))

@@ -86,6 +86,19 @@ class GradientEditorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             OverlayStack([BASE['fill']],[row],creating=True,can_clear=True)
 
+    def test_five_overlays_quantize_only_edited_effect_opacity(self):
+        original=dict(source=0,mode='normal',enabled=True,opacity=100)
+        inherited=dict(original,source=1,opacity=75.25)
+        stack=OverlayStack([BASE['fill'],BASE['fill']],[original,inherited])
+        for percent,expected in ((92.25,92),(92.5,93),(92.75,93),(0,0),(100,100)):
+            first=dict(original,mode='linearBurn',opacity=percent)
+            rows,_=stack.validate([first,original,inherited,original,original],0,BASE,BASE)
+            self.assertEqual(rows,[dict(first,opacity=expected),original,inherited,original,original])
+            self.assertEqual(first['opacity'],percent)
+            self.assertEqual(stack.original,[original,inherited])
+        with self.assertRaises(ValueError):
+            stack.validate([dict(original,opacity=100.1)],0,BASE,BASE)
+
     def test_overlay_stack_uses_original_sources_and_restores_independent_copies(self):
         first=deepcopy(BASE['fill'])
         second=deepcopy(first)
@@ -1129,6 +1142,24 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         editor.prewarm(desktop, 11)
         await editor.standby[1]
         editor.prepare_window.assert_awaited_once_with(desktop, 11)
+
+    async def test_late_drag_and_apply_preserve_preview_failure_and_allow_escape(self):
+        editor = GradientEditor(SimpleNamespace())
+        window = self.bind_window(editor, SimpleNamespace(stdin=Mock()))
+        editor.flush_draft = AsyncMock()
+        editor.send_state = AsyncMock()
+        await editor.failed(RuntimeError('Error: Fill or stroke preview readback mismatch'))
+        self.assertIn('读回值不符', editor.message)
+        for message in (editor.message, '预览回滚结果待核对'):
+            editor.message = message
+            for action in ('gradient.update', 'gradient.apply'):
+                with self.assertLogs(level='WARNING'):
+                    await editor.dispatch_window_event(window, {'type': action}, None)
+                self.assertEqual((editor.phase, editor.message), ('error', message))
+                editor.send_state.assert_awaited_with(ack=True)
+        editor.flush_draft.assert_awaited_once()
+        await editor.dispatch_window_event(window, {'type': 'gradient.cancel'}, None)
+        self.assertEqual(editor.phase, 'closed')
 
     async def test_slow_gradient_frame_keeps_pending_view_and_next_edit(self):
         editor = GradientEditor(SimpleNamespace())

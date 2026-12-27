@@ -195,11 +195,14 @@ static constexpr int shapeModeTipBase=25+perceptual::wheelCount;
 static constexpr int shapeEyedropTip=shapeModeTipBase+1;
 static constexpr int shapeGradientEditorTip=shapeEyedropTip+1;
 static constexpr int shapeGradientConfirmTip=shapeGradientEditorTip+1;
-static constexpr int shapeTipCount=shapeGradientConfirmTip+1;
+static constexpr int shapeFillEyeTip=shapeGradientConfirmTip+1;
+static constexpr int shapeStrokeEyeTip=shapeFillEyeTip+1;
+static constexpr int shapeTipCount=shapeStrokeEyeTip+1;
+static constexpr float shapeChannelWidth=6*figmaDisplayIconWidth;
 static std::array<RECT,shapeTipCount> shapeTipRows{};
 static const char* shapeTipNames[shapeTipCount]={"填充","描边","纯色","渐变","图案","无填充／无描边","描边宽度：双击输入","复制当前Hex颜色","黑色","白色","交换填充与描边","复制形状填充与描边","粘贴到当前选中的形状图层","羽化：双击数值输入","密度：双击数值输入",
     "","","","","","","","切换渐变插值：感知／线性／经典",perceptualPickerTips[0],perceptualPickerTips[1],
-    perceptualPickerTips[2],perceptualPickerTips[3],perceptualPickerTips[4],perceptualPickerTips[5],"","屏幕取色","打开渐变画布编辑","确认当前调整并打开渐变画布编辑"};
+    perceptualPickerTips[2],perceptualPickerTips[3],perceptualPickerTips[4],perceptualPickerTips[5],"","屏幕取色","打开渐变画布编辑","确认当前调整并打开渐变画布编辑","关闭填充","关闭描边"};
 static void shapeItemTip(int index,bool allowHover=true) {
     const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();shapeTipRows[index]={LONG(a.x),LONG(a.y),LONG(b.x),LONG(b.y)};
     if(allowHover && ImGui::IsItemHovered() && !ImGui::IsItemActive())shapeTipCandidate=200+index;
@@ -842,7 +845,7 @@ static void drawShapeModeSwitch(const RECT& row) {
     const float y=std::round(pieCenter.y+(channelHeight-height*rows)*.5f);
     if(shapeEditor.vector && shapeAutoExpanded && !IsRectEmpty(&holdRows[2])){
         const float gap=menuPanelGap*scale;
-        const float channelWidth=4*figmaDisplayIconWidth*scale;
+        const float channelWidth=shapeChannelWidth*scale;
         const float outerWidth=std::max(channelWidth,width);
         const float overhang=outerWidth-width;
         const float channelTop=y-(menuCompactGap+figmaDisplayWidgetHeight)*scale;
@@ -1444,21 +1447,31 @@ static void drawShapeEditor(const RECT& anchor) {
     drawShapeModeSwitch(anchor);
     if(shapeEditor.ready() && shapeEditor.vector && !shapeEditor.batchMask && !IsRectEmpty(&shapeModeBounds)){
         const auto saved=ImGui::GetCursorScreenPos();
-        const float width=4*figmaDisplayIconWidth*scale, height=figmaDisplayWidgetHeight*scale;
+        const float width=shapeChannelWidth*scale,height=figmaDisplayWidgetHeight*scale;
         const float left=shapePanelRight?shapeModeBounds.right-width:float(shapeModeBounds.left);
         const float top=std::round(shapeModeBounds.top-menuCompactGap*scale-height);
         ImGui::SetCursorScreenPos({left,top});
         ImGui::BeginDisabled(pieAnimating || (shapeEyedropActive && !shapeCanvasSample) || gradientLaunching);
-        int action=shapeEditor.channel;
+        const bool fillOn=shapeEditor.draft.at("fill").at("enabled");
+        const bool strokeOn=shapeEditor.draft.at("stroke").at("enabled");
+        shapeTipNames[shapeFillEyeTip]=fillOn?"关闭填充":"开启填充";
+        shapeTipNames[shapeStrokeEyeTip]=strokeOn?"关闭描边":"开启描边";
+        int action=2*shapeEditor.channel;
         const bool sample=shapeEditor.current().at("kind")!="pattern" && !shapeEditor.nativePaint() &&
             !shapeEditor.gradients[shapeEditor.channel].editingOpacity();
-        if(shapeSegment("shape-channel",{"填充","描边","吸管","交换"},action,width,false,{11,12,34,18},-1,
-                        {true,true,sample,true},{0,1,shapeEyedropTip,10},true)){
-            if(action<2){
-                if(shapeEditor.channel!=action){gradientOffered=false;shapeEditor.hexKey.clear();}
-                shapeEditor.channel=action;shapeEditor.stop=0;shapeEditor.gradientDragging=false;
+        if(shapeSegment("shape-channel",{"填充","填充开关","描边","描边开关","吸管","交换"},action,width,false,
+                        {11,fillOn?123:124,12,strokeOn?123:124,34,18},-1,{true,true,true,true,sample,true},
+                        {0,shapeFillEyeTip,1,shapeStrokeEyeTip,shapeEyedropTip,10},true)){
+            if(action==1 || action==3){
+                // Only change visibility. Keep the active channel, stops, stroke width and mask intact.
+                auto& paint=shapeEditor.draft.at(action==1?"fill":"stroke");
+                paint["enabled"]=!(action==1?fillOn:strokeOn);
+                shapeEditor.changed();
+            }else if(action==0 || action==2){
+                if(shapeEditor.channel!=action/2){gradientOffered=false;shapeEditor.hexKey.clear();}
+                shapeEditor.channel=action/2;shapeEditor.stop=0;shapeEditor.gradientDragging=false;
                 shapeHoverMode=shapePaintIndex(shapeEditor.current().at("kind"));shapePanelOpen=true;shapeExpansion={};
-            }else if(action==2){
+            }else if(action==4){
                 if(!beginShapeEyedrop())notice="无法开始屏幕取色，请保持菜单在前台";
             }else{
                 const double widthValue=shapeEditor.draft["stroke"].value("width",1.);

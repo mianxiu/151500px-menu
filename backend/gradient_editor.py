@@ -199,6 +199,10 @@ class OverlayStack:
     def validate(self, rows, index, draft, base):
         rows=checked_effect_stack(rows,len(self.slots))
         for row in rows:
+            # Older windows/drafts can submit fractional layer-effect opacity.
+            # Normalize the edit before preview and commit, never the source.
+            if row['opacity']!=self.original[row['source']]['opacity']:
+                row['opacity']=int(row['opacity']+0.5)
             if 'name' in row:
                 if not self.names:raise ValueError('当前插件不支持渐变叠加命名')
                 if row['name']==self.names[row['source']]:del row['name']
@@ -1043,9 +1047,12 @@ class GradientEditor:
                 logging.info('Gradient numeric update: input_ms=%d dispatch_ms=%.1f',
                              numeric_ms, (time.perf_counter() - started) * 1000)
         except (RuntimeError, ValueError, OSError) as error:
-            self.message = str(error)
-            if action != 'gradient.update' and self.phase not in ('closing','applying','closed'):
-                self.phase = 'error'
+            # A drag frame or Apply can already be in the pipe when the preview
+            # fails. Acknowledge it without replacing the host's failure reason.
+            if not (self.phase == 'error' and self.message and action in ('gradient.update','gradient.apply')):
+                self.message = str(error)
+                if action != 'gradient.update' and self.phase not in ('closing','applying','closed'):
+                    self.phase = 'error'
             logging.warning('Gradient window action %s refused: %s', action, error)
         await self.send_state(ack=True)
         return view_task
@@ -1962,6 +1969,9 @@ class GradientEditor:
     async def failed(self, error):
         self.phase = 'error'
         self.message = str(error)
+        if (not getattr(error, 'result_unknown', False) and
+                self.message in ('Fill or stroke preview readback mismatch', 'Error: Fill or stroke preview readback mismatch')):
+            self.message = '填充或描边预览与 Photoshop 读回值不符，按 Esc 退出'
         await self.flush_draft()
 
     async def close(self):

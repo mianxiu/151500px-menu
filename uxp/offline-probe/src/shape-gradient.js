@@ -668,10 +668,14 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         // Compare every requested style property, without requiring native
         // metadata to match a descriptor that has never existed in the file.
         if(row.name!==undefined && got.gradient.name!==row.name)throw Error('渐变叠加名称读回不符');
-        if(cached.creating)return got.present===true && got.showInDialog===true &&
-          got.enabled===item.enabled && got.mode._value===item.mode._value &&
-          Math.abs(got.opacity._value-item.opacity._value)<.001;
-        return protectedEffect({gradientFill:item})===protectedEffect({gradientFill:got});
+        if(got.enabled!==item.enabled)throw Error('第'+(pos+1)+'条渐变叠加开关读回不符');
+        if(got.mode._value!==item.mode._value)throw Error('第'+(pos+1)+'条渐变叠加混合模式读回不符');
+        if(Math.abs(got.opacity._value-item.opacity._value)>=.001)
+          throw Error('第'+(pos+1)+'条渐变叠加不透明度读回不符（'+item.opacity._value+'% → '+got.opacity._value+'%）');
+        if(cached.creating)return got.present===true && got.showInDialog===true;
+        if(protectedEffect({gradientFill:item})!==protectedEffect({gradientFill:got}))
+          throw Error('第'+(pos+1)+'条渐变叠加保留属性读回不符');
+        return true;
       });
     }};
   }
@@ -1642,6 +1646,9 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           // Paint validation needs fresh identity/type/ancestor locks, not
           // sibling adjacency and sort capabilities on every color frame.
           const context=selectionContext(true);
+          // A compact Caps request can become a full gradient edit after
+          // opening. Validate the fields supplied by this particular frame.
+          const frameDetails=details || extendedPaint(params);
           let actual,observedRaw;
           if(readback){
             // The setter batch already returned fresh descriptors. Decode just
@@ -1656,15 +1663,16 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
             if(!observedRaw || observedRaw.strokeMissing)throw Error('Fill or stroke preview readback mismatch (missing descriptor)');
             const {fill,stroke}=decodePaint(doc,observedRaw);
             actual={available:true,vector:observedRaw.vector,
-              fill:details?gradientDetail(fill,observedRaw.fill):fill,
-              stroke:details?gradientDetail(stroke,observedRaw.stroke.strokeStyleContent):stroke};
+              fill:frameDetails?gradientDetail(fill,observedRaw.fill):fill,
+              stroke:frameDetails?gradientDetail(stroke,observedRaw.stroke.strokeStyleContent):stroke};
           }else{
-            actual=await observe(context,true,before,null,details);
+            actual=await observe(context,true,before,null,frameDetails);
             observedRaw=cache?.raw;
           }
-          if(!target() || !actual.available || actual.vector!==before.vector || !samePaint(actual.fill,params.fill) ||
-            !strokeMatches(actual.stroke) || Math.abs(actual.stroke.width-params.stroke.width)>.01)
-            throw Error('Fill or stroke preview readback mismatch');
+          if(!target() || !actual.available || actual.vector!==before.vector)throw Error('形状预览目标或矢量属性读回不符');
+          if(!samePaint(actual.fill,params.fill))throw Error('填充预览颜色或参数读回不符');
+          if(!strokeMatches(actual.stroke))throw Error('描边预览颜色或参数读回不符');
+          if(Math.abs(actual.stroke.width-params.stroke.width)>.01)throw Error('描边预览宽度读回不符');
           appliedPaint=clone(params);liveColors=actual;appliedRaw=observedRaw;appliedRawKey=rawKey(appliedRaw);paintTouched=true;
         }
         return {fill:liveColors.fill,stroke:liveColors.stroke,changed:next.paintChanged,receipt};
@@ -1726,7 +1734,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           if(params.mask.density!==anchor.vectorMaskDensity)anchor.vectorMaskDensity=params.mask.density;
         }
         await stage('verify-final');
-        const after=await observe(selectionContext(true),true,preview?before:null,null,details);
+        const after=await observe(selectionContext(true),true,preview?before:null,null,details || extendedPaint(params));
         const wantedMask=params.mask || before.mask;
         if(wantedMask && (!after.mask || Math.abs(after.mask.feather-wantedMask.feather)>.01 ||
           Math.abs(after.mask.density-wantedMask.density)>100/255+.001))throw Error('矢量蒙版羽化／密度读回不符，已回滚');

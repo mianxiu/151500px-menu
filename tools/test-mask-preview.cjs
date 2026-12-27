@@ -157,6 +157,28 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
 }
 async function main(){
  let count=0;
+ // A simple Caps request can acquire detailed gradient fields on a later
+ // frame. Both the in-batch and separate readbacks must honor that frame.
+ for(const sync of [false,true])for(const finish of ['cancel','commit']){
+   const f=await fixture(false,true,!sync,false,true,'fractional-angle'),original=f.raw();
+   const frames=['preview','preview',finish].map((phase,i)=>f.packet(i+1,phase,f.request.paint.mask));
+   for(const key of ['options','opacity_stops'])delete f.request.paint.fill[key];
+   f.request.paint.fill.stops=f.request.paint.fill.stops.map(({rgb,location})=>({rgb,location}));
+   for(const [i,frame] of frames.entries()){
+     frame.paint.fill.stops[0].location=983;
+     frame.paint.fill.options.angle=i===0?73:73.82;
+   }
+   const result=await f.api.setLabel({...f.request,...(sync?{gradient_view_v1:true}:{})},
+     {gradientView:sync,read:async()=>frames.shift()});
+   assert.equal(result.verified,true);
+   if(finish==='cancel')assert.deepEqual(original,f.raw());
+   else {
+     assert.equal(f.raw().fill.angle._value,73.82);
+     assert.equal(f.raw().fill.gradient.colors[0].location,983);
+   }
+   assert.deepEqual(f.raw().stroke,original.stroke);
+   count++;
+ }
  for(const finish of ['cancel','commit']){
    const f=await fixture(false,true,false,false,true,'fractional-angle'),original=f.raw();
    const frames=['preview','preview',finish].map((phase,i)=>f.packet(i+1,phase,f.request.paint.mask));

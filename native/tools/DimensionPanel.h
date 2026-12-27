@@ -2022,25 +2022,16 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             }
         }
     }
-    MenuControls::fieldLabel("图层组名",lw);
-    if(MenuControls::input("##dim-group-name","唯一标注组名",dimensionGroupNameBuf,sizeof(dimensionGroupNameBuf),MenuControls::Emphasis::Neutral,fw)){
-        dimensionModel.groupName=dimensionGroupNameBuf[0]?std::string(dimensionGroupNameBuf):dimensionModel.suggestUniqueGroupName();
-        dimensionModel.groupNameUserEdited=dimensionGroupNameBuf[0]!=0;
-        dimensionMarkChanged();
-    }
-    if(ImGui::IsItemDeactivatedAfterEdit()){
-        dimensionModel.groupName=dimensionGroupNameBuf[0]?std::string(dimensionGroupNameBuf):dimensionModel.suggestUniqueGroupName();
-        dimensionModel.groupNameUserEdited=dimensionGroupNameBuf[0]!=0;
-        dimensionMarkChanged();
-    }
     if(!dimensionModel.groupUid.empty()){
         const std::string shortUid=dimensionModel.groupUid.size()>8
             ?dimensionModel.groupUid.substr(dimensionModel.groupUid.size()-8)
             :dimensionModel.groupUid;
-        const std::string uidHint="组标识 #"+shortUid
+        const std::string uidHint="自动唯一组名 #"+shortUid
             +(dimensionEditingGroupId>0?" · 原位更新":(style.placeInSizeGroup?" · 写入至 SIZE 组":" · 顶层新建"));
         requireText(uidHint);
         MenuControls::detailLine(uidHint.c_str(),scale);
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip(dimensionModel.groupName.c_str(),scale);
     }
     ImGui::BeginDisabled(dimensionEditingGroupId>0);
     if(MenuControls::check("放入 SIZE 组",style.placeInSizeGroup)){dimensionMarkChanged();}

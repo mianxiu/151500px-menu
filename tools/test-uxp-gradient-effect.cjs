@@ -98,6 +98,8 @@ function fixture(historyIds=[88,89,90]) {
     assert.ok(suspended);
     const originalEffects=native.layerEffects;
     events.push('set');native.layerEffects=clone(d.to);
+    if(flags.roundOverlayOpacity)for(const item of native.layerEffects.gradientFillMulti)
+      item.opacity._value=Math.round(item.opacity._value);
     if(flags.readShadow)flags.readShadow(native.layerEffects.dropShadow);
     if(flags.siblingChanged)native.layerEffects.gradientFillMulti[1].opacity._value=17;
     if(flags.deriveVisibility)native.layerFXVisible=native.layerEffects.gradientFill.enabled;
@@ -410,6 +412,27 @@ async function main() {
       assert.equal(f.native().layerEffects.gradientFillMulti.length,2);
     }else{
       await assert.rejects(apply,/保留样式读回不符/);
+      assert.deepEqual(f.events,['suspend','set','rollback']);
+      assert.deepEqual(f.native(),before);
+    }
+  }
+  for(const opacity of [92,92.25]){
+    const f=fixture(),obs=await f.labels.observeEffectGradient(f.target,true);
+    const before=clone(f.native()),base=obs.stack[0],gradient=clone(obs.gradient);
+    gradient.options.angle=-.48;
+    const stack=[{...base,mode:'linearBurn',opacity},base,base,{...base,gradient},base];
+    f.flags.roundOverlayOpacity=true;
+    const write=f.write(obs,obs.gradient,{effect_gradient:{revision:obs.revision,gradient:obs.gradient,stack}});
+    if(opacity===92){
+      await write;
+      const state=await f.labels.observeEffectGradient(f.target,true);
+      assert.equal(state.stack.length,5);
+      assert.equal(state.stack[0].mode,'linearBurn');
+      assert.equal(state.stack[0].opacity,92);
+      assert.equal(state.overlays[3].options.angle,-.48);
+      assert.deepEqual(f.native().layerEffects.dropShadow,before.layerEffects.dropShadow);
+    }else{
+      await assert.rejects(write,/第1条渐变叠加不透明度读回不符/);
       assert.deepEqual(f.events,['suspend','set','rollback']);
       assert.deepEqual(f.native(),before);
     }

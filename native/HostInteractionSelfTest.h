@@ -3671,8 +3671,8 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         throw std::runtime_error("Shape editor did not render through production window path");
     if(shapeTipRows[8].top!=shapeTipRows[9].top || shapeTipRows[8].right!=shapeTipRows[9].left)
         throw std::runtime_error("Black and white swatches no longer share their own row");
-    const int channels[]={0,1,shapeEyedropTip,10};
-    for(int i=0;i<4;++i){
+    const int channels[]={0,shapeFillEyeTip,1,shapeStrokeEyeTip,shapeEyedropTip,10};
+    for(size_t i=0;i<std::size(channels);++i){
         const RECT r=shapeTipRows[channels[i]];
         if(IsRectEmpty(&r) || r.top!=shapeTipRows[0].top || r.right-r.left>figmaDisplayIconWidth*scale+1 ||
            (i && std::abs(r.left-shapeTipRows[channels[i-1]].right)>1))
@@ -3687,6 +3687,22 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         io.AddMouseViewportEvent(ImGui::GetMainViewport()->ID);io.AddMousePosEvent((r.left+r.right)*.5f,(r.top+r.bottom)*.5f);
         io.AddMouseButtonEvent(ImGuiMouseButton_Left,true);numberFrame(ImGuiKey_None,false);
         io.AddMouseButtonEvent(ImGuiMouseButton_Left,false);numberFrame(ImGuiKey_None,false);};
+    {
+        Json expected=beforePaintDraft;
+        const RECT toolbar=shapeEditor.channelBounds;
+        size_t frames=beforePaintEvents;
+        for(int tip:{shapeFillEyeTip,shapeStrokeEyeTip,shapeFillEyeTip,shapeStrokeEyeTip}){
+            auto& paint=expected.at(tip==shapeFillEyeTip?"fill":"stroke");
+            paint["enabled"]=!paint.at("enabled").get<bool>();
+            clickPaintChoice(tip);
+            if(shapeEditor.channel!=0 || shapeEditor.draft!=expected || !EqualRect(&toolbar,&shapeEditor.channelBounds) ||
+               testedActions.size()!=shapeCount || testedMaskEvents.size()!=++frames ||
+               testedMaskEvents.back().at("action")!="mask.preview.update" || testedMaskEvents.back().at("params")!=expected)
+                throw std::runtime_error("Paint visibility changed another channel, moved the toolbar or committed early");
+        }
+        if(shapeEditor.dirty)throw std::runtime_error("Toggling paint twice did not restore the draft");
+        testedMaskEvents.resize(beforePaintEvents);shapeEditor.prepare(shapeFixture);numberFrame(ImGuiKey_None,false);
+    }
     clickPaintChoice(5);
     if(shapeEditor.current().value("enabled",true) || shapeEditor.current()["rgb"]!=beforePaintDraft["fill"]["rgb"] ||
        shapeEditor.draft["stroke"]!=beforePaintDraft["stroke"] || testedActions.size()!=shapeCount)
@@ -4203,7 +4219,8 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         const auto actions=testedActions.size(),events=testedMaskEvents.size();const auto draft=shapeEditor.draft;
         pointer(x,y);
         if(!shapePanelOpen || shapeHoverMode!=kind || shapeEditor.channel || IsRectEmpty(&shapeEditor.bounds) ||
-           !IsRectEmpty(&shapeEditor.maskBounds) || shapeTipRows[2].right || shapeTipRows[3].right || shapeTipRows[4].right)
+           !IsRectEmpty(&shapeEditor.maskBounds) || shapeTipRows[2].right || shapeTipRows[3].right || shapeTipRows[4].right ||
+           shapeTipRows[shapeFillEyeTip].right || shapeTipRows[shapeStrokeEyeTip].right)
             throw std::runtime_error("Plain paint did not open its own editor or exposed other paint controls");
         pointer(x,y+menuControlHeight*scale);pointer(x,y);
         if(shapePanelOpen || shapeEditor.draft!=draft || testedActions.size()!=actions || testedMaskEvents.size()!=events)
