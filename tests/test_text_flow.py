@@ -16,6 +16,57 @@ def sample(text):
 
 
 class TextFlowTests(unittest.TestCase):
+    def test_word_can_move_to_a_wider_frame_without_losing_the_prefix(self):
+        story = sample("第一行 nextword")
+        frames = [Frame(0, 0, 40, 2), Frame(50, 0, 20, 1), Frame(80, 0, 80, 1)]
+        result = layout(story, frames, fixed_width)
+        self.assertEqual([(f["start"], f["end"]) for f in result["frames"]], [(0, 4), (4, 4), (4, 12)])
+        self.assertIsNone(result["overflow"])
+        with self.assertRaisesRegex(ValueError, "长词"):
+            layout(story, frames[:2], fixed_width)
+
+    def test_reflow_between_different_widths_keeps_source_and_empty_frames(self):
+        story = sample("一二三四五六七八九")
+        frames = [Frame(5, 7, 30, 1), Frame(70, 10, 20, 2), Frame(0, 80, 60, 1)]
+        result = layout(story, frames, fixed_width)
+        self.assertEqual([(f["start"], f["end"]) for f in result["frames"]], [(0, 3), (3, 7), (7, 9)])
+        self.assertEqual([r["value"] for r in result["frames"][1]["runs"]], ["四五", "六七"])
+        self.assertEqual(read_source(store_source(story, frames)), (story, frames))
+        story["paragraphs"] = {"0": {"together": True}}
+        result = layout(story, [*frames, Frame(20, 120, 90, 1)], fixed_width)
+        self.assertEqual([f["end"] for f in result["frames"]], [0, 0, 0, 9])
+        self.assertIsNone(result["overflow"])
+
+    def test_color_split_preserves_kerning_and_reuses_only_local_measurements(self):
+        story = sample("AV\rAV")
+        story["ranges"] = [{"from": 1, "to": 2, "style": "red"}, {"from": 4, "to": 5, "style": "red"}]
+        calls = []
+
+        def measure(text, style):
+            calls.append(text)
+            return 17 if text == "AV" else 10
+
+        result = layout(story, [Frame(1, 3, 17, 2)], measure)
+        self.assertEqual([run["x"] for run in result["frames"][0]["runs"]], [1, 8, 1, 8])
+        self.assertEqual(calls.count("AV"), 1)
+        with self.assertRaises(ValueError):
+            layout(story, [Frame(1, 3, 17, 2)], fixed_width)
+
+    def test_skips_frame_too_narrow_for_tab_and_keeps_utf16_overflow(self):
+        story = sample("😀\tA\r一二三四")
+        story["tabs"] = [[30, "right"]]
+        result = layout(story, [Frame(0, 0, 20, 2), Frame(0, 40, 30, 1)], fixed_width)
+        self.assertEqual(result["frames"][0]["runs"], [])
+        self.assertEqual(result["overflow"], 5)
+        self.assertEqual(result["frames"][1]["runs"][-1]["x"], 20)
+
+    def test_invalid_dimensions_and_bad_measures_are_rejected(self):
+        for f in [Frame(0, 0, float("nan"), 2), Frame(0, 0, 50, 1.5), Frame(0, 0, 30, True)]:
+            with self.subTest(frame=f), self.assertRaises(ValueError):
+                layout(sample("abc"), [f], fixed_width)
+        with self.assertRaises(ValueError):
+            layout(sample("abc"), [Frame(0, 0, 30, 1)], lambda *_: float("inf"))
+
     def test_source_round_trip_is_independent_of_rendered_layers(self):
         story = sample("A & B <主题> 😀\t12")
         frames = [Frame(5, 9, 210, 4)]

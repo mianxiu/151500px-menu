@@ -16,7 +16,8 @@ const folder={async getEntry(name){if(!files.has(name))throw Error('missing');re
   async delete(){if(name===failOnce){failOnce=null;throw Error('held open');}deleted.push(name);files.delete(name);}
 };}};
 const ctx={console,session,Date:class extends Date {static now(){return now;}},token:'token',nativeSelection:false,menuRefreshId:'',contextGeneration:0,
-  running:false,activeExecution:null,pendingResponse:null,completedReceipts:[],labels:{isShapeTool:()=>true},
+  navigationOnly:()=>false,rotationHandoff:()=>false,groupBurstUntil:0,groupObservation:null,
+  running:false,drainWake(){},activeExecution:null,pendingResponse:null,completedReceipts:[],labels:{isShapeTool:()=>true},
   readCommand:async()=>blockingCommand,record:async(f,n,v)=>{files.set(n,v);},setTimeout(fn,delay){assert.equal(delay,0);timers.push(fn);}};
 vm.createContext(ctx);vm.runInContext(body+';this.finish=finishResponse;this.prepare=rememberCompletion;this.schedule=scheduleCompletionWork;',ctx);
 async function complete(id,unknown=false){

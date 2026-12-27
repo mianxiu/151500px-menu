@@ -68,6 +68,7 @@ static void contextItems() {
     }
     if (panelKind==1) {
         colorGrid();ImGui::Separator();
+        if (ImGui::MenuItem("尺寸标注…",nullptr,false,canExecute())) {pinned=true;pieReady=false;menuTools.open("dimension");}
         if (ImGui::BeginMenu("图层操作")) {
             for (int i=0;i<4;++i) if (ImGui::MenuItem(rowLabel(i),nullptr,false,rowEnabled(i))) send(rowAction(i));
             ImGui::EndMenu();
@@ -83,6 +84,7 @@ static void contextItems() {
         for (int i=2;i<4;++i) if (ImGui::MenuItem(rowLabel(i),nullptr,false,rowEnabled(i))) send(rowAction(i));
         ImGui::EndMenu();
     }
+    if (panelKind==2 && canExecute() && ImGui::MenuItem("尺寸标注…")) {pinned=true;pieReady=false;menuTools.open("dimension");}
     if (panelKind==2 && capsReady && layerAware && layerCount==1 && !layerBackground &&
         ImGui::MenuItem("编辑叠加渐变…",nullptr,false,capsEnabled(2))) send("gradient.effect.open");
     if (gradientMapMenuTarget() && ImGui::MenuItem(gradientMapMenuLabel)) send("gradient.map.open");
@@ -273,7 +275,7 @@ static const char* actionTipText(int action) {
     if(action>=recentActionBase && action<recentActionBase+int(recentTips.size()) && panelKind==4)return recentTips[action-recentActionBase].c_str();
     if(action>=40 && action<40+capsBottomCount() && !showHeldShortcuts())return nullptr;
     if(action>=40 && action<40+int(capsRows.size()))return capsLabels[action-40];
-    if(action>=32 && action<39)return quickLabels[action-32];
+    if(action>=32 && action<32+int(quickLabels.size()))return quickLabels[action-32];
     if(action>=4 && action<4+labelCount)return labelColors[action-4].name;
     if(action==0)return panelKind==4?"打开新建文档窗口":layerAware && layerKind!=3?"选择同一父组中的相邻图层":"选择当前组内的图层";
     if(action==2)return "将所选图层移到顶部";
@@ -317,7 +319,7 @@ static bool tipGapAt(int action,POINT cursor) {
     if(!PtInRect(&group,cursor))return false;
     // Retain through spacing only, never through disabled buttons or centre.
     for(int i=0;i<int(capsRows.size());++i)if(PtInRect(&capsRows[i],cursor))return capsEnabled(i) && capsDividerAt(i,cursor);
-    for(int i=0;i<7;++i)if(PtInRect(&quickRows[i],cursor))return quickEnabled(i) && quickDividerAt(i,cursor);
+    for(int i=0;i<int(quickRows.size());++i)if(PtInRect(&quickRows[i],cursor))return quickEnabled(i) && quickDividerAt(i,cursor);
     for(int i:{2,3})if(PtInRect(&holdRows[i],cursor))return rowEnabled(i) && std::abs(cursor.x-pieCenter.x)<scale;
     for(auto r:recentRows)if(PtInRect(&r,cursor))return false;
     return true;
@@ -399,7 +401,7 @@ static ImVec4 actionTipBounds(int action) {
         for(auto r:quickRows)if(tipOverlaps(tip,r,2*scale))return false;
         for(auto r:shapeToolRows)if(tipOverlaps(tip,r,2*scale))return false;
         if(tipOverlaps(tip,toolRow,2*scale) || tipOverlaps(tip,tableToolRow,2*scale) || tipOverlaps(tip,newTextToolRow,2*scale) ||
-           tipOverlaps(tip,gradientMapToolRow,2*scale) || tipOverlaps(tip,gradientStyleGroup,2*scale))return false;
+           tipOverlaps(tip,dimensionToolRow,2*scale) || tipOverlaps(tip,gradientMapToolRow,2*scale) || tipOverlaps(tip,gradientStyleGroup,2*scale))return false;
         for(auto r:recentRows)if(tipOverlaps(tip,r,2*scale))return false;
         if(tipOverlaps(tip,shapeModeBounds,2*scale) || tipOverlaps(tip,shapeEditor.channelBounds,2*scale))return false;
         if(tipOverlaps(tip,shapeEditor.maskBounds,2*scale))return false;
@@ -511,27 +513,32 @@ static void quickIcon(int index,ImVec2 at,bool enabled,ImU32 surface) {
     if(index==4) {
         drawFigmaMenuIcon(d,1,at,menuIconContent*scale,color,surface);
     } else {
-        drawStyledMenuIcon(d,index,at,menuIconContent*scale,color,surface);
+        drawStyledMenuIcon(d,index==collapseQuickIndex?129:index,at,menuIconContent*scale,color,surface);
     }
 }
+// The eighth capability occupies the last cell beside Group. Adjustment
+// actions keep their protocol indices and their original lower row.
+static int quickColumns(int group) {return group || panelKind==2?menuQuickGroupMaxCount:3;}
+static int quickIndexAt(int group,int column) {return group?3+column:column==3?collapseQuickIndex:column;}
 static void drawQuickGroups(int selected,float fac) {
     if(panelKind==4 || panelKind==3 || !layerAware)return;
     auto* d=ImGui::GetWindowDrawList();
     for(int group=0;group<2;++group) {
-        const int first=group?3:0,count=group?menuQuickGroupMaxCount:3;
+        const int count=quickColumns(group);
         const float cell=figmaDisplayIconWidth*scale,height=figmaDisplayWidgetHeight*scale;
         const ImVec2 a={pieCenter.x+menuQuickGroupOffset*scale,pieCenter.y+quickGroupY(group)*scale};
         const ImVec2 b={a.x+count*cell,a.y+height};
         const int begin=d->VtxBuffer.Size;
         MenuControls::surface(d,a,b,scale);
         for(int n=0;n<count;++n) {
-            const int i=first+n;const ImVec2 cellA={a.x+n*cell,a.y},cellB={cellA.x+cell,b.y};
+            const int i=quickIndexAt(group,n);const ImVec2 cellA={a.x+n*cell,a.y},cellB={cellA.x+cell,b.y};
             quickRows[i]={LONG(cellA.x),LONG(cellA.y),LONG(cellB.x),LONG(cellB.y)};
             const auto surface=MenuControls::quickSegment(d,cellA,cellB,n==0,n+1==count,selected==32+i,scale);
             quickIcon(i,{cellA.x+(cell-menuIconContent*scale)*.5f,cellA.y+(height-menuIconContent*scale)*.5f},quickEnabled(i),surface);
             if(pinned && !pieAnimating && quickEnabled(i) && !holdFinished) {
-                ImGui::SetCursorScreenPos(cellA);ImGui::PushID(400+i);
-                if(ImGui::InvisibleButton("##quick-layer",{cell,height})){holdFinished=true;send(quickActions[i]);}
+                const float leftInset=n?scale:0,rightInset=n+1<count?scale:0;
+                ImGui::SetCursorScreenPos({cellA.x+leftInset,cellA.y});ImGui::PushID(400+i);
+                if(ImGui::InvisibleButton("##quick-layer",{cell-leftInset-rightInset,height})){holdFinished=true;send(quickActions[i]);}
                 ImGui::PopID();
             }
         }
@@ -637,7 +644,7 @@ static void drawCapsBar() {
     ImGui::SetCursorScreenPos(savedCursor);
 }
 static void drawToolBar() {
-    toolRow={};tableToolRow={};newTextToolRow={};
+    toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};
     if(panelKind==3 || panelKind==4)return;
     const float h=menuControlHeight*scale;
     auto* draw=ImGui::GetWindowDrawList();POINT cursor{};GetCursorPos(&cursor);
@@ -687,9 +694,17 @@ static void drawToolBar() {
         row(gradientStyleRow,"渐变","##gradient-style",openGradientStyle,top,true,14,true,"图层样式");
     }
     if(panelKind==1){
-        const auto top=holdRows[0].top-(toolRow.right?LONG(std::ceil(h+menuCompactGap*scale)):0);
+        const LONG step=LONG(std::ceil(h+menuCompactGap*scale));
+        const auto top=holdRows[0].top-(toolRow.right?step:0);
         row(tableToolRow,"表格","##canvas-table-tool",[]{menuTools.open("table");},top,canExecute(),86);
-        row(newTextToolRow,"新建文字","##canvas-new-text",[]{menuTools.open("new-text");},top-LONG(std::ceil(h+menuCompactGap*scale)),canExecute(),0);
+        row(newTextToolRow,"新建文字","##canvas-new-text",[]{menuTools.open("new-text");},top-step,canExecute(),0);
+        row(dimensionToolRow,"尺寸标注","##canvas-dimension-tool",[]{menuTools.open("dimension");},top-2*step,canExecute(),128);
+    }else if(panelKind==2 && layerAware){
+        const LONG step=LONG(std::ceil(h+menuCompactGap*scale));
+        LONG top=holdRows[0].top;
+        if(!IsRectEmpty(&toolRow) || !IsRectEmpty(&gradientMapToolRow))top-=step;
+        if(!IsRectEmpty(&gradientStyleGroup))top=gradientStyleGroup.top-step;
+        row(dimensionToolRow,"尺寸标注","##layers-dimension-tool",[]{menuTools.open("dimension");},top,canExecute(),128,true);
     }
 }
 static void drawPie() {
@@ -701,7 +716,7 @@ static void drawPie() {
     if(panelKind==4)pieCenter.x=pos.x+270*scale;
     if(pieAnchorX>=0)pieCenter.x=pos.x+pieAnchorX;
     if(clipboardChoice.waiting || clipboardChoice.active){
-        holdRows={};labelRows={};capsRows={};quickRows={};toolRow={};tableToolRow={};newTextToolRow={};pieReady=false;pieAnimating=false;
+        holdRows={};labelRows={};capsRows={};quickRows={};toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};pieReady=false;pieAnimating=false;
         pieFrameOpacity=clipboardChoice.active && IsWindowVisible(window) && !holdFinished?1.f:0.f;
         if(clipboardChoice.active)clipboardChoice.draw(pieCenter,scale,canExecute() && taskRecovery.empty() && !holdFinished);
         return;
@@ -720,7 +735,7 @@ static void drawPie() {
         return;
     }
     if(menuToolsVisible()) {
-        holdRows={};labelRows={};capsRows={};quickRows={};toolRow={};tableToolRow={};newTextToolRow={};pieReady=false;
+        holdRows={};labelRows={};capsRows={};quickRows={};toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};pieReady=false;
         const bool localEditing=allowed || (capable && showingTextProof());
         const HWND foreground=GetForegroundWindow(),owner=GetWindow(window,GW_OWNER);
         DWORD foregroundPid=0;
@@ -790,13 +805,14 @@ static void drawPie() {
     if(editing){holdRows={};labelRows={};quickRows={};capsRows={};}
     drawRecentPresets();
     // Build final hit rectangles before sampling, independent of animation.
-    if(!editing && panelKind!=4 && panelKind!=3 && layerAware)for(int i=0;i<7;++i){int group=i>=3,n=group?i-3:i;
+    if(!editing && panelKind!=4 && panelKind!=3 && layerAware)for(int group=0;group<2;++group)for(int n=0;n<quickColumns(group);++n){
+        const int i=quickIndexAt(group,n);
         float x=pieCenter.x+(menuQuickGroupOffset+figmaDisplayIconWidth*n)*scale,y=pieCenter.y+quickGroupY(group)*scale;
         quickRows[i]={LONG(x),LONG(y),LONG(x+figmaDisplayIconWidth*scale),LONG(y+figmaDisplayWidgetHeight*scale)};}
     if(!editing){
         drawCapsBar();
         drawToolBar();
-    }else {toolRow={};tableToolRow={};newTextToolRow={};}
+    }else {toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};}
     POINT cursor{};GetCursorPos(&cursor);
     if(!editing)drawShapeTools(cursor);
     if(window && shapeStyleReady && shapeToolsEnabled() && !editing && !pieAnimating && !holdFinished &&
@@ -804,7 +820,7 @@ static void drawPie() {
         SetPropW(window,canvasShapeProperty,window);
     int selected=holdActionAt(cursor);
     if(!preview.empty() && previewCapsHover>=0 && previewCapsHover<int(capsRows.size()) && capsEnabled(previewCapsHover))selected=40+previewCapsHover;
-    if(!preview.empty() && previewQuickHover>=0 && previewQuickHover<7 && quickEnabled(previewQuickHover))selected=32+previewQuickHover;
+    if(!preview.empty() && previewQuickHover>=0 && previewQuickHover<int(quickRows.size()) && quickEnabled(previewQuickHover))selected=32+previewQuickHover;
     if(!preview.empty() && previewRecentHover>=0 && previewRecentHover<int(recentRows.size()) && shownPresets[previewRecentHover].available)selected=recentActionBase+previewRecentHover;
     if(!preview.empty() && previewActionHover>=0 && previewActionHover<4 && rowVisible(previewActionHover) && rowEnabled(previewActionHover))selected=previewActionHover;
     pendingHit=selected;
@@ -897,6 +913,19 @@ static void drawPie() {
     if(!taskRecovery.empty())messages.push_back(taskRecovery);
     else if(taskHasResult && taskFailed)messages.push_back(taskStatus()+(!taskError.empty()?"\n"+taskError:""));
     else if(!interactionError.empty())messages.push_back(interactionError);
+    const bool syncWaiting=!editing && menuLayerSyncWaiting();
+    if(syncWaiting && messages.empty()){
+        if(menuSyncPhase=="failed"){
+            const std::string msg=menuSyncMessage.empty()?std::string("图层状态读取超时，可点下方重新读取"):menuSyncMessage;
+            requireText(msg);messages.push_back(msg);
+        }else if(menuSyncPhase=="retrying" || menuSyncPhase=="reading"){
+            const std::string msg=menuSyncMessage.empty()?std::string("正在同步 Photoshop 图层状态…"):menuSyncMessage;
+            requireText(msg);messages.push_back(msg);
+        }else if(menuOpenedAt && GetTickCount64()-menuOpenedAt>=350){
+            const std::string msg="正在读取 Photoshop 图层状态…";
+            requireText(msg);messages.push_back(msg);
+        }
+    }
     float clearFooter=pieCenter.y+116.f*scale;
     if(!editing){
         for(const RECT* group:{&holdRows[1],&capsRows[0],&capsRows[9],&capsRows[10]}){
@@ -905,6 +934,26 @@ static void drawPie() {
     }
     drawFooter(messages,clearFooter,panelKind==4,
         !editing && !inputFocused && panelKind!=3 && !taskBusy && !busyFeedback && !maskPreviewStarted && !gradientLaunching);
+    menuSyncRetryBounds={};
+    if(syncWaiting && menuSyncPhase=="failed" && menuSyncRetryable && !pieAnimating){
+        const char* retryLabel="重新读取 (R)";
+        requireText(retryLabel);
+        const float btnW=ImGui::CalcTextSize(retryLabel).x+2.f*figmaPadding*scale+12.f*scale;
+        const float btnH=menuShortcutHeight*scale;
+        const float baseY=footerBounds.w>0.f?footerBounds.w+4.f*scale:clearFooter+4.f*scale;
+        const float btnX=roundf(std::clamp(pieCenter.x-btnW*.5f,pos.x+8.f*scale,pos.x+size.x-btnW-8.f*scale));
+        const float btnY=roundf(std::min(baseY,pos.y+size.y-btnH-6.f*scale));
+        ImGui::SetCursorScreenPos({btnX,btnY});
+        const bool keyRetry=!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_R,false);
+        if(MenuControls::button(retryLabel,scale,true,btnH,btnW) || keyRetry){
+            menuSyncPhase="reading";
+            menuSyncMessage="正在重新读取 Photoshop 图层状态…";
+            menuSyncRetryable=false;
+            requireText(menuSyncMessage);
+            send("menu.context.retry");
+        }
+        menuSyncRetryBounds={LONG(btnX),LONG(btnY),LONG(std::ceil(btnX+btnW)),LONG(std::ceil(btnY+btnH))};
+    }
     const int tipAction=shapeEditor.ready() && shapeTipCandidate>=200?shapeTipCandidate:actionTipText(selected)?selected:-1;
     const bool ownEditorTip=tipAction>=200 && tipAction<200+shapeTipCount && shapeEditor.ready();
     const bool showTip=!pieAnimating && !holdFinished && !inputFocused && !ImGui::IsAnyItemActive() && (ownEditorTip || canExecute());
@@ -921,6 +970,7 @@ static void drawPie() {
     shapeMenuSurface.addRect(shapeModeBounds,surfacePad);
     shapeMenuSurface.addRect(gradientPasteBounds,surfacePad);
     shapeMenuSurface.addRect(settingsButtonBounds,surfacePad);
+    shapeMenuSurface.addRect(menuSyncRetryBounds,surfacePad);
     shapeMenuSurface.addHSeam(shapeModeBounds,shapeEditor.bounds,seamGap,surfacePad);
     shapeMenuSurface.addHSeam(shapeEditor.channelBounds,shapeEditor.bounds,seamGap,surfacePad);
     shapeMenuSurface.addVSeam(shapeEditor.channelBounds,shapeModeBounds,seamGap,surfacePad);
@@ -929,6 +979,7 @@ static void drawPie() {
         shapeMenuSurface.addRect(toolRow,surfacePad);
         shapeMenuSurface.addRect(tableToolRow,surfacePad);
         shapeMenuSurface.addRect(newTextToolRow,surfacePad);
+        shapeMenuSurface.addRect(dimensionToolRow,surfacePad);
         shapeMenuSurface.addRect(gradientMapToolRow,surfacePad);
         shapeMenuSurface.addRect(gradientStyleGroup,surfacePad);
         for(const auto& r:holdRows)shapeMenuSurface.addRect(r,surfacePad);

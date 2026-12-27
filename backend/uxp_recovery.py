@@ -33,10 +33,10 @@ def _milliseconds(value):
 
 
 def _allows_empty_selection(operation, action):
-    return operation=='set_label' and (action in SHAPE_TOOLS or action in DOCUMENT_CREATIONS)
+    return operation=='set_label' and (action in SHAPE_TOOLS or action in DOCUMENT_CREATIONS or action=='dimension.apply')
 
 
-def _journal_target(value, session, *, capture=False, documents=False, allow_empty=False):
+def _journal_target(value, session, *, capture=False, documents=False, allow_empty=False, collapse=False):
     if not isinstance(value,dict) or value.get('session')!=session or value.get('instance_binding',session)!=session:
         raise ValueError('Invalid task recovery session')
     if capture:
@@ -55,6 +55,14 @@ def _journal_target(value, session, *, capture=False, documents=False, allow_emp
     else:
         target=validate_target(value)
         if len(target['layer_ids'])>4096:raise ValueError('Task recovery selection exceeds the limit')
+        if collapse:
+            # The menu freezes the parent IDs too. Dropping these would make
+            # even a successful task disagree with its own durable record.
+            groups=value.get('collapse_group_ids')
+            if (not isinstance(groups,list) or not 0<len(groups)<=len(target['layer_ids']) or
+                    any(type(i) is not int or i<=0 for i in groups) or groups!=sorted(set(groups))):
+                raise ValueError('Invalid group collapse target')
+            target['collapse_group_ids']=list(groups)
     return {**target,'session':session}
 
 
@@ -161,6 +169,7 @@ class PendingUxp:
             data={key:item for key,item in content.items() if key!='target'}
             if gradient_map.request_data(data,target,value['session'])!=content:
                 raise ValueError('Invalid persisted Gradient Map draft')
+        return folder
 
     def _validate_task_record(self, value):
         record=value['task_record']
@@ -186,7 +195,7 @@ class PendingUxp:
         if not isinstance(target,dict):raise ValueError('Invalid task recovery target')
         canonical=_journal_target(target,value['session'],capture=value.get('capture_current') is True,
             documents=_document_scope(value['operation'],action,target),
-            allow_empty=_allows_empty_selection(value['operation'],action))
+            allow_empty=_allows_empty_selection(value['operation'],action),collapse=action=='collapseGroups')
         if 'instance_binding' in target:canonical['instance_binding']=value['session']
         if canonical!=target:raise ValueError('Unrecognized task recovery target data')
         if len(json.dumps(record,ensure_ascii=False).encode('utf-8'))>65536:
@@ -203,11 +212,12 @@ class PendingUxp:
         direct=request.get('capture_current') is True
         documents=_document_scope(request['operation'],action,original)
         allow_empty=_allows_empty_selection(request['operation'],action)
-        target=_journal_target(original,session,capture=direct,documents=documents,allow_empty=allow_empty)
+        scope=dict(documents=documents,allow_empty=allow_empty,collapse=action=='collapseGroups')
+        target=_journal_target(original,session,capture=direct,**scope)
         if direct:
             if request.get('capture_session')!=session or 'target' in request:
                 raise ValueError('UXP deferred capture session changed')
-        elif target!=_journal_target(request.get('target'),session,documents=documents,allow_empty=allow_empty):
+        elif target!=_journal_target(request.get('target'),session,**scope):
             raise ValueError('UXP task target changed before publication')
         if 'instance_binding' in original:target['instance_binding']=session
         record['target']=target
@@ -243,20 +253,22 @@ class PendingUxp:
         if request.get('command')==gradient_map.COMMAND:
             value['gradient_map_edit']=gradient_map.request_data(request.get('gradient_map'),request.get('target'),request['session'])
         if request.get('command') in ('shape.preview','shape.legacy.preview','layer.frame','text.proof'):value['preview_command']=request['command']
-        value.update(schema=1, folder=str(Path(folder).resolve()), task_id=task_id,
+        value.update(schema=1, folder=str(folder), task_id=task_id,
                      submitted_at_ms=int(time.time()*1000))
         if task is not None:value['task_record']=self._task_record(request,task)
-        self.validate(value)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Store the exact canonical path that passed the storage checks.
+        value['folder']=str(self.validate(value))
+        if not self.path.parent.is_dir():self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix('.tmp')
         try:
             with temporary.open('w', encoding='utf-8') as stream:
-                json.dump(value, stream)
+                stream.write(json.dumps(value, separators=(',', ':')))
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
-        finally:
-            if temporary.exists(): temporary.unlink()
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
         self.value = value
 
     def matches_disk(self):
@@ -296,8 +308,13 @@ class PendingUxp:
         if not value: return None
         try:
             path = Path(value['folder']) / ('result-'+value['id']+'.json')
-            if path.stat().st_size > (512*1024 if value.get('thumbnail') is True else 65536): return None
-            result = json.loads(path.read_text('utf-8-sig'))
+            # One bounded handle for both the limit and the bytes. A file
+            # that grows during publication cannot outrun a prior stat.
+            limit=512*1024 if value.get('thumbnail') is True else 65536
+            with path.open('rb') as stream:
+                raw=stream.read(limit+1)
+            if not raw or len(raw)>limit:return None
+            result = json.loads(raw.decode('utf-8-sig'))
             if not isinstance(result, dict): return None
             if any(result.get(key) != value[key] for key in ('id', 'session', 'operation')):
                 return None

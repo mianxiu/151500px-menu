@@ -201,6 +201,7 @@ static void resetMenu() {
     }
     hoverTip.reset();tipVisual.reset();
     interactionError.clear();
+    menuSyncPhase.clear();menuSyncMessage.clear();menuSyncRetryable=false;menuSyncRetryBounds={};
     busyFeedback=taskBusy;
     retainTypesetOnCompletion=false;
     feedbackStarted=0;
@@ -211,7 +212,7 @@ static void resetMenu() {
     labelRows={};
     quickRows={};
     shapeToolRows={};
-    toolRow={};tableToolRow={};newTextToolRow={};gradientMapToolRow={};menuTools.reset();
+    toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};gradientMapToolRow={};menuTools.reset();
     recentRows.clear();
     pieReady=false;
     if (ImGui::GetCurrentContext()) { ImGui::GetCurrentContext()->OpenPopupStack.clear(); }

@@ -2,11 +2,37 @@
 
 ## Hyper-V 离线隔离测试虚拟机（2026-12-26）
 
-- **唯一测试机**：使用已建好的 Hyper-V 虚拟机 `PS-QA-22`（`F:\PS-QA\VM\`，4 核 / 12 GB 静态内存 / 无网卡完全断网 / `Single 1920×1080` 基本会话 / RTX 4080 GPU-P / 已装 Photoshop 2022 `23.3.1` 与 Photoshop 2023 `24.0.1`），默认开机不自启。
+- **唯一测试机**：使用已建好的 Hyper-V 虚拟机 `PS-QA-22`（`F:\PS-QA\VM\`，4 核 / 12 GB 静态内存 / 无网卡完全断网 / `Single 1920×1080` @ 100% 基本会话 / RTX 4080 GPU-P / 已装 **Photoshop 2022 `23.3.1`、2023 `24.0.1`、2024 `25.5.1`、2025 `26.0` 与 Illustrator 2023 `27.3.1`**），默认开机不自启，宿主 `EnableEnhancedSessionMode` 保持关闭（避免 `vmconnect` 抢走 4K 增强会话）。
 - **磁盘链与快速回滚**：`QA-Windows-CleanBase.vhdx` → 只读基线盘 `PS-QA-Combined.vhdx` → 工作差异盘 `PS-QA-Active.vhdx`。因启用 GPU-P 不使用原生 `Checkpoint-VM`，统一用 `.\tools\test-vm.ps1 -Action Reset` 1 秒重建差异盘恢复干净环境；禁止直接改写只读基线盘或另建冗余 VM／VHDX。
-- **统一入口与离线通道**：所有启停、切 2/4 核对照、部署当前 `dist/`、执行交互测试与同步显卡驱动，均通过 [tools/test-vm.ps1](tools/test-vm.ps1)（及验收套件 [tools/vm-acceptance.ps1](tools/vm-acceptance.ps1)）完成；实时旁观测试一律使用 Hyper-V 原生 `vmconnect` 基本会话（`.\tools\test-vm.ps1 -Action Connect` 或 `-Watch`，验收脚本默认自动弹出）。主机与来宾一律走 Hyper-V 原生 **PowerShell Direct**（来宾账户 `PSQA`，自动登录 Session 1 1080p 基本桌面、已禁锁屏息屏，交互测试通过 `Limited` 交互任务运行在 Medium 完整性 8192），不写死插件版本号或构建哈希。
-- **禁止回退的做法**：禁止再编写自研缩略图轮询窗口、原始 `AF_HYPERV` Socket、按像素哈希盲点屏幕脚本、`Startup` 投递重启触发，或依赖 SYSTEM 固定计划任务套壳。宿主升级 NVIDIA 驱动后若来宾 GPU-P 异常，执行 `.\tools\test-vm.ps1 -Action SyncGpuDriver` 同步驱动。日常不测试时执行 `Stop` 释放 12 GB 内存。
-- **安全与限制**：本机用户已加入 `Hyper-V Administrators`（新登录会话免 UAC）。测试机始终保持无网卡离线、不挂载主机盘或用户 PSD、不登录个人账号。来宾离线英文镜像当前未安装 `Language.Basic~~~zh-CN~0.0.1.0`，拼音 IME 实机验证须在补装 FOD 后或宿主实机完成，不得跳过说明。
+- **标准开启与使用流程（一律从项目根目录执行；注销重登后普通终端免 UAC，之前需管理员权限）**：
+  1. **查看状态 / 开机并弹出实时监看**：
+     ```powershell
+     .\tools\test-vm.ps1 -Action Status
+     .\tools\test-vm.ps1 -Action Start -Watch          # 开机并弹出 vmconnect 基本会话 1920x1080 @ 100% 实时画面
+     .\tools\test-vm.ps1 -Action Connect               # 仅打开实时监看窗口（或双击 F:\PS-QA\Open-PS-QA.cmd）
+     ```
+  2. **部署最新 `dist/` 构建并跑完整双版本验收（推荐标准流程，默认弹出监看、测完自动关机）**：
+     ```powershell
+     .\tools\test-vm.ps1 -Action Deploy                # 离线推送当前 dist/ 最新包到 C:\PS-QA\app、刷新桌面快捷方式并在 Session 1 自动启动核验就绪（.\build-exe.ps1 在 VM 运行时会自动触发；加 -NoLaunch 仅部署不启动）
+     .\tools\vm-acceptance.ps1                         # 依次验收 PS 2022 + PS 2023（正常 4 核 + 双核低优），输出 .runtime\vm-acceptance-report.json
+     .\tools\vm-acceptance.ps1 -LeaveRunning           # 验收后保留开机便于继续调试
+     ```
+  3. **真实大 PSD 专项压测（已获用户授权单向复制 `测试文件\多图层日常修图例子.psd` 副本至工作差异盘 `C:\PS-QA\work\`，绝不改动主机原稿，Reset 自动清空）**：
+     ```powershell
+     .\tools\vm-real-psd-bench.ps1 -SkipGoldenSeal     # 用真实 311 层大 PSD 跑正常+双核低优对照（输出 .runtime\vm-real-psd-report.json）
+     ```
+  4. **单条命令调试、切核对照、重置与关机**：
+     ```powershell
+     .\tools\test-vm.ps1 -Action Exec -Command "Get-CimInstance Win32_VideoController | Select Name,Status"
+     .\tools\test-vm.ps1 -Action Exec -Interactive -Command "..."  # 在 PSQA Session 1（Medium 8192）执行交互脚本
+     .\tools\test-vm.ps1 -Action SetCores -Cores 2                 # 切 2 核 / 4 核硬件对照
+     .\tools\test-vm.ps1 -Action Reset                             # 1 秒重建干净工作盘 PS-QA-Active.vhdx
+     .\tools\test-vm.ps1 -Action SyncGpuDriver                     # 宿主升级 NVIDIA 驱动后同步来宾 GPU-P 驱动
+     .\tools\test-vm.ps1 -Action Stop                              # 关机释放 12 GB 内存（日常不测时保持关闭）
+     ```
+- **离线通道与进程约束**：主机与来宾一律走 Hyper-V 原生 **PowerShell Direct**（来宾账户 `PSQA` / `PSQA-Test-2026!`，已配置自动登录 Session 1 1080p 基本桌面与禁锁屏息屏；来宾已固化 `EnableLUA=1` + `ConsentPromptBehaviorAdmin=0` + `PromptOnSecureDesktop=0`，普通交互任务保持 Medium 完整性 `8192`，显式 `runas` 提权如自动装滤镜则零弹窗静默放行），不写死插件版本号或构建哈希。启动 Photoshop 时须使用非阻塞 `Start-Process` 并在等待 COM 前自动检测关闭可能出现的 GPU 驱动日期提示框（PS 2023 已在基线盘勾选「不再显示」，PS 2022 首次打开可能弹出一次）。
+- **禁止回退的做法**：禁止再编写自研缩略图轮询窗口、原始 `AF_HYPERV` Socket、按像素哈希盲点屏幕脚本、`Startup` 投递重启触发，或依赖 SYSTEM 固定计划任务套壳。
+- **安全与限制**：本机用户已加入 `Hyper-V Administrators`（新登录会话免 UAC）。测试机始终保持无网卡离线、不挂载主机盘、不登录个人账号；测试用 PSD 仅允许单向复制到差异工作盘且不得回写主机。来宾离线英文镜像当前未安装 `Language.Basic~~~zh-CN~0.0.1.0`，拼音 IME 实机验证须在补装 FOD 后或宿主实机完成，不得跳过说明。
 
 - 2026-12-08 用户永久授权本项目在需要更新、重载插件或实机测试时，自动结束已核对身份的 Photoshop 进程并自动执行实机测试，无需逐次询问。结束前核对进程路径与 PID，确认仅定向结束 Photoshop（不触碰其他应用），并继续保留历史未知写入证据、不重发未知写入、不伪造终态。确认原进程退出后，经桌面 Explorer 启动已核验的 Photoshop 并核对新 UXP 会话继续自动测试。
 

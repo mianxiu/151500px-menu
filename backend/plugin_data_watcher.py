@@ -1,14 +1,17 @@
 """Directory notifications for a single file-mailbox reader."""
 
+from contextlib import contextmanager
 import logging
 import math
 import os
 import threading
+import time
 
 try:
     import win32api
     import win32con
     import win32event
+    import win32process
     from pywintypes import error as WindowsError
 except ImportError:
     win32api = None
@@ -17,6 +20,34 @@ except ImportError:
 
 _LOG = logging.getLogger(__name__)
 _MAX_TIMEOUT_MS = 0xFFFFFFFE  # The next value, INFINITE, must not reach Win32.
+
+
+@contextmanager
+def group_receipt_thread():
+    """Give only a waiting group worker one relative step in BelowNormal.
+
+    Its Windows base level is then 7 (still below a normal process at 8).
+    Do not touch the process, affinity, custom thread settings or the event
+    loop. This hint must never change publication or recovery semantics.
+    """
+    thread = None
+    try:
+        if win32api is not None and win32process.GetPriorityClass(
+                win32api.GetCurrentProcess()) == win32process.BELOW_NORMAL_PRIORITY_CLASS:
+            current = win32api.GetCurrentThread()
+            if win32process.GetThreadPriority(current) == win32process.THREAD_PRIORITY_NORMAL:
+                win32process.SetThreadPriority(current, win32process.THREAD_PRIORITY_ABOVE_NORMAL)
+                thread = current
+    except (OSError, WindowsError):
+        _LOG.debug('Group receipt scheduling hint unavailable', exc_info=True)
+    try:
+        yield thread is not None
+    finally:
+        if thread is not None:
+            try:
+                win32process.SetThreadPriority(thread, win32process.THREAD_PRIORITY_NORMAL)
+            except (OSError, WindowsError):
+                _LOG.error('Cannot restore group receipt thread priority', exc_info=True)
 
 
 class _WindowsNotification:
@@ -75,6 +106,10 @@ class PluginDataWatcher:
         self._lock = threading.Lock()
         self._waiting = False
         self._closed = False
+
+    @property
+    def notifications_active(self):
+        return self._notification is not None
 
     def __enter__(self):
         return self
@@ -155,15 +190,22 @@ class PluginDataSignal:
         self._event = threading.Event()
         self._folder = None
         self._watcher = None
+        self._source = None
+        self._stamp = None
 
-    def follow(self, folder):
+    def follow(self, folder, filename=None):
         # Only the monitoring thread changes the folder. Producers may signal
         # concurrently, and closing an old watcher is safe during those calls.
-        if self._folder == folder:
+        source = folder / filename if folder is not None and filename else None
+        if self._folder == folder and source == self._source:
             return
         watcher = self._watcher
         self._watcher = PluginDataWatcher(folder) if folder is not None else None
         self._folder = folder
+        self._source = source
+        # First signal always reaches the reader, including one that raced
+        # subscription. A stamp only filters subsequent unrelated writes.
+        self._stamp = None
         if watcher is not None:
             watcher.close()
 
@@ -180,4 +222,20 @@ class PluginDataSignal:
         watcher = self._watcher
         if watcher is None:
             return self._event.wait(timeout)
-        return self._event.is_set() or watcher.wait(timeout)
+        if self._source is None:
+            return self._event.is_set() or watcher.wait(timeout)
+        deadline = time.monotonic() + timeout
+        while not self._event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not watcher.wait(remaining):
+                return self._event.is_set()
+            try:
+                stat = self._source.stat()
+            except OSError:
+                self._stamp = None
+                return True
+            stamp = stat.st_mtime_ns, stat.st_size, stat.st_ino
+            if stamp != self._stamp:
+                self._stamp = stamp
+                return True
+        return True

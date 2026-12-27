@@ -190,13 +190,17 @@ async def read(runtime, hwnd, target, *, background=False, trace=None, legacy_br
         for path in (rgba,bgra,request,result):path.unlink(missing_ok=True)
 
 
-def read_reference(bridge,saved):
-    """Read a composite from the same UXP revision without hiding or editing any layer."""
+def read_reference(bridge,saved,*,dimension=False,exclude_group_id=0):
+    """Read a composite from the same UXP revision (optionally hiding an edited dimension group)."""
     import re
     target=saved['target']
     history=saved.get('canvas_history')
     if type(history) is not int:raise CanvasUnavailable('请重新读取文字后查看原画布',state='limited')
-    response=bridge.transport.call('inspect',target=target,text_canvas={'revision':saved['revision'],'history':history})
+    canvas_key='dimension_canvas' if dimension else 'text_canvas'
+    canvas_arg={'revision':saved['revision'],'history':history}
+    if dimension and type(exclude_group_id) is int and exclude_group_id>0:
+        canvas_arg['exclude_group_id']=exclude_group_id
+    response=bridge.transport.call('inspect',target=target,**{canvas_key:canvas_arg})
     identity=response['id']
     frame=response.get('result',{})
     if response.get('session')!=target['session'] or frame.get('stale'):raise CanvasTargetChanged()

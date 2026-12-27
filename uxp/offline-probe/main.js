@@ -1,8 +1,8 @@
-// Read-only, network-free installation and local IPC probe.
+// Local PluginData transport with an optional loopback wake signal.
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.284';
+const probeVersion = '0.3.306';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -139,7 +139,11 @@ let pluginManifest = null;
 let contextReadAt=0,contextWriteAt=0,contextSignature='';
 let contextGeneration=0;
 let contextInterval=100;
-let observation={};
+// Notifications invalidate the observation. A bounded fallback detects
+// silent script changes; no idle observation authorizes a write.
+let groupBurstUntil=0,groupWakeUntil=0,groupObservation=null,groupPollMissed=false;
+const activity={full_reads:0,id_checks:0,observer_scans:0,command_checks:0,event_wakes:0,command_wakes:0,menu_wakes:0};
+let observation={activity};
 let pendingResponse=null;
 let completedReceipts=[];
 let lastWorkAt=0,gradientNavigationUntil=0;
@@ -266,12 +270,38 @@ function validSmartCopy(request) {
     typeof value.cache_token==='string' && value.cache_token.length<=128 && value.cache_token.startsWith(session+':clipboard:');
 }
 // Rejected packets stay on disk for their owner, but cannot reserve the host.
+let consumedGroupRaw=null;
+// Read the current path after each atomic replacement. Never retain a file
+// handle across publications or cache the contents of an unseen request.
+let commandFS=null;
+try{const fs=require('fs');if(typeof fs.readFile==='function')commandFS=fs;}catch(_){}
+async function commandText(folder){
+  if(commandFS){
+    try{
+      const text=await commandFS.readFile('plugin-data:/probe-request.json',{encoding:'utf-8'});
+      if(typeof text==='string')return text;
+    }catch(_){}
+    // A missing mailbox at startup is normal. Only fall back permanently
+    // when the storage API can read a file which the path API cannot.
+    const text=await (await folder.getEntry('probe-request.json')).read();
+    commandFS=null;
+    return text;
+  }
+  return (await folder.getEntry('probe-request.json')).read();
+}
 async function readCommand(folder) {
+  activity.command_checks++;
   try {
-    const raw=await (await folder.getEntry('probe-request.json')).read();
-    if(raw.length>32768)return null;
+    const raw=await commandText(folder);
+    if(raw.length>32768 || raw===consumedGroupRaw)return null;
     const command=JSON.parse(raw);
     if(!command || command.known_style_paste!==undefined)return null;
+    // Only remember an exact, already consumed group command. A checkpoint
+    // observing an unseen request must still let the dispatcher read it.
+    if(command.command==='collapseGroups' && raw.length<=4096 && seen.has(command.id)){
+      consumedGroupRaw=raw;
+      return null;
+    }
     const move=command.operation==='set_label' && command.command==='layer.moveToTarget' ||
       command.operation==='inspect' && command.layer_move!==undefined;
     const largeGradient=command.operation==='set_label' && ['gradient.pasteLayers','gradient.effect'].includes(command.command);
@@ -368,7 +398,12 @@ async function refreshMenuContext(folder,now,onCommand) {
     }catch(error) {
       if(error.menuReadInterrupted)return true;
       menuRefreshId=request.id;
-      observation.menu={selection_ms:Date.now()-started,error:String(error).slice(0,200),completed_at_ms:Date.now()};
+      const errMsg=String(error?.message||error||'图层读取失败').slice(0,200);
+      observation.menu={selection_ms:Date.now()-started,error:errMsg,completed_at_ms:Date.now()};
+      try {
+        await record(folder,'menu-context-result.json',{schema:1,session,
+          menu_request_id:request.id,menu_phase:'error',error:errMsg,plugin_time_ms:Date.now()});
+      } catch(_) {}
       return true;
     }
     readDone=Date.now();contextReadAt=generation===contextGeneration?readDone:0;
@@ -459,6 +494,14 @@ function rememberCompletion(response,request) {
   const refresh=response.phase==='completed' && !navigationOnly(request) && !rotationHandoff(request,response) &&
     (!labels.isShapeTool(request.command) || response.result?.selection_cleared===true) &&
     (!smartPaste || response.result?.executed && !response.result.cancelled);
+  if(refresh && request.command==='collapseGroups' && request.capture_current===true &&
+     response.result?.verified && !nativeSelection){
+    const now=Date.now();
+    groupBurstUntil=now+1600;
+    // Cover both the return chord and a new fold after switching layers.
+    groupWakeUntil=now+1200;
+  }else groupBurstUntil=groupWakeUntil=0;
+  groupObservation=null;
   const prepared=refresh && !nativeSelection?response.result?.selection_context:null;
   pendingCompletion={response,refresh,prepared,generation:contextGeneration,retainUntil:request.expires_at_ms};
   // Preserve a cheap inline snapshot for callers already given a verified
@@ -469,12 +512,16 @@ function rememberCompletion(response,request) {
     if(labels.selectionMatches(prepared))response.layer_context=layerContextSnapshot(prepared,Date.now());
   }catch(_){}
 }
-async function finishResponse(folder,response) {
+async function writeResult(folder,response,groupFile) {
+  if(groupFile)await groupFile.write(JSON.stringify(response));
+  else await record(folder,'result-'+response.id+'.json',response);
+}
+async function finishResponse(folder,response,groupFile=null) {
   // Store the final outcome before the compatibility response slot. If storage
   // is temporarily unavailable, retain the outcome in memory and only retry
   // writing that outcome, never run the Photoshop command again.
   if(finalResultWritten!==response){
-    await record(folder,'result-'+response.id+'.json',response);
+    await writeResult(folder,response,groupFile);
     finalResultWritten=response;
   }
   await record(folder,'probe-response.json',response);
@@ -499,9 +546,9 @@ function scheduleCompletionWork(folder) {
     return runCompletionWork(folder).catch(error=>console.log('Completion work unavailable',String(error)));
   },0);
 }
-async function completionPriority(folder) {
+async function completionPriority(folder,onCommand) {
   const command=await readCommand(folder),now=Date.now();
-  if(command && command.expires_at_ms>=now)return true;
+  if(command && command.expires_at_ms>=now){onCommand?.(command);return true;}
   try {
     const raw=await(await folder.getEntry('menu-context-request.json')).read();
     if(raw.length>16384)return false;
@@ -518,19 +565,28 @@ async function ownsCompletionMailbox(folder) {
 async function runCompletionWork(folder) {
   if(completionRunning || completionBusy())return;
   completionRunning=true;
-  let cleaned=0;
+  let cleaned=0,commandWaiting=false;
   try {
     if(!await ownsCompletionMailbox(folder) || completionBusy())return;
     const work=completionContext;
     if(work){
-      if(await completionPriority(folder) || completionBusy() || completionContext!==work)return;
+      const priority=await completionPriority(folder,command=>{
+        commandWaiting=command.operation==='set_label' && command.command==='collapseGroups' && command.capture_current===true;
+      });
+      if(completionBusy() || completionContext!==work)return;
+      if(priority){
+        // A command may already be waiting before the first completion read.
+        // Release the reader and revalidate it now, just as at a checkpoint.
+        if(commandWaiting)return probe('poll');
+        return;
+      }
       // Reserve the one Photoshop reader while checking/cooperating at the
       // same host-read boundaries as an ordinary idle selection refresh.
       running=true;
       const generation=contextGeneration;
       const checkpoint=async()=>{
         const owned=await ownsCompletionMailbox(folder);
-        const priority=await completionPriority(folder);
+        const priority=await completionPriority(folder,()=>{commandWaiting=true;});
         const reason=!owned?'session-changed':priority?'interactive-request':generation!==contextGeneration?'selection-changed':'';
         if(reason){const error=Error('Completion read yielded');error.menuReadInterrupted=true;error.reason=reason;throw error;}
       };
@@ -545,7 +601,10 @@ async function runCompletionWork(folder) {
       if(!await pruneCompletedReceipt(folder,completedReceipts[0].id))break;
       completedReceipts.shift();cleaned++;
     }
-  }finally{completionRunning=false;}
+  }finally{completionRunning=false;drainWake();}
+  // A command arrived while the completion reader held the worker. Release
+  // it first and re-read the mailbox through the ordinary validation path.
+  if(commandWaiting && !completionBusy())return probe('poll');
   // An intervening command, expiry or interrupted refresh is retried by the
   // ordinary poll, not by a timer spinning against a busy Photoshop worker.
   if(cleaned===receiptCleanupBatch)scheduleCompletionWork(folder);
@@ -597,11 +656,28 @@ async function updateLayerContext(folder,now,force=false,prepared=null,checkpoin
   if(!force && now-contextReadAt<contextInterval)return;
   const generation=contextGeneration;
   contextReadAt=now;
+  const previous=groupObservation;
+  const listening=observation.notifications?.state==='ready';
+  if(!force && previous && generation===previous.generation && (listening || now<groupBurstUntil) &&
+     now>=previous.readAt && now-previous.readAt<1000){
+    // Always take the first check at 100ms. Back off only on an exact match,
+    // without moving the deadline for a full read of locks and capabilities.
+    try {
+      activity.id_checks++;
+      if(await labels.groupSelectionUnchanged(previous) && contextGeneration===generation){
+        if(listening)contextInterval=Math.min(225,previous.readAt+1000-now);
+        return;
+      }
+    } catch(_){}
+    labels.observeGroups?.(null);
+  }
+  groupObservation=null;
   let value;
   let error='';
   try {
     const readCheckpoint=checkpoint && layerReadCheckpoint(checkpoint);
-    value=prepared && !nativeSelection && labels.selectionMatches(prepared)?prepared:await labels.selectionContextFresh(readCheckpoint);
+    if(prepared && !nativeSelection && labels.selectionMatches(prepared))value=prepared;
+    else {activity.full_reads++;value=await labels.selectionContextFresh(readCheckpoint);}
     if(readCheckpoint)await readCheckpoint(true);
   }
   catch(e) {if(e.menuReadInterrupted){observation.background={interrupted:e.reason,elapsed_ms:Date.now()-now,completed_at_ms:Date.now()};return;}
@@ -609,15 +685,21 @@ async function updateLayerContext(folder,now,force=false,prepared=null,checkpoin
   // Throttle from read completion: if DOM work itself takes over 100ms,
   // measuring from its start would immediately launch another costly read.
   const readDone=Date.now();contextReadAt=generation===contextGeneration?readDone:0;
-  contextInterval=Math.max(error?1000:100,Math.min(1000,readDone-now));
+  const empty=listening && value?.kind==='none' && value.document_id===null;
+  contextInterval=Math.max(error?1000:empty?800:100,Math.min(1000,readDone-now));
   observation.background={selection_ms:readDone-now,interval_ms:contextInterval,completed_at_ms:readDone,error};
   if(generation!==contextGeneration)return;
+  labels.observeGroups?.(error?null:value,nativeSelection?null:labels.selectionMatches);
   // Vector properties and the pattern catalog are only needed for an opened
   // layer menu. Do not continuously reread them while Photoshop is idle.
   const snapshot=layerContextSnapshot(value,Date.now());
   const {plugin_time_ms,schema,...state}=snapshot;
   const signature=JSON.stringify(state);
-  if(force || signature!==contextSignature || now-contextWriteAt>=1000) {
+  if(!error && !nativeSelection && (listening || readDone<groupBurstUntil) && value?.session===session &&
+     value.layer_ids?.length>0 && value.layer_ids.length<=4){
+    groupObservation={session,document_id:value.document_id,layer_ids:value.layer_ids.slice(),generation,readAt:readDone};
+  }
+  if(force || signature!==contextSignature || readDone-contextWriteAt>=900) {
     if(await record(folder,'layer-context.json',snapshot,()=>generation===contextGeneration)===false)return;
     contextSignature=signature;contextWriteAt=Date.now();
   }
@@ -653,6 +735,81 @@ async function record(folder, name, value, stillCurrent=null) {
 async function readHeartbeat(folder) {
   return publishHeartbeat(folder,'read-progress',5000,{read_only_work:true});
 }
+// This loopback endpoint never supplies commands or receives document data.
+// A failed connection (including older hosts) keeps the original file cadence.
+let wakeSocket=null,wakeChannel='',wakeRetryAt=0,wakePending=false,menuWakePending=false;
+let wakeReliableUntil=0,lastCommandPoll=0;
+// On this host the Automation plug-in signals the same authenticated
+// reader as the socket. The marker is valid only in this UXP session.
+let sdkChallenge=0,sdkSignals=0;
+function connectSdkWake(){
+  if(hostVersion!=='24.0.1')return;
+  try{
+    const messaging=require('photoshop').messaging;
+    if(!messaging?.addSDKMessagingListener)return;
+    const challenge=1+Math.floor(Math.random()*0x7ffffffe);
+    messaging.addSDKMessagingListener(event=>{
+      if(!['151500pxTextFilterReply','151500px Filter Bridge Reply'].includes(event?.pluginId))return;
+      const msg=event.message;
+      if(msg?.textFilterProbeChallenge!==challenge)return;
+      if(msg.textFilterProbeStage===5){
+        wakePending=true;
+        activity.command_wakes++;
+        wakeReliableUntil=Date.now()+30000;
+      }else if(msg.textFilterProbeStage===6){
+        menuWakePending=true;
+        activity.menu_wakes++;
+      }else return;
+      sdkSignals++;
+      drainWake();
+    });
+    sdkChallenge=challenge;
+  }catch(_){}
+}
+function connectWake(now){
+  if(wakeSocket || now<wakeRetryAt || typeof WebSocket!=='function')return;
+  wakeRetryAt=now+10000;
+  try{
+    const socket=new WebSocket('ws://localhost:15151/uxp-wake');
+    wakeSocket=socket;
+    function disconnected(){
+      if(socket!==wakeSocket)return;
+      wakeSocket=null;wakeChannel='';wakeReliableUntil=0;lastHeartbeat=0;
+      wakeRetryAt=Date.now()+5000;
+    }
+    socket.onclose=disconnected;
+    socket.onerror=()=>{disconnected();try{socket.close();}catch(_){}};
+    socket.onmessage=event=>{
+      if(socket!==wakeSocket)return;
+      if(!wakeChannel){
+        if(typeof event.data!=='string' || !/^[a-f0-9]{32}$/.test(event.data))return;
+        wakeChannel=event.data;
+        lastHeartbeat=0;
+        return;
+      }
+      if(event.data==='!'){
+        wakePending=true;
+        wakeReliableUntil=Date.now()+30000;
+        activity.command_wakes++;
+      }else if(event.data==='?'){
+        menuWakePending=true;
+        activity.menu_wakes++;
+      }else return;
+      drainWake();
+    };
+  }catch(error){
+    // Older UXP rejects explicit local endpoints synchronously. Retrying a
+    // manifest denial on every heartbeat only wastes Photoshop main time.
+    if(/permission denied|manifest entry not found/i.test(String(error)))wakeRetryAt=Infinity;
+  }
+}
+function drainWake(){
+  if(running || completionRunning || !wakePending && !menuWakePending)return;
+  const command=wakePending;
+  if(command)wakePending=false;
+  else {menuWakePending=false;observerDue=true;}
+  return probe(command?'command-wake':'menu-wake');
+}
 async function publishHeartbeat(folder,reason,interval=5000,extra={}) {
   // A local CSS media value covers hosts which omit preference notifications.
   if(reason==='js-alive' || !interfaceThemeProbe)localInterfaceTheme();
@@ -665,6 +822,8 @@ async function publishHeartbeat(folder,reason,interval=5000,extra={}) {
   heartbeatWriting=true;
   try {
     await record(folder,'probe-last.json',{...heartbeatValue,...extra,reason,
+      ...(sdkChallenge?{sdk_wake:sdkChallenge,sdk_signals:sdkSignals}:{}),
+      ...(wakeChannel?{wake_channel:wakeChannel}:{}),command_path_read:!!commandFS,
       sequence:++sequence,plugin_time_ms:now,layer_observation:observation,
       layer_preview_available:typeof require('photoshop').imaging?.getPixels==='function',
       layer_thumbnail_available:false,
@@ -707,11 +866,51 @@ async function refreshMetadata(folder,checkpoint) {
     heartbeatValue={...heartbeatValue,metadata_phase:'failed',metadata_error:String(error).slice(0,200)};
   }
 }
+// Only the backend writes the wake token, after publishing one of the three
+// independent read requests. A token has no authority: each reader still
+// validates its own packet. In-place updates let us reuse this one file
+// handle, never the atomically replaced command or request entries.
+let observerFile=null,observerToken='',observerCheck=null,observerDue=true,lastScan=0;
+async function openObserverFile(folder){
+  try{return await folder.getEntry('observer-wake.txt');}
+  catch(_){
+    // Never replace a backend wake racing startup. If unavailable, each
+    // regular tick does the original scan, including pending IME receipts.
+    const file=await folder.createFile('observer-wake.txt',{overwrite:false});
+    await file.write('0000000000000000');
+    return file;
+  }
+}
+function checkObservers(folder) {
+  if(observerCheck)return observerCheck;
+  observerCheck=(async()=>{
+    let value='';
+    try {
+      if(!observerFile)observerFile=await openObserverFile(folder);
+      value=await observerFile.read();
+    }catch(_){observerFile=null;}
+    const now=Date.now();
+    if(value && value===observerToken && now>=lastScan && now-lastScan<96)return;
+    observerToken=typeof value==='string' && value.length===16?value:'';
+    lastScan=now;
+    activity.observer_scans++;
+    observerDue=true;
+    inputTool(folder).catch(error=>{
+      observerToken=''; // Retry publication of the retained receipt next tick.
+      console.log('Input tool observation unavailable',String(error));
+    });
+  })().finally(()=>{observerCheck=null;});
+  return observerCheck;
+}
 async function probe(reason) {
-  if (running) return;
+  if (running) {
+    if(reason==='poll' && Date.now()<groupBurstUntil)groupPollMissed=true;
+    return;
+  }
   running = true;
+  groupPollMissed=false;
   try {
-    const folder = await uxp.storage.localFileSystem.getDataFolder();
+    const folder = heartbeatFolder || await uxp.storage.localFileSystem.getDataFolder();
     heartbeatFolder=folder;
     if(pendingResponse) {await finishResponse(folder,pendingResponse);return;}
     const now = Date.now();
@@ -732,7 +931,7 @@ async function probe(reason) {
       };
     }
     // Transport publication performs local I/O only, never Photoshop getters.
-    await publishHeartbeat(folder,reason==='poll'?'heartbeat':reason);
+    if(reason!=='group-followup' && reason!=='command-wake')await publishHeartbeat(folder,reason==='poll'?'heartbeat':reason);
     // A chord may follow Caps after its menu request was published. Service
     // the accepted command before optional menu/color reads; capture's short
     // quiet period also protects the following fixed-target write.
@@ -751,18 +950,32 @@ async function probe(reason) {
     }
     async function idleRead() {
       if(now-lastWorkAt<80)return;
-      if(await refreshMenuContext(folder,now,()=>{commandYielded=true;}))return;
-      if(await refreshLayerSearch(folder,now,idleCheckpoint))return;
+      if(observerCheck)await observerCheck;
+      if(observerDue || deferredMenuShape){
+        observerDue=false;
+        if(await refreshMenuContext(folder,now,()=>{commandYielded=true;})){
+          observerDue=true;
+          return;
+        }
+        if(await refreshLayerSearch(folder,now,idleCheckpoint))return;
+      }
       // Photoshop 24 serializes background descriptor reads with zoom redraw.
       // Keep explicit Caps reads above responsive and defer only idle polling.
       if(now<gradientNavigationUntil && !completionContext)return;
       if(await updateLayerContext(folder,now,false,null,idleCheckpoint))completionContext=null;
-      await refreshMetadata(folder,idleCheckpoint);
+      if(!commandYielded && !groupPollMissed)await refreshMetadata(folder,idleCheckpoint);
     }
-    let request=await readCommand(folder);
+    // Keep observer, menu and selection deadlines independent of command I/O.
+    // Slow the watchdog only after an actual notice, never on connect alone.
+    const watchdog=reason==='poll' && now<wakeReliableUntil && now>=lastCommandPoll && now-lastCommandPoll<64;
+    if(!watchdog)lastCommandPoll=now;
+    let request=watchdog?null:await readCommand(folder);
     if(!request){
+      if((reason==='group-followup' || reason==='command-wake') && !groupPollMissed)return;
       await idleRead();
-      if(!commandYielded)return;
+      // A tick can arrive during an idle host call. Check the mailbox
+      // once on return rather than waiting through another 16 ms interval.
+      if(!commandYielded && !groupPollMissed)return;
       request=await readCommand(folder);
       if(!request)return;
     }
@@ -802,7 +1015,17 @@ async function probe(reason) {
       transport: 'plugin-data-files',
       completed_at_ms: Date.now(), phase: 'completed'};
     const timingStarted=Date.now(),timings={};
-    if(modifying)await record(folder,'result-'+request.id+'.json',{...response,phase:'accepted'});
+    if(request.command==='collapseGroups'){
+      timings.wake=reason==='command-wake'?1:0;
+      timings.dispatch_ms=timingStarted-now;
+      timings.request_age_ms=timingStarted-(request.expires_at_ms-5000);
+    }
+    // One file entry for this shortcut invocation only. Await each of the
+    // three writes separately. A failed terminal write leaves pendingResponse
+    // intact so the next poll reopens the file without repeating the action.
+    const groupFile=request.operation==='set_label' && request.command==='collapseGroups' && request.capture_current===true
+      ?await folder.createFile('result-'+request.id+'.json',{overwrite:true}):null;
+    if(modifying)await writeResult(folder,{...response,phase:'accepted'},groupFile);
     timings.accept_ms=Date.now()-timingStarted;
     const operationStarted=Date.now();
     if(modifying) {
@@ -842,7 +1065,7 @@ async function probe(reason) {
       if(request.stability_run && request.command!=='stability.internal')labels.stability.guard(request.stability_run);
       if(request.capture_current!==undefined) {
         if(request.capture_current!==true || request.capture_session!==session || request.operation!=='set_label' || request.target!==undefined ||
-            !['selectAbove','selectBelow','extendAbove','extendBelow','copyStyle','pasteStyle',smartPasteCommand].includes(request.command))throw Error('Invalid direct Caps binding');
+            !['selectAbove','selectBelow','extendAbove','extendBelow','copyStyle','pasteStyle','collapseGroups',smartPasteCommand].includes(request.command))throw Error('Invalid direct Caps binding');
         // A known style has only one route. Its modal preflight checks both
         // the captured target and the same clipboard locks before pasteEffects.
         if(smartPaste){
@@ -865,21 +1088,29 @@ async function probe(reason) {
               !Array.isArray(commands) || commands.some(command=>!clipboardPasteCommands.has(command)) ||
               new Set(commands).size!==commands.length)throw Error('未取得有效的粘贴目标或选项');
         }
+        const groupStart=request.command==='collapseGroups'?Date.now():null;
         const captured=smartPasteOptions?smartPasteOptions.target:
+          request.command==='collapseGroups'?await labels.captureGroupTarget(
+            !!groupObservation && groupObservation.generation===contextGeneration && groupStart<groupBurstUntil):
           await (['selectAbove','selectBelow','extendAbove','extendBelow'].includes(request.command)?labels.captureSelection():labels.capture());
         response.captured_target=captured;
         const boundAt=Date.now();
-        await record(folder,'result-'+request.id+'.json',{...response,phase:'accepted'});
+        await writeResult(folder,{...response,phase:'accepted'},groupFile);
+        if(groupStart!==null){
+          timings.group_bind_ms=boundAt-groupStart;
+          timings.group_bound_receipt_ms=Date.now()-boundAt;
+        }
         if(smartPaste)timings.clipboard_bound_receipt_ms=Date.now()-boundAt;
         request={...request,target:captured};
       }
       if(request.external_text===true){
-        if(request.operation!=='set_label'||!['text.replace','text.proof','text.split'].includes(request.command))throw Error('无效的排版草稿请求');
+        if(request.operation!=='set_label'||!['text.replace','text.proof','text.split','dimension.apply'].includes(request.command))throw Error('无效的排版草稿请求');
         const raw=await(await folder.getEntry('text-object-input-'+request.id+'.json')).read();
         if(raw.length>2097152)throw Error('文字参数过大');
         const input=JSON.parse(raw);
-        if(!['id','session','operation','token'].every(k=>input[k]===request[k])||input.params.revision!==request.text.revision)throw Error('排版草稿身份无效');
-        request={...request,text:input.params};
+        const key=request.command==='dimension.apply'?'dimension':'text';
+        if(!['id','session','operation','token'].every(k=>input[k]===request[k])||input.params.revision!==request[key].revision)throw Error('排版草稿身份无效');
+        request={...request,[key]:input.params};
       }
       if(request.operation==='inspect'&&request.layer_view_inspect===true)response.layer_view=await labels.inspectLayerView();
       else if(request.operation==='inspect'&&request.restore_tab_chrome===true)response.tab_chrome=await labels.restoreTabChrome();
@@ -900,6 +1131,17 @@ async function probe(reason) {
         response.gradient_map=await labels.gradientMap.observe(request.gradient_map_target);
       else if(request.operation==='inspect'&&request.gradient_map_probe!==undefined)
         response.gradient_map_probe=await mapProbe().read(folder,request);
+      else if(request.operation==='inspect'&&request.dimension_inspect===true){
+        response.dimension=await labels.inspectDimension();
+      }
+      else if(request.operation==='inspect'&&request.dimension_canvas){
+        response.result=await labels.readDimensionCanvas(request,async pixels=>{
+          const entry=await folder.createFile('text-canvas-'+request.id+'.rgba',{overwrite:false});
+          try{await entry.write(pixels.buffer,{format:uxp.storage.formats.binary});}
+          catch(error){await entry.delete();throw error;}
+          setTimeout(async()=>{try{await entry.delete();}catch(_){}},60000);
+        });
+      }
       else if(request.operation==='inspect'&&request.text_canvas){
         response.result=await labels.readTextCanvas(request,async pixels=>{
           const entry=await folder.createFile('text-canvas-'+request.id+'.rgba',{overwrite:false});
@@ -1049,6 +1291,10 @@ async function probe(reason) {
       response.execution_exit={schema:1,engine:'uxp-modal',exited:true};
     response.completed_at_ms = Date.now();
     timings.operation_ms=Date.now()-operationStarted;
+    if(request.command==='collapseGroups' && response.result?.group_timings_ms){
+      Object.assign(timings,response.result.group_timings_ms);
+      delete response.result.group_timings_ms;
+    }
     if(clipboardPickedAt!==null){
       response.clipboard_picked_at_ms=clipboardPickedAt;
       response.timings_ms=timings;
@@ -1060,7 +1306,7 @@ async function probe(reason) {
       rememberCompletion(response,request);
       response.timings_ms=timings;
       await executionStage('persist-result');
-      await finishResponse(folder,response);
+      await finishResponse(folder,response,groupFile);
     }
     else await record(folder, textReceipt||'probe-response.json', response);
     lastRequest = request.id;
@@ -1078,9 +1324,11 @@ async function probe(reason) {
     lastWorkAt=modifying?0:Date.now();
   } catch (error) {
     console.log('Offline file probe error', String(error));
-  } finally { running = false;if(heartbeatFolder)scheduleCompletionWork(heartbeatFolder); }
+  } finally { running = false;drainWake();if(heartbeatFolder)scheduleCompletionWork(heartbeatFolder); }
 }
 module.exports = {commands: {probe: () => probe('command')}};
+connectSdkWake();
+connectWake(Date.now());
 probe('startup');
 // These commands can leave both the active tool and history unchanged.
 // Keep optional notifications separate from the selection/IME listener.
@@ -1091,12 +1339,25 @@ Promise.resolve().then(()=>require('photoshop').action.addNotificationListener(m
   moveGuard.event(event);
   contextGeneration++;contextReadAt=0;
 })).catch(error=>console.log('Layer move notifications unavailable',String(error)));
-// Notifications make selection/type/lock changes visible on the next poll;
-// the bounded DOM poll also covers changes made by external COM scripts.
+// Coalesce a burst of host events, including synchronous batchPlay callbacks.
+// The in-flight reader already checks its generation at publication.
+let eventWakePending=false;
+function invalidateSelection(){
+  contextGeneration++;contextReadAt=0;
+  if(eventWakePending || running || completionRunning)return;
+  eventWakePending=true;
+  Promise.resolve().then(()=>{
+    eventWakePending=false;
+    if(contextReadAt || running || completionRunning)return;
+    activity.event_wakes++;
+    return probe('poll');
+  });
+}
 observation.notifications={state:'pending',received:0};
 Promise.resolve().then(()=>require('photoshop').action.addNotificationListener(
   ['select','make','delete','set','undo','redo','open','close','toolModalStateChanged','modalStateChanged'],(event,descriptor)=>{
     moveGuard?.event(event,descriptor);
+    labels.groupEvent?.(event,descriptor);
     if(event==='toolModalStateChanged' || event==='modalStateChanged') {
       publishInputToolState(undefined,Date.now(),++inputToolObservationSequence,true).catch(error=>console.log('Modal tool observation unavailable',String(error)));
       inputToolEvent(event,descriptor).catch(error=>console.log('Input tool event unavailable',String(error)));
@@ -1113,15 +1374,29 @@ Promise.resolve().then(()=>require('photoshop').action.addNotificationListener(
         lastHeartbeat=0;
       }
     }
-    contextGeneration++;contextReadAt=0;
+    invalidateSelection();
     observation.notifications={...observation.notifications,received:observation.notifications.received+1,
       last_event:event,last_event_at_ms:Date.now()};
   })).then(()=>{observation.notifications.state='ready';},error=>{
     observation.notifications.state='failed';observation.notifications.error=String(error).slice(0,200);
     console.log('Selection notifications unavailable',String(error));
   });
+// PS 24 can deliver the nominal 16 ms poll a frame late. Between polls
+// during a verified group burst, check just the command file once. Never
+// run two readers, spin while idle, or pay for another menu/metadata scan.
+let groupWakePending=false,lastPollAt=0;
 setInterval(() => {
-  if(heartbeatFolder)inputTool(heartbeatFolder).catch(error=>console.log('Input tool observation unavailable',String(error)));
+  lastPollAt=Date.now();
+  if(!groupWakePending && lastPollAt>=wakeReliableUntil && lastPollAt<groupWakeUntil){
+    groupWakePending=true;
+    setTimeout(()=>{
+      groupWakePending=false;
+      const now=Date.now();
+      if(now>=groupWakeUntil || now-lastPollAt<7 || completionBusy() || completionRunning)return;
+      return probe('group-followup');
+    },8);
+  }
+  if(heartbeatFolder)checkObservers(heartbeatFolder);
   return probe('poll');
 }, 16);
 // Tool selection has no action notification; a low-rate read catches it before
@@ -1144,4 +1419,4 @@ setInterval(executionPulse,1000);
 // A pending asynchronous Photoshop call leaves JS responsive. Renew only the
 // transport lease; metadata, selection and original execution evidence keep
 // their own timestamps and ownership. No second host request is dispatched.
-setInterval(()=>{if(heartbeatFolder)publishHeartbeat(heartbeatFolder,'js-alive').catch(error=>console.log('Transport pulse unavailable',String(error)));},1500);
+setInterval(()=>{connectWake(Date.now());if(heartbeatFolder)publishHeartbeat(heartbeatFolder,'js-alive').catch(error=>console.log('Transport pulse unavailable',String(error)));},1500);

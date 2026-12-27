@@ -227,6 +227,51 @@ inline bool number(const char* label,double& value,float width,float step,double
     ImGui::SetNextItemWidth(width);
     return ImGui::DragScalar(label,ImGuiDataType_Double,&value,step,&low,&high,format,ImGuiSliderFlags_AlwaysClamp);
 }
+inline bool selectAllInput(const char* id,char* value,size_t capacity,float width=-1,bool autoFocus=false) {
+    if(autoFocus)ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(width);
+    const bool enter=ImGui::InputText(id,value,capacity,ImGuiInputTextFlags_AutoSelectAll|ImGuiInputTextFlags_EnterReturnsTrue);
+    requireText(value);
+    return enter;
+}
+inline bool clickNumber(const char* id,double& value,float width,float step,double low,double high,const char* format,
+                        float scale,int editDecimals,ImGuiID& editId,bool& editFocus,char* editBuf,size_t editCap) {
+    const ImGuiID itemId=ImGui::GetID(id);
+    if(editId==itemId){
+        const bool focusNow=editFocus;
+        editFocus=false;
+        const bool enter=selectAllInput(id,editBuf,editCap,width,focusNow);
+        const bool esc=ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape,false);
+        const bool done=enter || ImGui::IsItemDeactivatedAfterEdit();
+        const bool lost=ImGui::IsItemDeactivated();
+        if(esc){
+            editId=0;
+            ImGui::ClearActiveID();
+            return false;
+        }
+        if(done){
+            char* endPtr=nullptr;
+            const double parsed=std::strtod(editBuf,&endPtr);
+            editId=0;
+            if(endPtr && endPtr!=editBuf && std::isfinite(parsed)){
+                const double next=std::clamp(parsed,low,high);
+                if(std::abs(next-value)>1e-9){value=next;return true;}
+            }
+            return false;
+        }
+        if(lost)editId=0;
+        return false;
+    }
+    const bool changed=number(id,value,width,step,low,high,format);
+    if(ImGui::IsItemDeactivated() && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left,3.f*scale)){
+        editId=itemId;
+        editFocus=true;
+        char dfmt[16];
+        std::snprintf(dfmt,sizeof(dfmt),"%%.%df",std::clamp(editDecimals,0,4));
+        std::snprintf(editBuf,editCap,dfmt,value);
+    }
+    return changed;
+}
 template<size_t N> bool choice(const char* label,const char* const (&names)[N],size_t& selected,const char* preview=nullptr) {
     if(!ImGui::BeginCombo(label,preview?preview:names[selected]))return false;
     const size_t previous=selected;
@@ -575,7 +620,7 @@ inline void countLabel(const char* text,float width,float scale){
 inline bool check(const char* label,bool& value) {
     const bool clicked=ImGui::Checkbox(label,&value);buttonCursor();return clicked;
 }
-inline bool iconButton(const char* label,int icon,float scale,bool compact=false,float height=0) {
+inline bool iconButton(const char* label,int icon,float scale,bool compact=false,float height=0,bool selected=false,const char* tipText=nullptr) {
     const auto a=ImGui::GetCursorScreenPos();
     const float side=(compact?menuShortcutHeight:menuControlHeight)*scale;
     const float h=height>0?height:side;
@@ -587,13 +632,136 @@ inline bool iconButton(const char* label,int icon,float scale,bool compact=false
     const bool disabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
     auto* draw=ImGui::GetWindowDrawList();
     surface(draw,a,b,scale,false);
-    if(!disabled && (ImGui::IsItemHovered() || ImGui::IsItemActive()))
-        segment(draw,a,b,true,true,true,scale,false,ImGui::IsItemActive()?ImGuiCol_ButtonActive:ImGuiCol_ButtonHovered);
+    const bool active=!disabled && ImGui::IsItemActive();
+    const bool hovered=!disabled && ImGui::IsItemHovered();
+    const ImGuiCol fillRole=active?ImGuiCol_ButtonActive:selected?ImGuiCol_Header:hovered?ImGuiCol_ButtonHovered:ImGuiCol_Button;
+    if(!disabled && (hovered || active || selected))
+        segment(draw,a,b,true,true,true,scale,false,fillRole);
     outline(draw,a,b,scale);
-    drawControlIcon(draw,icon,{a.x+inset,a.y+(h-glyph)*.5f},glyph,ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text),ImGui::GetColorU32(ImGuiCol_Button));
+    drawControlIcon(draw,icon,{a.x+inset,a.y+(h-glyph)*.5f},glyph,ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text),ImGui::GetColorU32(fillRole));
     ImGui::RenderNavCursor(ImRect(a,b),ImGui::GetItemID());
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))tip(label,scale);
+    const char* visibleTip=tipText;
+    std::string fallbackTip;
+    if(!visibleTip && label){
+        const char* hash=std::strstr(label,"##");
+        if(!hash)visibleTip=label;
+        else if(hash>label){fallbackTip.assign(label,hash);visibleTip=fallbackTip.c_str();}
+    }
+    if(visibleTip && *visibleTip && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+        tip(visibleTip,scale);
     return clicked;
+}
+inline float iconTextButtonWidth(const char* label,float scale,bool compact=false) {
+    const char* hash=std::strstr(label,"##");
+    const float textW=hash?ImGui::CalcTextSize(label,hash).x:ImGui::CalcTextSize(label).x;
+    const float h=(compact?menuShortcutHeight:menuControlHeight)*scale;
+    const float pad=(compact?menuCompactGap:menuControlTextInset)*scale;
+    const float glyph=std::min((compact?11.f:figmaBasicIconSize)*scale,h-6.f*scale);
+    const float gap=(compact?menuDenseGap:menuCompactGap)*scale;
+    return pad+glyph+gap+textW+pad;
+}
+inline bool iconTextButton(const char* label,int icon,float scale,bool compact=false,bool selected=false,const char* tipText=nullptr,float fixedWidth=0.f) {
+    const char* hash=std::strstr(label,"##");
+    const char* textEnd=hash?hash:label+std::strlen(label);
+    const auto a=ImGui::GetCursorScreenPos();
+    const float h=(compact?menuShortcutHeight:menuControlHeight)*scale;
+    const float pad=(compact?menuCompactGap:menuControlTextInset)*scale;
+    const float glyph=std::min((compact?11.f:figmaBasicIconSize)*scale,h-6.f*scale);
+    const float gap=(compact?menuDenseGap:menuCompactGap)*scale;
+    const auto textSize=ImGui::CalcTextSize(label,textEnd);
+    const float w=fixedWidth>0.f?fixedWidth:pad+glyph+gap+textSize.x+pad;
+    const ImVec2 b={a.x+w,a.y+h};
+    const bool clicked=ImGui::InvisibleButton(label,{w,h},ImGuiButtonFlags_EnableNav);
+    buttonCursor();
+    const bool disabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
+    auto* draw=ImGui::GetWindowDrawList();
+    surface(draw,a,b,scale,false);
+    const bool active=!disabled && ImGui::IsItemActive();
+    const bool hovered=!disabled && ImGui::IsItemHovered();
+    const ImGuiCol fillRole=active?ImGuiCol_ButtonActive:selected?ImGuiCol_Header:hovered?ImGuiCol_ButtonHovered:ImGuiCol_Button;
+    if(!disabled && (hovered || active || selected))
+        segment(draw,a,b,true,true,true,scale,false,fillRole);
+    outline(draw,a,b,scale);
+    const auto ink=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text);
+    const float contentW=glyph+gap+textSize.x;
+    const float startX=a.x+std::max(pad,(w-contentW)*.5f);
+    drawControlIcon(draw,icon,{startX,a.y+(h-glyph)*.5f},glyph,ink,ImGui::GetColorU32(fillRole));
+    draw->AddText({startX+glyph+gap,a.y+(h-textSize.y)*.5f},ink,label,textEnd);
+    ImGui::RenderNavCursor(ImRect(a,b),ImGui::GetItemID());
+    if(tipText && *tipText && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+        tip(tipText,scale);
+    return clicked;
+}
+struct ShortcutStripItem {
+    const char* id;
+    int glyph=-1;
+    const char* text=nullptr;
+    const char* tip=nullptr;
+    bool selected=false;
+    bool enabled=true;
+    float minWidth=0.f;
+};
+template<size_t N,class ItemAt,class Activate>
+bool shortcutIconStrip(const char* id,float scale,const ItemAt& itemAt,const Activate& activate,float cellLogicalWidth=menuShortcutHeight) {
+    const auto origin=ImGui::GetCursorScreenPos();
+    const float h=menuShortcutHeight*scale;
+    const float baseW=cellLogicalWidth*scale;
+    const float pad=menuCompactGap*scale;
+    std::array<ShortcutStripItem,N> items{};
+    std::array<float,N> widths{};
+    float total=0.f;
+    for(size_t i=0;i<N;++i){
+        items[i]=itemAt(int(i));
+        if(items[i].text && *items[i].text)
+            widths[i]=std::max(items[i].minWidth>0.f?items[i].minWidth*scale:baseW,ImGui::CalcTextSize(items[i].text).x+2*pad);
+        else
+            widths[i]=items[i].minWidth>0.f?items[i].minWidth*scale:baseW;
+        total+=widths[i];
+    }
+    const ImVec2 end={origin.x+total,origin.y+h};
+    auto* draw=ImGui::GetWindowDrawList();
+    surface(draw,origin,end,scale,false);
+    bool changed=false;
+    ImGui::PushID(id);
+    float x=origin.x;
+    for(size_t i=0;i<N;++i){
+        const auto& item=items[i];
+        const float w=widths[i];
+        const bool left=i==0,right=i+1==N;
+        const ImVec2 a={x,origin.y},b={x+w,origin.y+h};
+        ImGui::PushID(int(i));
+        ImGui::SetCursorScreenPos(a);
+        ImGui::BeginDisabled(!item.enabled);
+        const bool clicked=ImGui::InvisibleButton(item.id,{w,h},ImGuiButtonFlags_EnableNav);
+        const bool disabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
+        const float mouse=ImGui::GetIO().MousePos.x;
+        const bool seam=(!left && mouse<a.x+scale) || (!right && mouse>=b.x-scale);
+        if(!seam && !disabled)buttonCursor();
+        const bool active=!disabled && ImGui::IsItemActive();
+        const bool hovered=!disabled && !seam && ImGui::IsItemHovered();
+        const ImGuiCol fillRole=active?ImGuiCol_ButtonActive:item.selected?ImGuiCol_Header:hovered?ImGuiCol_ButtonHovered:ImGuiCol_Button;
+        segment(draw,a,b,left,right,!disabled && (hovered || item.selected || active),scale,false,fillRole);
+        const auto ink=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text);
+        if(item.text && *item.text){
+            const auto ts=ImGui::CalcTextSize(item.text);
+            draw->AddText({a.x+(w-ts.x)*.5f,a.y+(h-ts.y)*.5f},ink,item.text);
+        }else if(item.glyph>=0){
+            const float glyph=std::min(12.f*scale,std::min(w,h)-6.f*scale);
+            drawControlIcon(draw,item.glyph,{a.x+(w-glyph)*.5f,a.y+(h-glyph)*.5f},glyph,ink,ImGui::GetColorU32(fillRole));
+        }
+        ImGui::RenderNavCursor(ImRect(a,b),ImGui::GetItemID());
+        if(!seam && item.tip && *item.tip && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+            tip(item.tip,scale);
+        if(clicked && !disabled && (!seam || !ImGui::IsMouseReleased(ImGuiMouseButton_Left))){activate(int(i));changed=true;}
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        x=b.x;
+    }
+    outline(draw,origin,end,scale);
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy({total,h});
+    return changed;
 }
 struct IconGroupItem {
     const char* title;

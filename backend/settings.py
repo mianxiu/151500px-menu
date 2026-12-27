@@ -19,7 +19,8 @@ DEFAULTS = {"enabled": True, "menu_width": 360, "menu_height": 300, "render_mode
                           "extendAbove":"shift+capslock+w", "extendBelow":"shift+capslock+s",
                           "moveUp":"", "moveDown":"",
                           "copyShapeFill":"capslock+d", "copyStyle":"capslock+c", "pasteStyle":"capslock+v", "editStyle":"capslock+f",
-                          "convertSmartObject":"f5", "cutMove":"capslock+x", "renameLayer":"f2"}}
+                          "convertSmartObject":"f5", "cutMove":"capslock+x", "renameLayer":"f2",
+                          "collapseGroups":"capslock+g"}}
 KEYS = {"tab": 9, "esc": 27, "space": 32, "capslock": 20, "`": 192, "ctrl": 17, "shift": 16, "alt": 18,
         "xbutton1": 5, "xbutton2": 6, **{f"f{i}": 111+i for i in range(1, 25)},
         **{chr(i).lower(): i for i in range(65, 91)}, **{str(i): 48+i for i in range(10)}}
@@ -60,7 +61,7 @@ def chord(value):
     return tuple(KEYS[name] for name in names)
 
 
-def shortcut_issues(shortcuts, prefix="capslock"):
+def shortcut_issues(shortcuts, prefix="capslock", *, previous=None):
     """Return row codes and save errors using the same chord and conflict rules."""
     issues = {}
     seen = {}
@@ -78,6 +79,19 @@ def shortcut_issues(shortcuts, prefix="capslock"):
                 raise ValueError("菜单键与组合功能键不能相同")
             if name != 'toggle' and any(k.startswith('xbutton') for k in parts[-1:]):
                 raise ValueError("鼠标侧键只能用作菜单键或组合功能键")
+            if not previous or previous.get(name)!=value:
+                mods=set(parts[:-1])
+                if (('alt' in mods and parts[-1] in ('tab','f4','esc','space')) or
+                        ('ctrl' in mods and parts[-1]=='esc') or
+                        (prefix=='capslock' and {'ctrl','alt','capslock'}<=mods)):
+                    raise ValueError("该组合保留给系统，不能绑定为插件快捷键")
+                if name!='toggle' and parts==[prefix]:
+                    raise ValueError("组合功能键不能同时用作单键操作")
+                # These workspace routes run before configurable bindings.
+                # Keep the historical menu-only editStyle = F assignment.
+                if (parts[-1]=='f' and mods.issubset({'ctrl','shift'}) and
+                        (mods or name!='editStyle')):
+                    raise ValueError("该按键已用于图层聚焦、隔离、搜索或切换屏幕模式")
         except ValueError as error:
             incomplete = isinstance(value, str) and value.rstrip().endswith("+")
             issues[name] = ("incomplete" if incomplete else "invalid", str(error))
@@ -96,7 +110,7 @@ def shortcut_issues(shortcuts, prefix="capslock"):
     return issues
 
 
-def validate(data):
+def validate(data, *, previous=None):
     if isinstance(data,dict):
         data={k:v for k,v in data.items() if k!='t_key_hook'}
         data={"render_mode":"cpu","remote_compatibility":False,"ime_hook":DEFAULTS['ime_hook'],"gradient_layer_tint":DEFAULT_GRADIENT_TINT,
@@ -138,6 +152,10 @@ def validate(data):
     if isinstance(shortcuts,dict) and 'renameLayer' not in shortcuts:
         occupied={value.strip().lower() for value in shortcuts.values() if isinstance(value,str)}
         shortcuts['renameLayer']='' if 'f2' in occupied else 'f2'
+    if isinstance(shortcuts,dict) and 'collapseGroups' not in shortcuts:
+        key=str(result['shortcut_prefix']).strip().lower()+'+g'
+        occupied={value.strip().lower() for value in shortcuts.values() if isinstance(value,str)}
+        shortcuts['collapseGroups']='' if key in occupied else key
     if not isinstance(shortcuts, dict) or set(shortcuts) != set(DEFAULTS["shortcuts"]):
         raise ValueError("快捷键设置不完整")
     # User removed step movement shortcuts; these remain menu-only commands.
@@ -146,7 +164,7 @@ def validate(data):
     if not isinstance(prefix,str) or prefix.strip().lower() not in PREFIX_KEYS:
         raise ValueError("组合功能键支持 CapsLock、Tab、反引号、Space、F1–F24、XButton1 和 XButton2")
     result["shortcut_prefix"] = prefix.strip().lower()
-    issues = shortcut_issues(shortcuts, result["shortcut_prefix"])
+    issues = shortcut_issues(shortcuts, result["shortcut_prefix"],previous=previous)
     if issues:
         raise ValueError(next(iter(issues.values()))[1])
     for name, value in shortcuts.items():
@@ -200,10 +218,11 @@ class Settings:
                 for key,old in {'color':'capslock+c','moveToTop':'capslock+w','moveToBottom':'capslock+s'}.items():
                     if ('shortcut_prefix' not in data or 'copyStyle' not in shortcuts) and shortcuts.get(key)==old:shortcuts[key]=''
                 for key,value in DEFAULTS['shortcuts'].items():
-                    if key not in shortcuts:
+                    if key not in shortcuts and key!='collapseGroups':
+                        # validate() assigns the group shortcut using the saved prefix.
                         # Existing custom assignments win over new stock keys.
                         shortcuts[key]=value if not value or value not in {v.strip().lower() for v in shortcuts.values() if isinstance(v,str)} else ''
-            self.data = validate(data)
+            self.data = validate(data,previous=shortcuts)
         else:
             self.data = copy.deepcopy(DEFAULTS)
 
@@ -215,7 +234,7 @@ class Settings:
                 new = new.strip().lower()
                 data = {**data,'shortcut_prefix':new,
                         'shortcuts':follow_prefix(data['shortcuts'],self.data['shortcuts'],old,new)}
-        data = validate(data)
+        data = validate(data,previous=self.data['shortcuts'])
         atomic_json(self.path, data)
         self.data = data
         return copy.deepcopy(data)

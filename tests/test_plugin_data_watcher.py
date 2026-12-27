@@ -9,6 +9,45 @@ from backend import plugin_data_watcher as directory_watch
 
 
 class PluginDataWatcherTests(TestCase):
+    def test_group_receipt_scheduling_is_scoped_and_restores_on_exception(self):
+        api=Mock()
+        proc=Mock(BELOW_NORMAL_PRIORITY_CLASS=16384,THREAD_PRIORITY_NORMAL=0,THREAD_PRIORITY_ABOVE_NORMAL=1)
+        with patch.object(directory_watch,'win32api',api), patch.object(directory_watch,'win32process',proc,create=True):
+            for process,thread in ((32,0),(16384,1),(16384,-1)):
+                proc.GetPriorityClass.return_value=process
+                proc.GetThreadPriority.return_value=thread
+                with directory_watch.group_receipt_thread() as changed:
+                    self.assertFalse(changed)
+            proc.SetThreadPriority.assert_not_called()
+            proc.GetThreadPriority.return_value=0
+            with self.assertRaisesRegex(RuntimeError,'receipt'):
+                with directory_watch.group_receipt_thread() as changed:
+                    self.assertTrue(changed)
+                    raise RuntimeError('receipt')
+            self.assertEqual([c.args for c in proc.SetThreadPriority.call_args_list],
+                             [(api.GetCurrentThread(),1),(api.GetCurrentThread(),0)])
+            proc.SetThreadPriority.side_effect=OSError('unavailable')
+            with directory_watch.group_receipt_thread() as changed:
+                self.assertFalse(changed)
+
+    def test_idle_watcher_filters_receipts_but_preserves_explicit_wake_and_fallback(self):
+        with TemporaryDirectory() as temp, patch.object(directory_watch,'PluginDataWatcher') as watcher:
+            folder=Path(temp)
+            source=folder/'layer-context.json'
+            source.write_text('initial')
+            signal=directory_watch.PluginDataSignal()
+            signal.follow(folder,source.name)
+            watcher.return_value.wait.side_effect=[True,True,False,True]
+            self.assertTrue(signal.wait(.2))
+            self.assertFalse(signal.wait(.2))
+            source.write_text('changed selection')
+            self.assertTrue(signal.wait(.2))
+            signal.set()
+            self.assertTrue(signal.wait(.2))
+            self.assertEqual(watcher.return_value.wait.call_count,4)
+            signal.follow(None)
+            watcher.return_value.close.assert_called_once()
+
     def test_fallback_waits_and_consumes_explicit_wake(self):
         with patch.object(directory_watch, 'win32api', None), directory_watch.PluginDataWatcher('unused') as watcher:
             self.assertFalse(watcher.wait(0))

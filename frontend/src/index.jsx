@@ -11,7 +11,7 @@ import {pages,tabsFor,readRoute,routeHref} from './navigation.mjs';
 import {photoshopAction, photoshopStartupMessage} from './photoshop-start.mjs';
 import './admin.css';
 
-const keyLabels = {toggle:'按住唤出 / 松开执行', hide:'收起菜单', select:'选择组内图层', color:'橙色图层标签', moveToTop:'移到顶部', moveToBottom:'移到底部',selectAbove:'单选上一个图层',selectBelow:'单选下一个图层',extendAbove:'向上扩展图层多选',extendBelow:'向下扩展图层多选',copyStyle:'复制图层样式',pasteStyle:'粘贴图层样式',editStyle:'打开图层样式',convertSmartObject:'转换为智能对象',cutMove:'剪切移动图层'};
+const keyLabels = {toggle:'按住唤出 / 松开执行', hide:'收起菜单', select:'选择组内图层', color:'橙色图层标签', moveToTop:'移到顶部', moveToBottom:'移到底部',selectAbove:'单选上一个图层',selectBelow:'单选下一个图层',extendAbove:'向上扩展图层多选',extendBelow:'向下扩展图层多选',copyStyle:'复制图层样式',pasteStyle:'粘贴图层样式',editStyle:'打开图层样式',convertSmartObject:'转换为智能对象',cutMove:'剪切移动图层',collapseGroups:'折叠 / 展开所在组'};
 function App() {
   function t(text){return translate(text,state().language || 'zh-CN');}
   const [connection,setConnection] = createSignal('connecting');

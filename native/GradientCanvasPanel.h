@@ -147,11 +147,24 @@ struct GradientCanvasPanel {
     HWND visual=nullptr,hit=nullptr,editor=nullptr;
     HWND returnFocus=nullptr;
     HCURSOR eyedropper=nullptr;
-    static HCURSOR makeEyedropper(){
+    static HCURSOR makeEyedropper(COLORREF sample=CLR_INVALID,COLORREF previous=CLR_INVALID){
         using namespace Gdiplus;
-        Bitmap bitmap(32,32,PixelFormat32bppARGB);
+        const bool ring=sample!=CLR_INVALID && previous!=CLR_INVALID;
+        const int size=ring?96:32;
+        Bitmap bitmap(size,size,PixelFormat32bppARGB);
         {
             Graphics g(&bitmap);g.SetSmoothingMode(SmoothingModeAntiAlias);
+            if(ring){
+                // A cursor is not part of the sampled screen DC. No overlay
+                // window, clipping at the popup edge or click-through needed.
+                Pen edge(Color(230,30,30,30),14.f),border(Color::White,12.f);
+                Pen top(Color(GetRValue(sample),GetGValue(sample),GetBValue(sample)),10.f);
+                Pen bottom(Color(GetRValue(previous),GetGValue(previous),GetBValue(previous)),10.f);
+                g.DrawEllipse(&edge,9,9,78,78);g.DrawEllipse(&border,9,9,78,78);
+                g.DrawArc(&top,9,9,78,78,180.f,180.f);
+                g.DrawArc(&bottom,9,9,78,78,0.f,180.f);
+                g.TranslateTransform(45,18);
+            }
             g.TranslateTransform(1,1);g.ScaleTransform(3.4f,3.4f);
             GraphicsPath body,cap;
             const auto path=[](GraphicsPath& path,const auto& commands){
@@ -173,7 +186,7 @@ struct GradientCanvasPanel {
         }
         HICON icon=nullptr;ICONINFO info{};HCURSOR cursor=nullptr;
         if(bitmap.GetHICON(&icon)==Ok && GetIconInfo(icon,&info)){
-            info.fIcon=FALSE;info.xHotspot=3;info.yHotspot=30;
+            info.fIcon=FALSE;info.xHotspot=ring?48:3;info.yHotspot=ring?48:30;
             cursor=CreateIconIndirect(&info);DeleteObject(info.hbmMask);DeleteObject(info.hbmColor);
         }
         if(icon)DestroyIcon(icon);

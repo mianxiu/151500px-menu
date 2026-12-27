@@ -6,6 +6,34 @@ from backend.desktop import Desktop
 from backend.settings import Settings,DEFAULTS
 
 class CapsInputTests(unittest.TestCase):
+ def test_direct_group_skips_only_an_already_hidden_idle_menu(self):
+  desktop=Desktop('',Mock(),runtime=Path('.'))
+  desktop.gui=Mock()
+  desktop.hwnd,desktop.target=7,42
+  desktop.gui.IsWindowVisible.return_value=False
+  desktop.gui.GetForegroundWindow.return_value=42
+  desktop.hide=Mock()
+  self.assertTrue(desktop.group_menu_idle())
+  with patch.object(desktop,'window_lock') as lock:
+   lock.acquire.return_value=False
+   self.assertFalse(desktop.group_menu_idle())
+   lock.acquire.assert_called_once_with(blocking=False)
+   lock.release.assert_not_called()
+  desktop.hide_for_group_shortcut()
+  desktop.hide.assert_not_called()
+  for key in ('visible','opening_menu','hold_active','restore_pending','menu_context_pending',
+              'mask_preview','layer_tab_stage','color_editor_active','canvas_shape_epoch'):
+   original=getattr(desktop,key,None)
+   setattr(desktop,key,True)
+   self.assertFalse(desktop.group_menu_idle())
+   desktop.hide_for_group_shortcut()
+   desktop.hide.assert_called_once()
+   desktop.hide.reset_mock()
+   setattr(desktop,key,original)
+  desktop.gui.IsWindowVisible.return_value=True
+  desktop.hide_for_group_shortcut()
+  desktop.hide.assert_called_once()
+
  def test_early_escape_only_closes_the_opening_that_owns_it(self):
   desktop=Desktop('',Mock(),runtime=Path('.'))
   desktop.gui=Mock()

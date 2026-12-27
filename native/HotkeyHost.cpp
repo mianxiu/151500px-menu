@@ -23,9 +23,9 @@
 #include "ShapeDrawInput.h"
 #include "TextThumbnailObserver.h"
 
-enum Action { None, Toggle, Hide, Select, Color, Top, Bottom, Context, Dismiss, Ready, Error, Configured, PanelClick, HoldBegin, HoldRelease, HoldCancel, HoldPin, CapsTrace, HookHealth, CapsState, ActivationTrace, SelectAbove, SelectBelow, MoveUp, MoveDown, CopyShapeFill, CopyStyle, CopyFillStyle, PasteStyle, EditStyle, TriggerTrace, ExtendAbove, ExtendBelow, ConvertSmartObject, HoldReveal, SearchLayers, LanguageProtect, LanguageActivity, LanguageEditEnd, SearchTrace, FrameLayers, FrameCommit, FrameRestore, CycleScreenMode, TextThumbnail, TextThumbnailTrace, CutMove, CancelLayerMove, CapsTipShow, CapsTipHide, HookReconciled, HookDeaf, HookMissedInPs, RenameLayer, RecoverTab, LayerTab, TabChromeCheck };
-static const char* names[] = {"", "toggle", "hide", "select", "color", "moveToTop", "moveToBottom", "context", "dismiss", "hooks", "configuration", "settings", "panel.click", "hold_begin", "hold_release", "hold_cancel", "hold_pin", "caps.trace", "hook.health", "caps.state", "activation.trace", "selectAbove", "selectBelow", "moveUp", "moveDown", "copyShapeFill", "copyStyle", "copyFillStyle", "pasteStyle", "editStyle", "trigger.trace", "extendAbove", "extendBelow", "convertSmartObject", "hold_reveal", "tools.search", "input.language.protect", "input.language.activity", "input.language.edit_end", "search.trace", "layer.frame", "layer.frame.commit", "layer.frame.restore", "view.screenMode", "text.thumbnail", "text.thumbnail.trace", "cutMove", "layer.move.cancel", "caps.tip.show", "caps.tip.hide", "hook.reconciled", "hook.deaf", "hook.missed_in_ps", "renameLayer", "recover_tab", "layer.tab", "tab.chrome_check"};
-static_assert(std::size(names) == static_cast<size_t>(TabChromeCheck) + 1, "Action enum and names[] must stay aligned");
+enum Action { None, Toggle, Hide, Select, Color, Top, Bottom, Context, Dismiss, Ready, Error, Configured, PanelClick, HoldBegin, HoldRelease, HoldCancel, HoldPin, CapsTrace, HookHealth, CapsState, ActivationTrace, SelectAbove, SelectBelow, MoveUp, MoveDown, CopyShapeFill, CopyStyle, CopyFillStyle, PasteStyle, EditStyle, TriggerTrace, ExtendAbove, ExtendBelow, ConvertSmartObject, HoldReveal, SearchLayers, LanguageProtect, LanguageActivity, LanguageEditEnd, SearchTrace, FrameLayers, FrameCommit, FrameRestore, CycleScreenMode, TextThumbnail, TextThumbnailTrace, CutMove, CancelLayerMove, CapsTipShow, CapsTipHide, HookReconciled, HookDeaf, HookMissedInPs, RenameLayer, RecoverTab, LayerTab, TabChromeCheck, CollapseGroups };
+static const char* names[] = {"", "toggle", "hide", "select", "color", "moveToTop", "moveToBottom", "context", "dismiss", "hooks", "configuration", "settings", "panel.click", "hold_begin", "hold_release", "hold_cancel", "hold_pin", "caps.trace", "hook.health", "caps.state", "activation.trace", "selectAbove", "selectBelow", "moveUp", "moveDown", "copyShapeFill", "copyStyle", "copyFillStyle", "pasteStyle", "editStyle", "trigger.trace", "extendAbove", "extendBelow", "convertSmartObject", "hold_reveal", "tools.search", "input.language.protect", "input.language.activity", "input.language.edit_end", "search.trace", "layer.frame", "layer.frame.commit", "layer.frame.restore", "view.screenMode", "text.thumbnail", "text.thumbnail.trace", "cutMove", "layer.move.cancel", "caps.tip.show", "caps.tip.hide", "hook.reconciled", "hook.deaf", "hook.missed_in_ps", "renameLayer", "recover_tab", "layer.tab", "tab.chrome_check", "collapseGroups"};
+static_assert(std::size(names) == static_cast<size_t>(CollapseGroups) + 1, "Action enum and names[] must stay aligned");
 struct Binding { Action action=None; std::array<int,6> keys{}; int count=0; };
 static ShapeDrawInput shapeDraw;
 // Compiled by the settings reader, never by the low-level callback. A custom
@@ -33,7 +33,7 @@ static ShapeDrawInput shapeDraw;
 struct PrimaryBindings {
     int toggle=0;
     bool capsPrefix=false,customTab=false,customCaps=false,customToggle=false;
-    void compile(const std::array<Binding,19>& bindings,int prefix=VK_CAPITAL) {
+    void compile(const std::array<Binding,20>& bindings,int prefix=VK_CAPITAL) {
         *this={};
         for(const auto& b:bindings){
             if(!b.count)continue;
@@ -59,7 +59,7 @@ struct Config {
     ULONGLONG shapeDrawEpoch=0;
     bool shapeDrawReady=false;
     bool transformTab=false,capsTextInput=false;
-    bool enabled=false, textInput=false,colorEditor=false,menuTools=false,diagnostic=false,remoteCompatibility=false,searchAllowed=false,editorInput=false,typesetOpen=false,imeHook=true,shortcutCornerTip=true; HWND overlay=nullptr,gradient=nullptr,gradientOwner=nullptr,textToolOwner=nullptr,guardOwner=nullptr,guardPanel=nullptr,searchRoot=nullptr,searchFocus=nullptr; ULONGLONG sequence=0,searchEpoch=0,menuAck=0; bool openingEscape=false; std::array<Binding,19> bindings{}; bool layerMoveActive=false; HWND layerMoveOwner=nullptr; ULONGLONG layerMoveEpoch=0; bool evidenceFresh=true,frameThread=false,capsMenuKeys=false; TextThumbnailObserver::Request thumbnail{}; };
+    bool enabled=false, textInput=false,colorEditor=false,menuTools=false,diagnostic=false,remoteCompatibility=false,searchAllowed=false,editorInput=false,typesetOpen=false,imeHook=true,shortcutCornerTip=true; HWND overlay=nullptr,gradient=nullptr,gradientOwner=nullptr,textToolOwner=nullptr,guardOwner=nullptr,guardPanel=nullptr,searchRoot=nullptr,searchFocus=nullptr; ULONGLONG sequence=0,searchEpoch=0,menuAck=0; bool openingEscape=false; std::array<Binding,20> bindings{}; bool layerMoveActive=false; HWND layerMoveOwner=nullptr; ULONGLONG layerMoveEpoch=0; bool evidenceFresh=true,frameThread=false,capsMenuKeys=false; TextThumbnailObserver::Request thumbnail{}; };
 static TextThumbnailGesture::Clicks thumbnailClicks;
 static TextThumbnailObserver::Observer thumbnailObserver;
 // Opt-in remote clicks qualify only on a matching release in the same verified
@@ -1019,7 +1019,7 @@ static POINT intentOrigin{};
 static bool intentRevealed=false;
 static bool directCommand(Action a) {
     return a==Select || a==Color || a==Top || a==Bottom || a==SelectAbove || a==SelectBelow ||
-        a==ExtendAbove || a==ExtendBelow || a==MoveUp || a==MoveDown || a==CopyShapeFill || a==CopyStyle || a==CopyFillStyle || a==PasteStyle || a==EditStyle || a==ConvertSmartObject || a==CutMove || a==RenameLayer;
+        a==ExtendAbove || a==ExtendBelow || a==MoveUp || a==MoveDown || a==CopyShapeFill || a==CopyStyle || a==CopyFillStyle || a==PasteStyle || a==EditStyle || a==ConvertSmartObject || a==CutMove || a==RenameLayer || a==CollapseGroups;
 }
 // Coalesce only input already queued together; never wait for a future chord.
 // Drain the queue before revealing the prefix so Caps alone opens immediately.
@@ -3179,7 +3179,7 @@ static Config parse(const std::string& line) {
                           number(thumb[2]), number(thumb[3])};
     }
     const auto& bindings = data.at("bindings");
-    const Action actions[]={Toggle,Hide,Select,Color,Top,Bottom,SelectAbove,SelectBelow,MoveUp,MoveDown,CopyShapeFill,CopyStyle,PasteStyle,EditStyle,ExtendAbove,ExtendBelow,ConvertSmartObject,CutMove,RenameLayer};
+    const Action actions[]={Toggle,Hide,Select,Color,Top,Bottom,SelectAbove,SelectBelow,MoveUp,MoveDown,CopyShapeFill,CopyStyle,PasteStyle,EditStyle,ExtendAbove,ExtendBelow,ConvertSmartObject,CutMove,RenameLayer,CollapseGroups};
     static_assert(std::size(actions) <= std::tuple_size_v<decltype(next.bindings)>, "Config::bindings capacity too small");
     int index=0;
     for (Action a:actions) {
@@ -3804,7 +3804,7 @@ static int selfTest() {
         check(!previewPointer(button,true,false));
         check(!previewPointer(button,false,false));
     }
-    for(Action command:{CopyStyle,PasteStyle,CutMove,EditStyle,SelectAbove,SelectBelow,ExtendAbove,ExtendBelow,ConvertSmartObject,RenameLayer}) {
+    for(Action command:{CopyStyle,PasteStyle,CutMove,EditStyle,SelectAbove,SelectBelow,ExtendAbove,ExtendBelow,ConvertSmartObject,RenameLayer,CollapseGroups}) {
         for(int i=0;i<1000;++i){
             InvocationGate gate;HookEvent begin{},action{},up{};
             begin.action=HoldBegin;begin.gapMs=1000;action.action=command;up.action=HoldCancel;
@@ -3876,15 +3876,16 @@ static int selfTest() {
         tabCfg.bindings[4]={CutMove,{VK_CAPITAL,'X'},2};
         tabCfg.searchAllowed=true;tabCfg.evidenceFresh=true;
         tabCfg.primary.compile(tabCfg.bindings);
-        for(auto pair:{std::pair<int,int>{VK_F8,VK_F9},{VK_CAPITAL,VK_TAB},{VK_TAB,VK_CAPITAL},
-                       {VK_OEM_3,VK_F24},{VK_XBUTTON1,VK_XBUTTON2},{VK_F13,VK_SPACE}}){
-            const auto [toggle,prefix]=pair;
+        // Both the recorder and the picker publish the same VK bindings.
+        // Exercise every distinct pair, not just the default Tab + Caps.
+        for(int toggle=1;toggle<256;++toggle)for(int prefix=1;prefix<256;++prefix){
+            if(!(rolePrefixKey(toggle) || toggle==VK_ESCAPE) || !rolePrefixKey(prefix) || toggle==prefix)continue;
             Config r;r.enabled=true;r.prefix=prefix;
             r.bindings[0]={Toggle,{toggle},1};
             r.bindings[1]={CopyStyle,{prefix,'C'},2};
             r.bindings[2]={ExtendAbove,{VK_SHIFT,prefix,'W'},3};
             r.primary.compile(r.bindings,prefix);
-            check(tabGuardBound(r));
+            if(toggle!=VK_ESCAPE)check(tabGuardBound(r));
             KeyMachine state;
             Action action=None;
             auto hit=[&](int k,bool down,bool scope=true){
@@ -3894,6 +3895,10 @@ static int selfTest() {
             check(hit(toggle,true) && action==HoldBegin);
             check(hit(toggle,true) && action==None);
             check(hit(toggle,false) && action==HoldPin);
+            check(hit(toggle,true) && action==HoldBegin);
+            check(routeKey(state,toggle,false,true,true,r,false,action,2000) && action==HoldRelease);
+            check(hit(toggle,true) && action==HoldBegin);
+            check(hit(toggle,false,false) && action==HoldCancel);
             check(hit(prefix,true) && action==CapsTipShow);
             check(hit('C',true) && action==CopyStyle && hit('C',false));
             check(hit(prefix,false) && action==CapsTipHide);
@@ -4359,6 +4364,16 @@ static int selfTest() {
         check(det.evaluate(rawCnt,hookCnt,seq,36299,true)==0);
         check(det.evaluate(rawCnt,hookCnt,seq,36300,true)==1 && det.lastUnmatchedCount==1);
         check(det.evaluate(rawCnt,hookCnt,seq,37000,true)==0);
+    }
+    {
+        Config c;c.bindings.back()={CollapseGroups,{VK_CAPITAL,'G'},2};KeyMachine state;Action a;
+        c.primary.compile(c.bindings);
+        state.event(VK_CAPITAL,true,true,c,false,a,1000);
+        check(state.event('G',true,true,c,false,a,1010) && a==CollapseGroups);
+        state.event('G',true,true,c,false,a,1020);check(a!=CollapseGroups);
+        state.event('G',false,true,c,false,a,1030);
+        state.event(VK_CAPITAL,false,true,c,false,a,1040);
+        check(!state.event('G',true,true,c,false,a,1050) && a!=CollapseGroups);
     }
     {
         Config c;c.bindings[0]={ConvertSmartObject,{VK_F5},1};c.bindings[1]={RenameLayer,{VK_F2},1};KeyMachine state;Action a;

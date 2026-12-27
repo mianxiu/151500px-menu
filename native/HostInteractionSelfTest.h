@@ -135,7 +135,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                         overviewVertices.assign(vertices.begin()+first,vertices.end());
                         break;
                     }
-                    case type:panel.types();radialX=1.5f*(ImGui::CalcTextSize("径向").x+2*menuControlTextInset*scale);break;
+                    case type:panel.types();radialX=1.5f*22.f*scale;break;
                 }
                 from=ImGui::GetItemRectMin();to=ImGui::GetItemRectMax();
             }
@@ -968,6 +968,72 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             overlay.select(1,0,false,false);
             ImGui_ImplWin32_NewFrame();ImGui::NewFrame();overlay.draw(true);ImGui::Render();finishPlatformFrame();
             screenshot(std::filesystem::path(std::string(output)+".rgb.png").wstring());
+            uiTheme="dark-gray";theme();
+            ImGui_ImplWin32_NewFrame();ImGui::NewFrame();overlay.draw(true);ImGui::Render();finishPlatformFrame();
+            screenshot(std::filesystem::path(std::string(output)+".dark.png").wstring());
+            overlay.showParameters=true;
+            ImGui_ImplWin32_NewFrame();ImGui::NewFrame();overlay.draw(true);ImGui::Render();finishPlatformFrame();
+            screenshot(std::filesystem::path(std::string(output)+".params.png").wstring());
+            overlay.showParameters=false;
+        }
+        {
+            // Verify Layer Style multi-overlay layout at both narrow (compact list) and wide (left styles drawer) widths.
+            auto g1=gradient,g2=gradient,g3=gradient;
+            g1["stops"]=Json::array({{{"location",0},{"midpoint",50},{"rgb",{30,90,220}}},{{"location",2048},{"midpoint",50},{"rgb",{90,210,255}}},{{"location",4096},{"midpoint",50},{"rgb",{255,255,255}}}});
+            g2["stops"]=Json::array({{{"location",0},{"midpoint",50},{"rgb",{240,80,140}}},{{"location",4096},{"midpoint",50},{"rgb",{255,205,70}}}});
+            g2["options"]["style"]="radial";g2["options"]["scale"]=135;
+            g3["stops"]=Json::array({{{"location",0},{"midpoint",50},{"rgb",{25,25,30}}},{{"location",4096},{"midpoint",50},{"rgb",{25,25,30}}}});
+            g3["opacity_stops"]=Json::array({{{"location",0},{"midpoint",50},{"opacity",85}},{{"location",4096},{"midpoint",50},{"opacity",0}}});
+            GradientPanel layered;
+            layered.open({
+                {"phase","editing"},{"live",true},{"multi_edit",true},{"can_reorder",true},{"overlay_clear",true},
+                {"overlay_index",0},{"overlay_names",Json::array({"主光渐变","高光晕染","暗角压暗"})},
+                {"overlays",Json::array({g1,g2,g3})},
+                {"overlay_stack",Json::array({
+                    {{"source",0},{"enabled",true},{"mode","normal"},{"opacity",100}},
+                    {{"source",1},{"enabled",true},{"mode","screen"},{"opacity",65}},
+                    {{"source",2},{"enabled",false},{"mode","multiply"},{"opacity",45}}
+                })},
+                {"draft",{{"fill",g1},{"stroke",{{"kind","none"}}}}}
+            });
+            layered.overlay=true;layered.select(1,0,false,false);
+            const UINT curDpi=UINT(std::lround(scale*96));
+            const int narrowW=minimum.cx;
+            const int wideW=minimum.cx+MulDiv(GradientPanel::stylesWidth+int(menuPanelGap)+120,curDpi,96);
+            for(int testW:{narrowW,wideW}){
+                SetWindowPos(window,nullptr,0,0,testW,minimum.cy,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+                ImGui_ImplWin32_NewFrame();ImGui::NewFrame();layered.draw(false);ImGui::Render();finishPlatformFrame();
+                for(const char* font:{"small","medium","large"}){
+                    uiFontSize=font;
+                    for(const char* style:{"linear","radial","angle","reflected","diamond"}){
+                        layered.paint()["options"]["style"]=style;
+                        for(bool params:{false,true}){
+                            layered.showParameters=params;
+                            ImGui_ImplWin32_NewFrame();ImGui::NewFrame();layered.draw(true);ImGui::Render();finishPlatformFrame();
+                        }
+                    }
+                }
+            }
+            uiFontSize="medium";layered.paint()["options"]["style"]="linear";layered.showParameters=false;
+            if(const char* output=std::getenv("MENU_GRADIENT_TEST_IMAGE")){
+                uiTheme="dark-gray";theme();
+                SetWindowPos(window,nullptr,0,0,wideW,minimum.cy,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+                ImGui_ImplWin32_NewFrame();ImGui::NewFrame();layered.draw(false);ImGui::Render();finishPlatformFrame();
+                ImGui_ImplWin32_NewFrame();ImGui::NewFrame();layered.draw(true);ImGui::Render();finishPlatformFrame();
+                screenshot(std::filesystem::path(std::string(output)+".layerstyle-wide.png").wstring());
+                SetWindowPos(window,nullptr,0,0,narrowW,minimum.cy,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+                ImGui_ImplWin32_NewFrame();ImGui::NewFrame();layered.draw(false);ImGui::Render();finishPlatformFrame();
+                ImGui_ImplWin32_NewFrame();ImGui::NewFrame();layered.draw(true);ImGui::Render();finishPlatformFrame();
+                screenshot(std::filesystem::path(std::string(output)+".layerstyle-narrow.png").wstring());
+                uiTheme="light-gray";theme();
+                SetWindowPos(window,nullptr,0,0,wideW,minimum.cy,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+                ImGui_ImplWin32_NewFrame();ImGui::NewFrame();layered.draw(false);ImGui::Render();finishPlatformFrame();
+                ImGui_ImplWin32_NewFrame();ImGui::NewFrame();layered.draw(true);ImGui::Render();finishPlatformFrame();
+                screenshot(std::filesystem::path(std::string(output)+".layerstyle-light.png").wstring());
+            }
+            SetWindowPos(window,nullptr,0,0,minimum.cx,minimum.cy,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+            ImGui_ImplWin32_NewFrame();ImGui::NewFrame();layered.draw(false);ImGui::Render();finishPlatformFrame();
+            std::cout<<"Gradient layer-style overlay layout passed: wide/narrow, all fonts and styles\n";
         }
         GradientPanel closable;
         closable.open({{"phase","editing"},{"title","渐变关闭测试"},{"draft",{{"fill",gradient},{"stroke",gradient}}}});
@@ -2685,12 +2751,12 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     if (testedActions.size()!=before)
         throw std::runtime_error("Pie accelerator bypassed panel/input/busy protection");
     allowed=true;panelKind=2;holdFinished=false;
-    // Seven new segments use the same frozen-highlight release
+    // All quick segments use the same frozen-highlight release
     // fencing as swatches, including veto by the latest cursor.
     const auto quickCount=testedActions.size();
     const bool oldAware=layerAware;const unsigned oldMask=layerMask;
-    procedure(window,WM_APP+17,WPARAM(2|16|64|(15<<8)|(2<<12)|(1<<17))|(WPARAM(127)<<32),menuEpoch);
-    if(quickMask!=127)throw std::runtime_error("64-bit quick capabilities lost in prepare");
+    procedure(window,WM_APP+17,WPARAM(2|16|64|(15<<8)|(2<<12)|(1<<17))|(WPARAM(255)<<32),menuEpoch);
+    if(quickMask!=255)throw std::runtime_error("64-bit quick capabilities lost in prepare");
     numberFrame(ImGuiKey_None,false);
     if(quickRows[0].left!=quickRows[3].left || quickRows[2].top!=quickRows[0].top ||
         quickRows[6].top!=quickRows[3].top || quickRows[2].bottom>=quickRows[3].top ||
@@ -2700,7 +2766,9 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         throw std::runtime_error("Quick groups must align right, remain separate and clear old left hits");
     if(holdActionAt({quickRows[0].left+LONG(figmaDisplayIconWidth*scale*.5f),(quickRows[0].bottom+quickRows[3].top)/2})!=-1)
         throw std::runtime_error("Gap between quick rows must cancel");
-    for(int i:{1,2,4,5}) {
+    if(quickRows[7].left!=quickRows[2].right || quickRows[7].right!=quickRows[6].right)
+        throw std::runtime_error("Collapse needs the cell next to Group");
+    for(int i:{1,2,4,5,7}) {
         POINT seam={quickRows[i].left,(quickRows[i].top+quickRows[i].bottom)/2};
         if(holdActionAt(seam)!=-1 || !tipGapAt(32+i,seam))
             throw std::runtime_error("Horizontal divider must retain tooltip but cancel gesture");
@@ -2721,6 +2789,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         if(holdActionAt(shadow)!=-1)throw std::runtime_error("Menu shadow acquired an action hit");}
     // Canvas and Layers keep the confirmed near-centre column.
     panelKind=1;numberFrame(ImGuiKey_None,false);
+    if(quickEnabled(7) || quickRows[7].right)throw std::runtime_error("Collapse exposed on canvas");
     if(std::abs(quickRows[0].top-holdRows[1].top)>scale)throw std::runtime_error("Canvas creation group must align with label colors");
     for(int i=0;i<7;++i) {
         auto tip=quickTipBounds(i);
@@ -2743,7 +2812,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         for(auto r:quickRows)if(tipOverlaps(tip,r))throw std::runtime_error("Basic tooltip covers an icon");
         for(int j=0;j<4;++j)if(rowVisible(j) && tipOverlaps(tip,holdRows[j]))throw std::runtime_error("Basic tooltip covers an action");
     }
-    for(int i=0;i<7;++i) {
+    for(int i=0;i<int(quickRows.size());++i) {
         const auto r=quickRows[i];POINT middle={(r.left+r.right)/2,(r.top+r.bottom)/2};
         holdFinished=false;pieReady=true;holdMoved=true;renderedHit=32+i;
         const auto tip=quickTipBounds(i);
@@ -2765,10 +2834,10 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         POINT blank={LONG(pieCenter.x),LONG(pieCenter.y)};
         finishHold(middle,true,&blank);
         if(testedActions.back()!="hide")throw std::runtime_error("Quick segment stale hover committed");
-        holdFinished=false;pieReady=true;quickMask=127 & ~(1u<<i);
+        holdFinished=false;pieReady=true;quickMask=255 & ~(1u<<i);
         const auto disabled=testedActions.size();send(quickActions[i]);
         if(holdActionAt(middle)!=-1 || testedActions.size()!=disabled)throw std::runtime_error("Disabled quick segment executed");
-        quickMask=127;
+        quickMask=255;
         pinned=true;holdFinished=false;
         io.AddMouseViewportEvent(ImGui::GetMainViewport()->ID);io.AddMousePosEvent(float(middle.x),float(middle.y));
         io.AddMouseButtonEvent(ImGuiMouseButton_Left,true);numberFrame(ImGuiKey_None,false);
@@ -3472,6 +3541,10 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     const POINT pieInside{LONG(pieCenter.x),LONG(pieCenter.y)};
     RECT menuWinRect{};GetWindowRect(window,&menuWinRect);
     const POINT glassCorner{menuWinRect.left+4,menuWinRect.bottom-4};
+    const POINT beyondMenu{menuWinRect.left-15,menuWinRect.bottom+8};
+    if(shapeScreenSamplePoint(panelInside) || !shapeScreenSamplePoint(pieInside) ||
+       !shapeScreenSamplePoint(glassCorner) || !shapeScreenSamplePoint(beyondMenu))
+        throw std::runtime_error("Automatic sampling must cover transparent space and other windows");
     if(!shapeMenuSurfaceHit(panelInside) || shapeMenuSurfaceHit(pieInside) || shapeMenuSurfaceHit(glassCorner))
         throw std::runtime_error("shapeMenuSurfaceHit misclassified visible controls vs hidden pie/transparent backdrop");
     {
@@ -3511,6 +3584,23 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     for(size_t n=beforeSample;n<testedMaskEvents.size();++n)if(testedMaskEvents[n]["action"]!="mask.preview.update")throw std::runtime_error("Sample implicitly committed");
     if(!beginShapeEyedrop())throw std::runtime_error("Cannot resume sampling");
     shapeCanvasSample=true;
+    POINT sampleClient=glassCorner;
+    if(!ScreenToClient(window,&sampleClient))throw std::runtime_error("Cannot translate sample point");
+    const auto sampleClick=MAKELPARAM(sampleClient.x,sampleClient.y);
+    const auto screenColor=readScreenSample(glassCorner);
+    const auto beforeScreenDrag=shapeEditor.draft;
+    if(!shapeEyedropMessage(WM_LBUTTONDOWN,0,sampleClick) ||
+       shapeDragColor!=screenColor || !shapeRing || shapeEditor.draft!=beforeScreenDrag ||
+       !shapeEyedropMessage(WM_MOUSEMOVE,MK_LBUTTON,sampleClick) ||
+       !shapeEyedropMessage(WM_RBUTTONDOWN,0,sampleClick) ||
+       shapeRing || shapeDragColor!=CLR_INVALID || shapeEditor.draft!=beforeScreenDrag)
+        throw std::runtime_error("Eyedropper drag preview or cancellation changed the draft");
+    if(!beginShapeEyedrop())throw std::runtime_error("Cannot resume screen sampling");
+    shapeCanvasSample=true;
+    if(screenColor==CLR_INVALID || !shapeEyedropMessage(WM_LBUTTONDOWN,0,sampleClick) ||
+       !shapeEyedropMessage(WM_LBUTTONUP,0,sampleClick) || !shapeCanvasSample || shapeEyedropDown ||
+       shapeEditor.current()["rgb"]!=Json::array({GetRValue(screenColor),GetGValue(screenColor),GetBValue(screenColor)}))
+        throw std::runtime_error("Automatic sample outside PS image lost color or capture");
     for(auto color:{RGB(1,2,3),RGB(20,30,40)}){
         shapeEyedropDown=true;
         if(!applyShapeSample(color) || !shapeEyedropActive || shapeEyedropDown)
@@ -4686,6 +4776,279 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         if(menuTools.thumbnail || menuTools.previewTarget!=-1)throw std::runtime_error("Old search retained its image");
         if(menuTools.loadPreview(Json{{"available",true},{"width",129},{"height",1},{"pixels",Json::array()}}))throw std::runtime_error("Unbounded thumbnail accepted");
         menuTools.reset();testedActions.resize(before);layerSearchReady=textSplitReady=false;
+    }
+    {
+        // DimensionMath & standalone DimensionPanel V2 self-test:
+        // Perspective Box (default), Perspective Cylinder (Ø/R/H), Multi-Rig, Unique Group Names & UID
+        DimensionMath::DocumentModel model;
+        const std::string fullUid=model.groupUid;
+        model.existingGroupNames={"尺寸标注 · 透视盒 ["+fullUid+"]","尺寸标注 · 多物体 ["+fullUid+"]"};
+        model.refreshAutoGroupName();
+        if(model.groupName!="尺寸标注 · 透视盒 ["+fullUid+"] #2" || model.groupUid.size()<24)
+            throw std::runtime_error("Dimension unique group name or UID generation failed");
+        model.activeRig().resetForDocument(1200,900,DimensionMath::Projection::OrthoAxes);
+        model.activeRig().refLength[0]=200.0;
+        const double xLen=model.activeRig().measure(model.activeRig().origin,model.activeRig().axisEnd[0],0,2);
+        if(std::abs(xLen-200.0)>1e-3)throw std::runtime_error("Dimension ortho X measurement mismatch");
+        const auto triad=DimensionMath::generateTriadDimensions(model.activeRig(),model.nextId,40.0);
+        if(triad.size()!=3)throw std::runtime_error("Dimension triad did not produce 3 items");
+        model.items=triad;
+        const auto geom=DimensionMath::computeGeometry(model.activeRig(),model.items[0],model.style);
+        if(geom.strokeSegments.size()<3 || geom.fillPolygons.size()!=2 || geom.displayText.empty())
+            throw std::runtime_error("Dimension geometry missing segments, arrowheads or text");
+        // Verify arrowheads lie flat on the 3D parallel face (base edge parallel to face extension direction)
+        const auto arrowBase=(geom.fillPolygons[0][1]-geom.fillPolygons[0][2]).normalized();
+        const auto extDir0=(geom.q1-model.items[0].p1).normalized();
+        if(std::abs(arrowBase.cross(extDir0))>1e-3)
+            throw std::runtime_error("Dimension arrowhead base is not aligned to the 3D parallel face");
+        // Verify FaceAligned 3D text affine matrix (positive determinant, sheared along XY plane)
+        const double det=geom.textMatrix[0]*geom.textMatrix[3]-geom.textMatrix[1]*geom.textMatrix[2];
+        if(det<0.35 || (std::abs(geom.textMatrix[1])<0.05 && std::abs(geom.textMatrix[2])<0.05))
+            throw std::runtime_error("FaceAligned 3D text affine matrix invalid");
+        // Verify dashed face-angle adjustment snaps to Z vertical face (XZ plane) and supports custom free angle
+        DimensionMath::Item faceTest=model.items[0];
+        const auto midFace=(faceTest.p1+faceTest.p2)*0.5;
+        DimensionMath::adjustItemFaceFromPointer(model.activeRig(),faceTest,midFace+DimensionMath::Vec2{0,-80},false);
+        if(faceTest.customExt || faceTest.extAxis!=2)
+            throw std::runtime_error("Dashed face guide did not snap to XZ vertical face");
+        DimensionMath::adjustItemFaceFromPointer(model.activeRig(),faceTest,midFace+DimensionMath::Vec2{45,-65},true);
+        if(!faceTest.customExt)
+            throw std::runtime_error("Dashed face guide free-angle mode did not set customExt");
+
+        // Perspective box projective cross-ratio verification:
+        auto project3d=[](double x,double y,double z)->DimensionMath::Vec2{
+            const double cx=x*0.85-y*0.52, cy=x*0.30+y*0.42-z*0.88, cz=600.0+x*0.43+y*0.74+z*0.47;
+            const double f=900.0/cz;
+            return {600.0+cx*f,500.0+cy*f};
+        };
+        DimensionMath::Rig persp;
+        persp.id=1;
+        persp.projection=DimensionMath::Projection::PerspectiveBox;
+        persp.origin=project3d(0,0,0);
+        persp.axisEnd[0]=project3d(100,0,0);
+        persp.axisEnd[1]=project3d(0,80,0);
+        persp.axisEnd[2]=project3d(0,0,60);
+        persp.corner[0]=project3d(100,80,0);
+        persp.corner[1]=project3d(100,0,60);
+        persp.corner[2]=project3d(0,80,60);
+        persp.refLength={100.0,80.0,60.0};
+        const double halfX=persp.measure(project3d(0,0,0),project3d(50,0,0),0,2);
+        const double farHalfX=persp.measure(project3d(50,0,0),project3d(100,0,0),0,2);
+        if(std::abs(halfX-50.0)>0.5 || std::abs(farHalfX-50.0)>0.5)
+            throw std::runtime_error("Perspective cross-ratio measurement accuracy failed");
+        // Whole-rig move, uniform scale, and interior body hit-test verification:
+        const auto origCenter=persp.center();
+        if(!persp.hitBody(origCenter) || persp.hitBody({origCenter.x+2000.0,origCenter.y+2000.0}))
+            throw std::runtime_error("Perspective rig hitBody failed");
+        DimensionMath::Rig movedPersp=persp;
+        movedPersp.translate({45.0,-30.0});
+        if(std::abs(movedPersp.center().x-(origCenter.x+45.0))>1e-3 ||
+           std::abs(movedPersp.center().y-(origCenter.y-30.0))>1e-3)
+            throw std::runtime_error("Rig translate failed");
+        DimensionMath::Rig scaledPersp=persp;
+        const double origEdge=(persp.axisEnd[0]-persp.origin).length();
+        scaledPersp.scaleAround(origCenter,1.5);
+        if(std::abs((scaledPersp.axisEnd[0]-scaledPersp.origin).length()-origEdge*1.5)>1e-2 ||
+           std::abs(scaledPersp.center().x-origCenter.x)>1e-2)
+            throw std::runtime_error("Rig uniform scaleAround failed");
+
+        // Perspective Cylinder + Multi-Rig verification:
+        auto& cylRig=model.addRig(DimensionMath::Projection::Cylinder,1200,900);
+        cylRig.refLength={80.0,80.0,160.0};
+        model.refreshAutoGroupName();
+        if(model.groupName!="尺寸标注 · 多物体 ["+fullUid+"] #2")
+            throw std::runtime_error("Multi-rig auto group name deduplication failed");
+        const auto cylItems=DimensionMath::generateTriadDimensions(cylRig,model.nextId,40.0);
+        if(cylItems.size()!=2 || cylItems[0].measureKind!=int(DimensionMath::MeasureKind::Diameter))
+            throw std::runtime_error("Cylinder one-click Ø+H generation failed");
+        const auto cylDiamGeom=DimensionMath::computeGeometry(cylRig,cylItems[0],model.style);
+        const auto cylHeightGeom=DimensionMath::computeGeometry(cylRig,cylItems[1],model.style);
+        if(std::abs(cylDiamGeom.measuredValue-80.0)>0.5 || cylDiamGeom.displayText.find("Ø ")!=0 ||
+           std::abs(cylHeightGeom.measuredValue-160.0)>0.5)
+            throw std::runtime_error("Cylinder Ø or H measurement failed");
+        // Local top diameter on tapered cylinder should still compensate to 80.0 mm
+        const auto topLR=cylRig.cylLeftRight(1.0);
+        const double topDiam=cylRig.measure(topLR[0],topLR[1],0,2);
+        if(std::abs(topDiam-80.0)>0.5)
+            throw std::runtime_error("Cylinder perspective-compensated top diameter failed");
+        for(const auto& ci:cylItems)model.items.push_back(ci);
+
+        // Schema v2 multi-rig JSON round-trip & commit payload verification (including extended styles!)
+        model.style.arrow=DimensionMath::ArrowStyle::Diamond;
+        model.style.lineStyle=DimensionMath::LineStyle::DashDot;
+        model.style.textBadge=DimensionMath::TextBadge::Accent;
+        model.style.textBold=true;
+        const auto styledGeom=DimensionMath::computeGeometry(model.activeRig(),model.items[0],model.style);
+        if(!styledGeom.hasBadge || styledGeom.badgePolygon.size()!=4 || styledGeom.fillPolygons.size()!=2)
+            throw std::runtime_error("Extended Diamond + Accent badge geometry failed");
+        const Json saved=model.toJson();
+        DimensionMath::DocumentModel restored;
+        if(!restored.fromJson(saved) || restored.rigs.size()!=2 || restored.items.size()!=5 ||
+           restored.style.arrow!=DimensionMath::ArrowStyle::Diamond ||
+           restored.style.lineStyle!=DimensionMath::LineStyle::DashDot ||
+           restored.style.textBadge!=DimensionMath::TextBadge::Accent || !restored.style.textBold ||
+           !restored.style.placeInSizeGroup || !restored.style.autoLockGroup ||
+           restored.groupUid!=model.groupUid || restored.groupName!=model.groupName)
+            throw std::runtime_error("Dimension v2 multi-rig JSON round-trip failed");
+        const Json payload=restored.toCommitPayload(72.0,false);
+        if(!payload.contains("rendered") || payload["rendered"].size()!=5 ||
+           payload["rendered"][0].value("line_style",std::string())!="dashdot" ||
+           !payload["rendered"][0].contains("badge_polygon") ||
+           payload.value("parent_group_name",std::string())!="SIZE" ||
+           !payload.value("lock_group",false) ||
+           !payload.contains("group_uid") || !payload.contains("source"))
+            throw std::runtime_error("Dimension v2 commit payload incomplete");
+        // Reset style back to default CAD solid arrow before UI passes
+        model.style.arrow=DimensionMath::ArrowStyle::SolidArrow;
+        model.style.lineStyle=DimensionMath::LineStyle::Solid;
+        model.style.textBadge=DimensionMath::TextBadge::None;
+        model.style.textBold=false;
+
+        // Render standaloneDimension panel in ImGui across Direct Mode (0 rigs), PerspectiveBox, Cylinder, and OrthoAxes
+        const size_t beforeDim=testedActions.size();
+        menuTools.reset();
+        menuTools.receive(Json{{"type","menu.tools.opened"},{"epoch",menuEpoch},{"mode","dimension"}});
+        if(!menuTools.standaloneDimension || menuTools.pendingAction!="dimension.read")
+            throw std::runtime_error("Dimension open did not trigger dimension.read");
+        // Verify V2.2 fresh open defaults to Direct 2D Mode (0 rigs) while exposing discovered existing groups & local presets
+        menuTools.receive(Json{{"type","menu.tools.result"},{"epoch",menuEpoch},{"request",menuTools.request},
+            {"action","dimension.read"},{"ok",true},{"result",{
+                {"revision","s:dim:1"},{"document",{1200,900,72}},{"canvas_available",true},
+                {"canvas_reference_available",true},{"existing_group_id",0},
+                {"existing_group_names",{"尺寸标注 · 多物体 #01"}},
+                {"existing_groups",Json::array({{{"id",42},{"name","尺寸标注 · 多物体 #01"},{"source",saved}}})},
+                {"saved_rigs",Json::array({{{"id","preset01"},{"name","机位A"},{"rig",cylRig.toJson()}}})}
+            }}});
+        if(!menuTools.dimensionModel.rigs.empty() || menuTools.dimensionToolMode!=1 || menuTools.dimensionEditingGroupId!=0)
+            throw std::runtime_error("Fresh dimension session should start in 0-rig Direct Mode");
+        // Direct 2D mode bare-number actual-distance formatting & scale calibration verification:
+        DimensionMath::Item directItem{1,0,{100,200},{383.4645,200},3,3,-40.0,0,false,{0,-1},"185"};
+        menuTools.dimensionModel.items.push_back(directItem);
+        const auto bareGeom=DimensionMath::computeGeometry(menuTools.dimensionModel.rigForItem(directItem),directItem,menuTools.dimensionModel.style);
+        if(bareGeom.displayText!="185 mm")
+            throw std::runtime_error("Bare numeric actual-distance input did not auto-append unit: "+bareGeom.displayText);
+        if(!menuTools.dimensionCalibrateFromItem(0,185.0))
+            throw std::runtime_error("dimensionCalibrateFromItem failed");
+        const auto calibGeom=DimensionMath::computeGeometry(menuTools.dimensionModel.rigForItem(menuTools.dimensionModel.items[0]),menuTools.dimensionModel.items[0],menuTools.dimensionModel.style);
+        if(std::abs(calibGeom.measuredValue-185.0)>0.5)
+            throw std::runtime_error("Calibrated Direct 2D measurement mismatch after setting actual distance");
+        // Reset direct scale back to 72 DPI for existing round-trip checks
+        menuTools.dimensionModel.setDirectScale(DimensionMath::Unit::mm,1,DimensionMath::DocumentModel::defaultPxPerUnit(DimensionMath::Unit::mm,72.0));
+        const auto directGeom=DimensionMath::computeGeometry(menuTools.dimensionModel.rigForItem(menuTools.dimensionModel.items[0]),menuTools.dimensionModel.items[0],menuTools.dimensionModel.style);
+        if(std::abs(directGeom.measuredValue-100.0)>0.5)
+            throw std::runtime_error("Direct 2D mode DPI measurement mismatch");
+        DimensionMath::DocumentModel directRestored;
+        if(!directRestored.fromJson(menuTools.dimensionModel.toJson()) || !directRestored.rigs.empty() || directRestored.items.size()!=1)
+            throw std::runtime_error("Direct 2D mode empty-rigs JSON round-trip failed");
+        // Complete pending initial text.canvas, then switch into editing existing group #42 -> must request exclude_group_id=42
+        menuTools.pending=false;menuTools.pendingAction.clear();
+        menuTools.dimensionSwitchTargetGroup(42);
+        if(menuTools.dimensionEditingGroupId!=42 || menuTools.dimensionModel.rigs.size()!=2 || menuTools.dimensionModel.items.size()!=5)
+            throw std::runtime_error("Switching to existing dimension group did not load its model");
+        if(!menuTools.pending || menuTools.pendingAction!="text.canvas")
+            throw std::runtime_error("Switching target group did not trigger reference canvas refresh");
+        menuTools.pending=false;menuTools.pendingAction.clear();
+
+        RECT beforeRect{};GetWindowRect(window,&beforeRect);
+        SetWindowPos(window,nullptr,0,0,LONG(1040*scale),LONG(680*scale),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        ImGui_ImplWin32_NewFrame();
+        for(int pass=0;pass<4;++pass){
+            if(pass==0){
+                menuTools.dimensionSwitchTargetGroup(0);
+                menuTools.pending=false;menuTools.pendingAction.clear();
+            }else{
+                if(pass==1){
+                    menuTools.dimensionSwitchTargetGroup(42);
+                    menuTools.pending=false;menuTools.pendingAction.clear();
+                }
+                menuTools.dimensionModel.activeRig().projection=
+                    pass==1?DimensionMath::Projection::PerspectiveBox:
+                    pass==2?DimensionMath::Projection::Cylinder:DimensionMath::Projection::OrthoAxes;
+            }
+            ImGui::NewFrame();
+            const auto vp=ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(vp->Pos);ImGui::SetNextWindowSize(vp->Size);
+            ImGui::Begin("##dim-self-test",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoBackground);
+            menuTools.draw(scale,{vp->Pos.x+vp->Size.x*.5f,vp->Pos.y+vp->Size.y*.5f},true,true,IM_COL32(42,42,42,255));
+            ImGui::End();
+            ImGui::Render();finishPlatformFrame();
+        }
+        // Right-click inside standaloneDimension must NOT dismiss the window (even when holdMode is active)
+        const bool prevHoldDim=holdMode;
+        holdMode=true;
+        SetWindowPos(window,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        const size_t beforeDimRight=testedActions.size();
+        procedure(window,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(80,80));
+        procedure(window,WM_RBUTTONUP,0,MAKELPARAM(80,80));
+        if(testedActions.size()!=beforeDimRight || !menuTools.active || !menuTools.standaloneDimension)
+            throw std::runtime_error("Right-click unexpectedly dismissed standaloneDimension");
+        holdMode=prevHoldDim;
+        // Deleting a rig via dimensionDeleteRig(keepItems=true) preserves bound annotations with frozen labels,
+        // and dimensionDeleteRig(keepItems=false) removes the rig cleanly down to Direct Mode!
+        if(!menuTools.dimensionModel.rigs.empty()){
+            const int firstRigId=menuTools.dimensionModel.rigs.front().id;
+            const size_t beforeItems=menuTools.dimensionModel.items.size();
+            menuTools.dimensionDeleteRig(firstRigId,true);
+            if(menuTools.dimensionModel.findRig(firstRigId) || menuTools.dimensionModel.items.size()!=beforeItems)
+                throw std::runtime_error("dimensionDeleteRig(keepItems=true) failed to preserve items");
+        }
+        while(!menuTools.dimensionModel.rigs.empty()){
+            menuTools.dimensionDeleteRig(menuTools.dimensionModel.rigs.front().id,false);
+        }
+        if(menuTools.dimensionModel.hasRigs() || menuTools.dimensionToolMode!=1)
+            throw std::runtime_error("Deleting last rig did not return cleanly to Direct Mode");
+        if(!menuTools.dimensionModel.addRigFromPreset(cylRig.toJson(),"机位A") || menuTools.dimensionModel.rigs.size()!=1)
+            throw std::runtime_error("Adding rig from local preset failed");
+        // Verify real-time part draft auto-save flush & auto-restore on reopen (without touching PSD)
+        menuTools.dimensionEditingGroupId=0;
+        const size_t beforeDraftFlush=testedActions.size();
+        menuTools.dimensionModel.activeRig().translate({33.0,-17.0});
+        menuTools.dimensionMarkChanged();
+        menuTools.dimensionFlushAutoSave(true);
+        if(testedActions.size()<=beforeDraftFlush || testedActions.back()!="menu.tools.preferences" || menuTools.dimensionAutoSaveDirty)
+            throw std::runtime_error("dimensionFlushAutoSave did not dispatch non-blocking preferences save");
+        const Json autosavedDraft=menuTools.dimensionSavedDrafts.at("new");
+        menuTools.pending=true;menuTools.pendingAction="dimension.read";
+        menuTools.receive(Json{{"type","menu.tools.result"},{"epoch",menuEpoch},{"request",menuTools.request},
+            {"action","dimension.read"},{"ok",true},{"result",{
+                {"revision","s:dim:2"},{"document",{1200,900,72}},{"canvas_available",true},
+                {"canvas_reference_available",true},{"existing_group_id",0},
+                {"existing_group_names",Json::array()},{"existing_groups",Json::array()},
+                {"saved_rigs",Json::array()},
+                {"saved_drafts",Json{{"new",autosavedDraft}}}
+            }}});
+        if(!menuTools.dimensionDraftRestored || menuTools.dimensionModel.rigs.size()!=1)
+            throw std::runtime_error("dimensionReceiveRead did not auto-restore saved part draft");
+        menuTools.dimensionDiscardDraft();
+        if(menuTools.dimensionDraftRestored || menuTools.dimensionModel.hasRigs())
+            throw std::runtime_error("dimensionDiscardDraft did not clear restored part draft");
+        SetWindowPos(window,nullptr,0,0,beforeRect.right-beforeRect.left,beforeRect.bottom-beforeRect.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        ImGui_ImplWin32_NewFrame();
+        menuTools.reset();testedActions.resize(beforeDim);
+        std::cout<<"Dimension V2.2 math (0-rig direct mode + group switcher + local presets + perspective/cylinder) and UI layout self-test passed\n";
+    }
+    {
+        // Menu context sync state & one-click retry UI self-test
+        const size_t beforeSync=testedActions.size();
+        setHoldMode(true);panelKind=2;allowed=capable=true;layerAware=true;layerKind=0;layerMask=0;quickMask=0;
+        taskBusy=busyFeedback=false;taskRecovery.clear();
+        accept(Json{{"type","menu.context.state"},{"epoch",menuEpoch},{"phase","failed"},{"message","图层状态读取超时"},{"retryable",true}});
+        if(menuSyncPhase!="failed" || !menuSyncRetryable)
+            throw std::runtime_error("menu.context.state did not record failed retryable status");
+        numberFrame(ImGuiKey_None,false);
+        if(IsRectEmpty(&menuSyncRetryBounds))
+            throw std::runtime_error("Retry button did not render when layer context sync failed");
+        numberFrame(ImGuiKey_R,true);numberFrame(ImGuiKey_R,false);
+        if(testedActions.size()<=beforeSync || testedActions.back()!="menu.context.retry")
+            throw std::runtime_error("R shortcut did not dispatch menu.context.retry");
+        if(menuSyncPhase!="reading" || menuSyncRetryable)
+            throw std::runtime_error("menu.context.retry did not transition sync state back to reading");
+        // Stale epoch event must be ignored
+        accept(Json{{"type","menu.context.state"},{"epoch",menuEpoch-1},{"phase","failed"},{"message","old"},{"retryable",true}});
+        if(menuSyncPhase!="reading")
+            throw std::runtime_error("Stale menu.context.state epoch overwrote current sync state");
+        resetMenu();testedActions.resize(beforeSync);
+        std::cout<<"Menu context sync state and retry recovery self-test passed\n";
     }
     std::cout<<"Blank right-click client cancellation passed: canvas/layers/home/general, late Caps release, dirty draft, sampler pair and busy protection\n";
     std::cout<<"Dear ImGui self-test passed: original radial/focus/input/cancel matrix; shape local draft, types, single release, stale cursor, pinned commit; production SHOWWINDOW content and 100 hidden frames\n";

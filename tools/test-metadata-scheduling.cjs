@@ -38,7 +38,10 @@ async function host(initialCommand=false,registration='ready',cssWidth=null){
   vm.runInNewContext(source,sandbox);await settle();
   return {files,c,command,poll:()=>timers.get(16)(),pulse:()=>timers.get(1500)(),release:()=>release(),after:()=>completionTimers.shift()?.(),
     heartbeat:()=>JSON.parse(files.get('probe-last.json')),layer:()=>files.get('layer-context.json'),
-    menu:()=>files.set('menu-context-request.json',JSON.stringify({token:'token',session:c.session,id:'a'.repeat(32),expires_at_ms:c.now+9000}))};
+    menu:()=>{
+      files.set('menu-context-request.json',JSON.stringify({token:'token',session:c.session,id:'a'.repeat(32),expires_at_ms:c.now+9000}));
+      files.set('observer-wake.txt','0011223344556677');
+    }};
 }
 (async()=>{
   let h=await host(true);

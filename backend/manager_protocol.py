@@ -15,7 +15,7 @@ MAX_REQUEST = 32 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024
 SHORTCUTS = {'toggle', 'hide', 'select', 'color', 'moveToTop', 'moveToBottom', 'selectAbove',
              'selectBelow', 'extendAbove', 'extendBelow', 'copyShapeFill', 'copyStyle', 'pasteStyle', 'editStyle',
-             'convertSmartObject', 'cutMove', 'renameLayer'}
+             'convertSmartObject', 'cutMove', 'renameLayer', 'collapseGroups'}
 SETTINGS = dict.fromkeys(('enabled', 'ime_hook', 'shortcut_corner_tip', 'auto_restore_tab_chrome', 'right_click_hide', 'remote_compatibility', 'open_control_on_start'), bool)
 SETTINGS.update(dict.fromkeys(('render_mode', 'gradient_layer_tint', 'update_url', 'shortcut_prefix'), str))
 SETTINGS.update(dict.fromkeys(('menu_width', 'menu_height'), int))
@@ -100,7 +100,8 @@ class ManagerProtocol:
             if (prefix not in PREFIX_KEYS or set(args) - {'shortcuts','shortcut_prefix'} or not isinstance(shortcuts, dict) or
                     set(shortcuts) != SHORTCUTS or any(not isinstance(value, str) for value in shortcuts.values())):
                 raise ValueError('快捷键设置不完整')
-            return {'issues': {name: issue[0] for name, issue in shortcut_issues(shortcuts,prefix).items()}}
+            previous=getattr(app.preferences,'data',{}).get('shortcuts')
+            return {'issues': {name: issue[0] for name, issue in shortcut_issues(shortcuts,prefix,previous=previous).items()}}
         if action == 'settings.patch':
             patch = args.get('settings')
             if not isinstance(patch, dict) or not patch or any(
@@ -150,12 +151,19 @@ class ManagerProtocol:
                     updates[key] = val.strip().lower()
                 if not updates:
                     raise ValueError('文件中未包含可识别的快捷键配置')
-                prefix = parsed.get('shortcut_prefix', 'capslock' if len(updates)==len(SHORTCUTS) else None)
+                full = SHORTCUTS - {'collapseGroups'} <= updates.keys()
+                prefix = parsed.get('shortcut_prefix', 'capslock' if full else None)
                 if prefix is not None and prefix not in PREFIX_KEYS:
                     raise ValueError('快捷键文件中的组合功能键无效')
                 return updates,prefix
             updates,prefix = await asyncio.to_thread(_read_shortcuts)
             settings = app.preferences.get()
+            if (prefix and SHORTCUTS - {'collapseGroups'} == updates.keys() and
+                    settings['shortcuts'].get('collapseGroups')==settings['shortcut_prefix']+'+g' and
+                    prefix+'+g' in updates.values()):
+                # An older full export predates the new default. Its owner
+                # of the chord wins. Never discard a custom collapse binding.
+                settings['shortcuts']['collapseGroups']=''
             if prefix:settings['shortcut_prefix']=prefix
             merged = settings['shortcuts'].copy()
             merged.update(updates)

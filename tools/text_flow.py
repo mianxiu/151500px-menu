@@ -4,6 +4,7 @@ Coordinates and type sizes are pixels at 72 ppi. Ranges index the original UTF-1
 string, including CR paragraph breaks and tabs. Never insert display line breaks.
 """
 from dataclasses import dataclass
+from functools import lru_cache
 from math import isfinite
 from unicodedata import category
 
@@ -61,14 +62,16 @@ def layout(story, frames, measure):
     """Return positioned native type runs, frame ranges and first overflow offset.
 
     measure(value, style) returns the Photoshop advance in pixels. A tab field
-    remains atomic. This prototype accepts a fixed column width and line height.
+    remains atomic. Frames share the leading, but may have different widths.
     """
     text, step = story["text"], story["leading"]
     if not text or "\n" in text or len(text) > 4096 or type(step) is not int or step <= 0:
         raise ValueError("正文或行距无效")
-    if not frames or any(f.width != frames[0].width or min(f.width, f.lines) <= 0 for f in frames):
-        raise ValueError("需要等宽的文字框")
-    width = frames[0].width
+    if not 1 <= len(frames) <= 64 or any(
+            not isinstance(f, Frame) or type(f.lines) is not int or f.lines <= 0
+            or type(f.width) not in (int, float) or not isfinite(f.width) or f.width <= 0
+            or not all(type(v) in (int, float) and isfinite(v) for v in (f.x, f.y)) for f in frames):
+        raise ValueError("文字框尺寸或位置无效")
     offsets = [0]
     for char in text:
         offsets.append(offsets[-1] + 1 + (ord(char) > 0xffff))
@@ -76,22 +79,35 @@ def layout(story, frames, measure):
     tabs = story.get("tabs", [])
     last = 0
     for stop, alignment in tabs:
-        if not last < stop <= width or alignment not in ("left", "center", "right"):
+        if not last < stop <= max(f.width for f in frames) or alignment not in ("left", "center", "right"):
             raise ValueError("制表位无效")
         last = stop
 
+    @lru_cache(maxsize=2048)
+    def advance(value, font, size, color):
+        # Measurements belong to this document, font set and invocation only.
+        result = measure(value, dict(font=font, size=size, color=list(color)))
+        if type(result) not in (int, float) or not isfinite(result) or result < 0:
+            raise ValueError("文字宽度无效")
+        return result
+
     def segments(start, end, x):
         output = []
-        i = start
+        group = i = start
+        origin = x
         while i < end:
+            style = runs[i]
+            if i > start and any(runs[i-1][attr] != style[attr] for attr in ("font", "size")):
+                group, origin = i, x
             j = i + 1
-            while j < end and runs[j] == runs[i]:
+            while j < end and runs[j] == style:
                 j += 1
-            advance = measure(text[i:j], runs[i])
-            if not isfinite(advance) or advance < 0:
-                raise ValueError("文字宽度无效")
-            output.append(dict(start=offsets[i], end=offsets[j], value=text[i:j], x=x, style=runs[i]))
-            x += advance
+            metrics = style["font"], style["size"], tuple(style["color"])
+            width = advance(text[i:j], *metrics)
+            # Keep the native pair spacing across a colour change. Do not kern
+            # across a tab, a line break or a different typeface/size.
+            x = origin + (advance(text[group:j], *metrics) if i != group else width)
+            output.append(dict(start=offsets[i], end=offsets[j], value=text[i:j], x=x-width, style=style))
             i = j
         return output, x
 
@@ -114,55 +130,88 @@ def layout(story, frames, measure):
 
     paragraphs = []
     start = 0
-    for paragraph in text.split("\r"):
+    for index, paragraph in enumerate(text.split("\r")):
         end = start + len(paragraph)
+        options = story.get("paragraphs", {}).get(str(index), {})
+        head, tail = options.get("first", 1), options.get("last", 1)
+        if any(type(v) is not int or v < 1 for v in (head, tail)):
+            raise ValueError("最小保留行数无效")
+        paragraphs.append((start, end, head, tail, options))
+        start = end + 1
+
+    @lru_cache(maxsize=128)
+    def wrap(start, end, width):
         rows = []
+        tabbed = "\t" in text[start:end]
         while True:
             row, length = line(start, end)
             if length <= width:
                 rows.append(row)
                 break
-            if "\t" in paragraph:
-                raise ValueError("制表字段超过文字框")
+            if tabbed:
+                return None
             # Restrict breaks to word boundaries and independent CJK characters.
             choices = [i for i in range(start + 1, end)
                        if (text[i-1].isspace() or 0x2e80 <= ord(text[i-1]) <= 0x9fff)
                        and category(text[i])[0] != "M" and text[i] not in "。，、！？；：」』）"]
-            while choices:
-                i = choices.pop()
-                row, length = line(start, i)
-                if length <= width:
-                    rows.append(row)
-                    start = i
-                    break
-            else:
+            lo, hi = 0, len(choices)
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if line(start, choices[mid])[1] <= width:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            if not lo:
+                # The next word may need a later, wider frame. Keep the legal
+                # prefix instead of moving this entire paragraph with it.
+                return rows or None
+            split = choices[lo-1]
+            rows.append(line(start, split)[0])
+            start = split
+        rows[-1]["end"] = offsets[min(end + 1, len(text))]
+        return rows
+
+    # A page break commits only a legal prefix. Recompose the remainder using
+    # the next frame's width, keeping all ranges in the original UTF-16 space.
+    indices = {u: i for i, u in enumerate(offsets)}
+    placed, cursor, para = [], 0, 0
+    for fi, frame in enumerate(frames):
+        lines, take = [], 0
+        to_para, to_cursor = para, cursor
+        following = frames[fi+1:] or [frame]
+        for pi in range(para, len(paragraphs)):
+            begin, end, head, tail, options = paragraphs[pi]
+            start = cursor if pi == para else begin
+            rows = wrap(start, end, frame.width)
+            if not rows:
+                if not any(wrap(start, end, f.width) for f in frames[fi+1:]):
+                    raise ValueError("制表字段超过文字框" if "\t" in text[start:end] else "存在无法断行的长词")
+                break
+            available = frame.lines - len(lines)
+            partial = rows[-1]["end"] < offsets[end]
+            if partial and not any(wrap(indices[rows[-1]["end"]], end, f.width) for f in following):
                 raise ValueError("存在无法断行的长词")
-        start = min(end + 1, len(text))
-        rows[-1]["end"] = offsets[start]
-        paragraphs.append(rows)
-
-    allowed, flat = {0}, []
-    for i, rows in enumerate(paragraphs):
-        options = story.get("paragraphs", {}).get(str(i), {})
-        head, tail = options.get("first", 1), options.get("last", 1)
-        if any(type(v) is not int or v < 1 for v in (head, tail)):
-            raise ValueError("最小保留行数无效")
-        if not options.get("together"):
-            allowed.update(range(len(flat) + head, len(flat) + len(rows) - tail + 1))
-        flat.extend(rows)
-        if not options.get("with_next") or i == len(paragraphs) - 1:
-            allowed.add(len(flat))
-
-    placed, pos = [], 0
-    for frame in frames:
-        end = max(n for n in allowed if pos <= n <= pos + frame.lines)
+            if partial or len(rows) > available:
+                if not options.get("together"):
+                    for count in range(min(available, len(rows)), (head if start == begin else 1)-1, -1):
+                        rest = indices[rows[count-1]["end"]]
+                        remaining = next((r for f in following if (r := wrap(rest, end, f.width))), None)
+                        if remaining and len(remaining) >= tail:
+                            lines.extend(rows[:count])
+                            take, to_para, to_cursor = len(lines), pi, rest
+                            break
+                break
+            lines.extend(rows)
+            if not options.get("with_next") or pi == len(paragraphs)-1:
+                take, to_para, to_cursor = len(lines), pi+1, min(end+1, len(text))
+            if len(lines) == frame.lines:
+                break
         items = []
-        for line_no, row in enumerate(flat[pos:end], 1):
+        for line_no, row in enumerate(lines[:take], 1):
             items.extend({**r, "x": frame.x + r["x"], "y": frame.y + step * line_no} for r in row["runs"])
-        placed.append(dict(start=flat[pos]["start"] if pos < len(flat) else offsets[-1],
-                           end=flat[end-1]["end"] if end else 0, runs=items))
-        pos = end
-    return dict(frames=placed, overflow=flat[pos]["start"] if pos < len(flat) else None)
+        placed.append(dict(start=offsets[cursor], end=offsets[to_cursor], runs=items))
+        para, cursor = to_para, to_cursor
+    return dict(frames=placed, overflow=offsets[cursor] if para < len(paragraphs) else None)
 
 
 def store_source(story, frames):

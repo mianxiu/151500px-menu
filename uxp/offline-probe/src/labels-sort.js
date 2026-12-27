@@ -1,4 +1,5 @@
 const {sameDescriptor,documentLayerCount,readLayerEffects}=require('./core.js');
+const {nativeSelectionProperty}=require('./layer-context.js');
 
 // One mark per Photoshop session. Only selecting destination layers can
 // change the selection without invalidating the original move.
@@ -313,7 +314,235 @@ function createCapsActions(ps,session,capture,selectionContext,readNativeTree,ca
   let styleClipboard=false;
   // The native strategy prepares fresh feedback after modal exit; its DOM copy is discarded.
   const readFeedback=()=>nativeSelection?null:selectionContext();
-  const commands=['moveDocumentTop','moveDocumentBottom','selectAbove','selectBelow','extendAbove','extendBelow','moveUp','moveDown','copyStyle','pasteStyle','editStyle','convertSmartObject','convertSmartObjectsIndividually','renameLayer'];
+  const commands=['moveDocumentTop','moveDocumentBottom','selectAbove','selectBelow','extendAbove','extendBelow','moveUp','moveDown','copyStyle','pasteStyle','editStyle','convertSmartObject','convertSmartObjectsIndividually','renameLayer','collapseGroups'];
+  // One return point per UXP session. Never retain a DOM object, document or image.
+  let folded=null,groupHint=null;
+  const sameIds=(a,b)=>a.length===b.length && a.every((id,i)=>id===b[i]);
+  const sameSelection=(a,b)=>a.document_id===b.document_id && a.active_layer_id===b.active_layer_id &&
+    sameIds(a.layer_ids,b.layer_ids);
+  function groupEvent(event,descriptor){
+    if(['open','close','delete','undo','redo'].includes(event))groupHint=null;
+    if(!folded)return;
+    const ref=descriptor?._target?.[0];
+    if(event==='open'||event==='close'||event==='delete'||event==='undo'||event==='redo'||
+      (event==='select' && (ref?._ref==='document' ||
+        (ref?._ref==='layer' && ref._id>0 && !folded.groups.layer_ids.includes(ref._id)))))folded=null;
+  }
+  function observeGroups(selection,verifyCurrent){
+    // This hint only determines which properties to ask PS for. Both the
+    // selection and every parent are read again before using any state.
+    const ids=selection?.layer_ids,groups=selection?.collapse_group_ids;
+    if(selection?.session===session && Array.isArray(ids) && ids.length>0 && ids.length<=4 &&
+       Array.isArray(groups) && groups.length>0 && groups.length<=ids.length &&
+       groups.every(id=>Number.isSafeInteger(id) && id>0))
+      groupHint={document:selection.document_id,ids:ids.slice(),groups:groups.slice()};
+    if(!folded)return;
+    // An interrupted background snapshot can coincide with a selection
+    // change. Confirm just the IDs, without waiting for the next full read.
+    if(!selection && verifyCurrent){
+      try {if(verifyCurrent(folded.groups))return;} catch(_){}
+    }
+    if(!selection || folded.groups.document_id!==selection.document_id ||
+        !sameIds(folded.groups.layer_ids,selection.layer_ids))folded=null;
+  }
+  async function collapseGroups(context,request,started) {
+    const entered=Date.now();
+    let hostCalls=0,descriptors=0;
+    const target=request.target,property='layerSectionExpanded';
+    const shortcut=request.capture_current===true && request.capture_session===session;
+    const saved=shortcut && folded && sameSelection(folded.groups,target)?folded:null;
+    folded=null;
+    const docRef={_ref:'document',_id:target.document_id};
+    const identity=[nativeSelectionProperty('documentID'),nativeSelectionProperty('targetLayersIDs'),
+      nativeSelectionProperty('layerID',true)];
+    const member=(id,position,state=false)=>({_obj:'multiGet',_target:{_ref:[{_ref:'layer',_id:id},docRef]},
+      extendedReference:[['layerID','parentLayerID','layerSection',...(position?['itemIndex']:[]),...(state?[property]:[])]],
+      options:{failOnMissingProperty:false,failOnMissingElement:false},_options:{dialogOptions:'silent'}});
+    const reference=id=>[{_ref:'property',_property:property},{_ref:'layer',_id:id},docRef];
+    // Within this modal only, keep short ID-only batches together. Larger
+    // selections and the panel use the host's asynchronous scheduling.
+    const small=shortcut && target.layer_ids.length<=4 && (!saved || saved.source.layer_ids.length<=4);
+    const play=(commands,options={})=>{
+      hostCalls++;descriptors+=commands.length;
+      return ps.action.batchPlay(commands,small && commands.length<=12?{...options,synchronousExecution:true}:options);
+    };
+    // Only the selected IDs and their groups are queried. Each read checks
+    // selection and active layer in the same host call as the requested data.
+    const groupState=id=>({_obj:'get',_target:reference(id),_options:{dialogOptions:'silent'}});
+    async function read(expected,groups=[],ids=[],positionFrom=Infinity,actions=[],hints=[],combine=true){
+      // Speculative properties come last. A vanished group can never replace
+      // the document, active layer or membership checks at the head.
+      // On return from a shortcut the selected groups also appear at the
+      // front of the membership read. Ask for expansion in the same multiGet.
+      // Never combine a verification after writes or omit an identity check.
+      const merge=combine && small && saved && !actions.length && groups.length && groups.every((id,i)=>ids[i]===id);
+      const separate=merge?[]:groups;
+      const result=await play([...actions,...identity,...separate.map(groupState),
+        ...ids.map((id,i)=>member(id,i>=positionFrom,merge && i<groups.length)),...hints.map(id=>hints.length===1?groupState(id):{
+          ...member(id,false),extendedReference:[['layerID',property,'itemIndex']]})],
+        actions.length?{immediateRedraw:false}:{});
+      // Only a returned rejection permits rollback. A thrown batch or a
+      // missing write receipt remains unknown and is never submitted again.
+      if(actions.length){
+        const replies=result?.slice(0,actions.length);
+        if(replies?.some(row=>row?._obj==='error'))await rollback();
+        if(!accepted(replies,actions.length))throw Error('无法确认图层组操作结果');
+      }
+      const rows=actions.length?result.slice(actions.length):result;
+      const refs=rows?.[1]?.targetLayersIDs;
+      if(rows?.[0]?.documentID!==expected.document_id || rows[2]?.layerID!==expected.active_layer_id ||
+        !Array.isArray(refs)||refs.some(r=>r?._ref!=='layer')||
+        !sameIds(expected.layer_ids,refs.map(r=>r._id).sort((a,b)=>a-b)))throw Error('折叠目标已改变');
+      const states=groups.map((id,i)=>rows[i+3]?.[property]);
+      if(merge && groups.some((id,i)=>rows[3+i]?.layerID!==id || !rows[3+i]?.layerSection ||
+        !Number.isSafeInteger(rows[3+i]?.parentLayerID) || typeof states[i]!=='boolean')){
+        // A host lacking one of these fields can still do the original
+        // read-only check. No operation has run and no actions are replayed.
+        return read(expected,groups,ids,positionFrom,[],hints,false);
+      }
+      if(states.some(v=>typeof v!=='boolean'))throw Error('无法核对图层组展开状态');
+      const members=ids.map((id,i)=>{
+        const row=rows[3+separate.length+i],section=row?.layerSection?._value;
+        if(row?.layerID!==id || !Number.isSafeInteger(row.parentLayerID) ||
+          !['layerSectionStart','layerSectionContent'].includes(section))return null;
+        return {parent:Math.max(0,row.parentLayerID),group:section==='layerSectionStart',
+          ...(i>=positionFrom?{index:row.itemIndex}:{})};
+      });
+      const hinted=hints.map((id,i)=>{
+        const row=rows[3+separate.length+ids.length+i];
+        if(row?._obj==='error' || hints.length>1 && row?.layerID!==id)return null;
+        return {expanded:row?.[property],index:row?.itemIndex};
+      });
+      return {states,members,hinted};
+    }
+    const sameMembers=(a,b)=>a.length===b.length && a.every((v,i)=>v && v.parent===b[i].parent && v.group===b[i].group);
+    // For an exact return to the folded selection the group IDs are known.
+    // Fetch their state and the original layers' current parents together.
+    const compact=saved && saved.source.layer_ids.length>1 && saved.source.layer_ids.length<=16;
+    const hints=small && !saved && groupHint?.document===target.document_id &&
+      sameIds(groupHint.ids,target.layer_ids)?groupHint.groups:[];
+    const initial=saved?await read(target,target.layer_ids,target.layer_ids.concat(saved.source.layer_ids),
+      compact?target.layer_ids.length:Infinity):
+      await read(target,[],target.layer_ids,Infinity,[],hints);
+    const members=saved?initial.members.slice(0,target.layer_ids.length):initial.members;
+    if(members.some(v=>!v))throw Error('无法核对图层所属组');
+    const owners=members.map((v,i)=>v.group?target.layer_ids[i]:v.parent);
+    const groups=[...new Set(owners.filter(Boolean))].sort((a,b)=>a-b);
+    if(!groups.length)throw Error('请选择图层组或组内的图层');
+    if(!shortcut && (!Array.isArray(target.collapse_group_ids)||!sameIds(groups,target.collapse_group_ids)))
+      throw Error('图层所在组已改变，请重新打开菜单');
+    const primary=owners[target.layer_ids.indexOf(target.active_layer_id)] || groups[0];
+    const groupTarget={session,document_id:target.document_id,active_layer_id:primary,layer_ids:groups};
+    const foldingLayers=shortcut && !sameSelection(target,groupTarget);
+    if(saved && foldingLayers)throw Error('图层所在组已改变');
+    const hinted=sameIds(hints,groups) && initial.hinted.every(v=>typeof v?.expanded==='boolean');
+    const before=saved?initial.states:hinted?initial.hinted.map(v=>v.expanded):(await read(target,groups)).states;
+    const expanded=shortcut && !foldingLayers && before.every(v=>!v);
+    const original=saved?.source;
+    const live=original?initial.members.slice(target.layer_ids.length):[];
+    const restore=expanded && !!original && sameMembers(live,saved.members);
+    const desired=restore?original:foldingLayers?groupTarget:target;
+    const changeSelection=foldingLayers || restore;
+    const set=(ids,to)=>ids.map(id=>({_obj:'set',_target:reference(id),to,
+      _options:{dialogOptions:'dontDisplay'}}));
+    const select=expected=>{
+      const active=expected.active_layer_id;
+      const ordered=expected.layer_ids.filter(id=>id!==active).concat(active);
+      return ordered.map((id,i)=>({_obj:'select',
+        _target:[{_ref:'layer',_id:id},{_ref:'document',_id:target.document_id}],makeVisible:false,
+        ...(i?{selectionModifier:{_enum:'selectionModifierType',_value:'addToSelection'}}:{}),
+        _options:{dialogOptions:'dontDisplay'}}));
+    };
+    const accepted=(rows,n)=>Array.isArray(rows)&&rows.length===n&&rows.every(r=>r&&r._obj!=='error');
+    function orderedSelection(expected,positions){
+      // A multi-reference select activates the topmost layer regardless of
+      // reference order. Only use it when this also preserves the primary.
+      if(positions && expected.layer_ids.length>1 && positions.length===expected.layer_ids.length){
+        const active=expected.layer_ids.indexOf(expected.active_layer_id),top=positions[active].index;
+        if(positions.every((m,i)=>Number.isSafeInteger(m.index) && (i===active || m.index<top))){
+          const refs=expected.layer_ids.map(id=>({_ref:'layer',_id:id}));
+          return [{_obj:'select',_target:[...refs,docRef],makeVisible:false,
+            _options:{dialogOptions:'dontDisplay'}}];
+        }
+      }
+      return select(expected);
+    }
+    const expired=()=>context.isCancelled || Date.now()>request.expires_at_ms;
+    if(expired())throw Error('Cancelled or expired');
+    const checkedAt=Date.now();
+    let written=false,restored=false;
+    async function rollback(){
+      const current=await capture();
+      if(context.isCancelled||current.document_id!==target.document_id)throw Error('无法确认图层组恢复目标');
+      if(!sameSelection(current,target)){
+        // A rejected first select can leave the original selection in place
+        // while Photoshop still applies a later addToSelection in this batch.
+        const allowed=new Set([...target.layer_ids,...desired.layer_ids]);
+        if(!changeSelection || !current.layer_ids.length || !current.layer_ids.every(id=>allowed.has(id)))
+          throw Error('图层选择已改变，无法确认恢复');
+        const prior=await read(current,[],target.layer_ids);
+        if(!sameMembers(prior.members,members) || context.isCancelled ||
+          !accepted(await play(select(target),{immediateRedraw:false}),target.layer_ids.length))throw Error('无法恢复原选择');
+      }
+      const now=await read(target,groups,target.layer_ids);
+      if(!sameMembers(now.members,members))throw Error('无法核对原图层组');
+      for(const state of [true,false]){
+        const ids=groups.filter((id,i)=>before[i]===state && now.states[i]!==state);
+        if(!ids.length)continue;
+        if(context.isCancelled||!accepted(await play(set(ids,state),{immediateRedraw:false}),ids.length))throw Error('无法确认图层组恢复状态');
+      }
+      const after=await read(target,groups,target.layer_ids);
+      restored=sameMembers(after.members,members) && sameIds(after.states,before);
+      throw Error(restored?'操作失败，已核对原展开状态和选择':'无法确认图层组恢复状态');
+    }
+    try {
+      let states=before,actions=[];
+      if(foldingLayers){
+        actions=orderedSelection(desired,hinted && before.every(Boolean)?initial.hinted:null);
+        // Selecting a nested group can expand a previously closed ancestor.
+        // Re-read mixed states before deciding which groups to change.
+        if(!small || !before.every(Boolean)){
+          written=true;
+          states=(await read(desired,groups,[],Infinity,actions)).states;
+          actions=[];
+        }
+      }
+      const changes=groups.filter((id,i)=>states[i]!==expanded);
+      if(expired()){
+        if(written)await rollback();
+        throw Error('Cancelled or expired');
+      }
+      actions.push(...set(changes,expanded));
+      if(actions.length && (!restore || !small)){
+        written=true;
+        const after=await read(foldingLayers?desired:target,groups,[],Infinity,actions);
+        if(after.states.some(v=>v!==expanded))await rollback();
+        actions=[];
+      }
+      if(restore){
+        if(expired()){
+          if(written)await rollback();
+          throw Error('Cancelled or expired');
+        }
+        written=true;
+        const after=await read(original,groups,original.layer_ids,Infinity,
+          actions.concat(orderedSelection(original,compact?live:null)));
+        if(after.states.some(v=>!v)||!sameMembers(after.members,saved.members))await rollback();
+      }
+      if(small && (restore || foldingLayers))
+        groupHint={document:target.document_id,ids:(restore?original:target).layer_ids.slice(),groups:groups.slice()};
+      if(foldingLayers)folded={groups:groupTarget,members,source:{document_id:target.document_id,
+        active_layer_id:target.active_layer_id,layer_ids:target.layer_ids.slice()}};
+      return {verified:true,count:changes.length,group_ids:groups,expanded,selected_groups:shortcut && !restore,
+        restored_layers:restore?original.layer_ids.length:0,command:request.command,
+        group_timings_ms:{modal_wait_ms:entered-started,precheck_ms:checkedAt-entered,
+          apply_verify_ms:Date.now()-checkedAt,host_calls:hostCalls,descriptors},
+        selection_context:shortcut?null:readFeedback()};
+    } catch(error) {
+      if(written&&!restored)error.resultUnknown=true;
+      throw error;
+    }
+  }
   async function readOrder(doc,minimum=32,includeParents=false) {
     // Photoshop's AM count includes nested layers and section markers.
     try {
@@ -762,8 +991,15 @@ function createCapsActions(ps,session,capture,selectionContext,readNativeTree,ca
     if(command==='convertSmartObjectsIndividually')return convertIndividually(request);
     if(['selectAbove','selectBelow','extendAbove','extendBelow'].includes(command))return select(request);
     if(command==='copyStyle' || command==='pasteStyle')return styles(request,source);
-    return ps.core.executeAsModal(async context=>{
+    const groupStarted=command==='collapseGroups'?Date.now():0;
+    let groupFinished;
+    const result=await ps.core.executeAsModal(async context=>{
       if(context.isCancelled || Date.now()>request.expires_at_ms)throw Error('Cancelled or expired');
+      if(command==='collapseGroups'){
+        const group=await collapseGroups(context,request,groupStarted);
+        groupFinished=Date.now();
+        return group;
+      }
       const actual=await capture();
       if(actual.document_id!==expected.document_id || actual.active_layer_id!==expected.active_layer_id || actual.layer_ids.join(',')!==expected.layer_ids?.join(','))throw Error('Caps target changed');
       const doc=ps.app.activeDocument;
@@ -838,8 +1074,10 @@ function createCapsActions(ps,session,capture,selectionContext,readNativeTree,ca
         throw error;
       }
     },{commandName:'Menu '+command,interactive:command==='editStyle' || command==='renameLayer',timeOut:0});
+    if(groupFinished && result?.group_timings_ms)result.group_timings_ms.modal_exit_ms=Date.now()-groupFinished;
+    return result;
   }
-  return {commands,execute,styleClipboard:()=>styleClipboard,clearStyle:()=>{styleClipboard=false;}};
+  return {commands,execute,groupEvent,observeGroups,styleClipboard:()=>styleClipboard,clearStyle:()=>{styleClipboard=false;}};
 }
 
 function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,selectionContext,

@@ -18,7 +18,7 @@ static void openGradientStyle() {
 }
 static bool quickDividerAt(int i,POINT point) {
     return (i!=0 && i!=3 && point.x<quickRows[i].left+scale) ||
-        (i!=2 && i!=6 && point.x>=quickRows[i].right-scale);
+        (i!=collapseQuickIndex && i!=6 && (i!=2 || panelKind==2) && point.x>=quickRows[i].right-scale);
 }
 static int holdActionAt(POINT point) {
     if(menuToolsVisible() || globalSettings.visible || clipboardChoice.active)return -1;
@@ -38,6 +38,7 @@ static int holdActionAt(POINT point) {
     }
     if(panelKind==1 && canExecute() && PtInRect(&newTextToolRow,point))return 103;
     if(panelKind==1 && canExecute() && PtInRect(&tableToolRow,point))return tableToolAction;
+    if((panelKind==1 || (panelKind==2 && layerAware)) && canExecute() && PtInRect(&dimensionToolRow,point))return dimensionToolAction;
     if(toolEnabled(1) && PtInRect(&toolRow,point))return 71;
     if(gradientStyleTarget() && PtInRect(&gradientStyleRow,point))return gradientStyleToolAction;
     if(!gradientLaunching && gradientMapMenuTarget() && PtInRect(&gradientMapToolRow,point))return gradientMapToolAction;
@@ -47,7 +48,7 @@ static int holdActionAt(POINT point) {
     }
     if(canExecute() && !shapeEditor.dirty && PtInRect(&gradientPasteBounds,point))return 101;
     if(shapeEditor.ready() && shapeEditor.hit(point))return 100;
-    for(int i=0;i<7;++i)if(quickEnabled(i) && PtInRect(&quickRows[i],point)) {
+    for(int i=0;i<int(quickRows.size());++i)if(quickEnabled(i) && PtInRect(&quickRows[i],point)) {
         if(quickDividerAt(i,point))return -1;
         return 32+i;
     }
@@ -95,7 +96,7 @@ static void applyMenuOpenFlags(WPARAM wp,LPARAM lp) {
     layerLocked=(wp&(1u<<25))!=0;layerCrossParents=(wp&(1u<<26))!=0;
     textSourceLayer=(wp&(1ull<<58))!=0;
     tableSourceLayer=textSourceLayer && (wp&(1ull<<60))!=0;
-    quickMask=static_cast<unsigned>((wp>>32)&127);
+    quickMask=static_cast<unsigned>((wp>>32)&255);
     contextMode=(wp&8)!=0;menuEpoch=lp;setHoldMode((wp&16)!=0);
     capsTrigger=(wp&(1ull<<61))!=0;
     if(wp&(1ull<<59)){
@@ -126,6 +127,7 @@ static void finishHold(POINT point,bool requireHighlight=false,const POINT* curr
     if(shapeEyedropActive){stopShapeEyedrop();chosen=-1;}
     if(chosen==103){pinned=true;pieReady=false;menuTools.open("new-text");return;}
     if(chosen==tableToolAction){pinned=true;pieReady=false;menuTools.open("table");return;}
+    if(chosen==dimensionToolAction){pinned=true;pieReady=false;menuTools.open("dimension");return;}
     if(chosen==71){pinned=true;pieReady=false;menuTools.open("typeset");return;}
     if(chosen==gradientStyleToolAction){openGradientStyle();return;}
     if(chosen==gradientMapToolAction){pinned=true;openGradientMapMenu();return;}
@@ -135,7 +137,7 @@ static void finishHold(POINT point,bool requireHighlight=false,const POINT* curr
     if(chosen==101)send("gradient.pasteLayers");
     else if(chosen>=shapeToolFirst && chosen<shapeToolFirst+int(shapeToolActions.size()))send(shapeToolActions[chosen-shapeToolFirst]);
     else if(chosen>=40 && chosen<40+int(capsRows.size()))send(capsActions[chosen-40]);
-    else if (chosen>=32 && chosen<39)send(quickActions[chosen-32]);
+    else if (chosen>=32 && chosen<32+int(quickActions.size()))send(quickActions[chosen-32]);
     else if (chosen>=recentActionBase) send((std::string("document.recent.")+shownPresets.at(chosen-recentActionBase).id).c_str());
     else if (chosen>=4) send((std::string("label.")+labelColors[chosen-4].id).c_str());
     else send(chosen<0?"hide":rowAction(chosen));

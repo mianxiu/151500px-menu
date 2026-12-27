@@ -1367,6 +1367,7 @@ class Desktop:
         v_key = caps_key('pasteStyle')
         x_key = caps_key('cutMove')
         f_key = caps_key('editStyle')
+        g_key = caps_key('collapseGroups')
         w_key = caps_key('selectAbove')
         s_key = caps_key('selectBelow')
         if d_key: items.append(f'{d_key} 复制填充')
@@ -1377,6 +1378,7 @@ class Desktop:
             items.append(f'{v_key} 粘贴{suffix}')
         if x_key: items.append(f'{x_key} 移动')
         if f_key: items.append(f'{f_key} 样式窗')
+        if g_key: items.append(f'{g_key} 折叠/展开组')
         if w_key and s_key: items.append(f'{w_key}/{s_key} 选层')
         return items
 
@@ -1701,6 +1703,9 @@ class Desktop:
                 if mode in ('table','new-text'):
                     if not self.panel_context or self.panel_context.current['kind']!='canvas':
                         raise RuntimeError('请在 Photoshop 画布上单选一个图层，然后按 Caps 打开表格')
+                if mode=='dimension':
+                    if not self.panel_context or self.panel_context.current['kind'] not in ('canvas','layers'):
+                        raise RuntimeError('请在 Photoshop 画布或图层面板按 Caps 打开尺寸标注')
                 if mode in ('split','typeset'):
                     value=selected_text if selected_text is not None else self.menu_layer_context or {}
                     if selected_text is not None and (not fresh(value) or any(
@@ -1713,10 +1718,10 @@ class Desktop:
                         raise RuntimeError('请单选未锁定的文字图层或文字对象，或多选未锁定的文字图层后打开文本工具')
                     if selected_text is not None:self.menu_layer_context=dict(value)
                 self.hold_active=False;self.menu_tools_active=True
-                self.text_tool_owner=self.target if mode in ('split','typeset','table','new-text') else None
+                self.text_tool_owner=self.target if mode in ('split','typeset','table','new-text','dimension') else None
                 self.text_tool_foreground=None
-                self.typeset_open=mode in ('typeset','table','new-text')
-                if self.input_focus:self.input_focus.menu_open('typeset' if mode in ('table','new-text') else mode)
+                self.typeset_open=mode in ('typeset','table','new-text','dimension')
+                if self.input_focus:self.input_focus.menu_open('typeset' if mode in ('table','new-text','dimension') else mode)
                 self.menu_epoch+=1
                 current=self.menu_epoch
                 self._menu_message(self.hwnd,0x800d,1,self.menu_epoch)
@@ -1727,7 +1732,7 @@ class Desktop:
                 work=win32api.GetMonitorInfo(win32api.MonitorFromWindow(self.target,2))['Work']
                 dpi=self.icons.u.GetDpiForWindow(self.hwnd) or 96
                 bounds=panel_bounds(rect,work,(round(anchor[0]+12*dpi/96),round(anchor[1]+12*dpi/96)),round((432 if mode=='search' else 632)*dpi/96),round((274 if mode=='search' else 780)*dpi/96))
-                if mode in ('typeset','table','new-text'):
+                if mode in ('typeset','table','new-text','dimension'):
                     bounds=typeset_bounds(rect,work,dpi/96)
                 self.gui.SetWindowPos(self.hwnd,0,*bounds,0x4|0x10)
                 scale=dpi/96
@@ -1789,6 +1794,11 @@ class Desktop:
                 self.layer_wake.clear()
                 delay=.04
                 try:
+                    # Priority path: when an open menu is waiting for its fresh read-only
+                    # layer context, publish/finish that request BEFORE background cache reads.
+                    self._cancel_closed_menu_context()
+                    self._publish_menu_context()
+                    self._finish_menu_context()
                     previous_context=self.layer_context
                     if self.visible or self._is_photoshop(self.gui.GetForegroundWindow()):
                         self.layer_context=self.layer_context_provider()
@@ -1810,7 +1820,18 @@ class Desktop:
                     folder=pending.get('folder') if pending and self.visible else None
                     if folder is None and getattr(self,'layer_move_active',False) and self.layer_context_watch_folder:
                         folder=self.layer_context_watch_folder()
-                    self.layer_wake.follow(folder)
+                    idle_source=None
+                    if (folder is None and delay<2 and not self.visible and not pending
+                            and not self.thumbnail_read and not self.thumbnail_target
+                            and not getattr(self,'layer_move_active',False) and self.layer_context_watch_folder):
+                        folder=self.layer_context_watch_folder()
+                        if folder is not None:
+                            # Local menu/focus wakes bypass this filter. Only the
+                            # idle reader can ignore unrelated receipt writes.
+                            idle_source='layer-context.json'
+                            delay=.2
+                    if idle_source:self.layer_wake.follow(folder,idle_source)
+                    else:self.layer_wake.follow(folder)
                     self._finish_menu_context()
                 except Exception:
                     self.layer_context=unavailable()
@@ -2367,53 +2388,155 @@ class Desktop:
         self.hide(restore=self._scope())
 
     def _cancel_closed_menu_context(self):
+        # Empty slots require no UI lock. A concurrent publisher sets
+        # layer_wake; nonempty requests are always rechecked under the lock.
+        if not getattr(self,'menu_context_active',None):return
         with self.window_lock:
             request=getattr(self,'menu_context_active',None)
+            superseded=(isinstance(self.menu_context_pending,dict) and self.menu_context_pending is not request)
+            failed_open=(self.menu_context_pending is None and self.menu_context_delivery.get('phase') in ('expired','error'))
             if not request or (self.visible and request['epoch']==self.menu_epoch and
-                               getattr(self,'clipboard_epoch',None)!=self.menu_epoch):return
+                               getattr(self,'clipboard_epoch',None)!=self.menu_epoch and
+                               not superseded and not failed_open):return
         cancel=getattr(self,'menu_context_canceller',None)
         if cancel:cancel(request)
         with self.window_lock:
             if self.menu_context_active is request:self.menu_context_active=None
 
+    def _emit_menu_context_state(self, epoch, phase, message='', retryable=False):
+        if not self.visible or self.menu_epoch != epoch:
+            return
+        self._send_menu_event({
+            'type': 'menu.context.state',
+            'epoch': epoch,
+            'phase': phase,
+            'message': message,
+            'retryable': bool(retryable),
+        })
+
+    def _schedule_menu_context_retry(self, pending, reason, message, delay_s=0.25):
+        """Schedule at most ONE bounded read-only retry on the same open menu epoch."""
+        attempt = int(pending.get('attempt', 0))
+        if attempt >= 1 or not self.visible or self.menu_epoch != pending.get('epoch'):
+            return False
+        now = time.monotonic()
+        retried = {
+            'epoch': pending['epoch'],
+            'unpublished': True,
+            'attempt': attempt + 1,
+            'not_before': now + delay_s,
+            'deadline': now + 6.0,
+        }
+        if pending.get('hover_return'): retried['hover_return'] = True
+        if pending.get('busy_wake'): retried['busy_wake'] = True
+        if pending.get('canvas_read'): retried['canvas_read'] = True
+        if 'text_target' in pending: retried['text_target'] = pending['text_target']
+        self.menu_context_pending = retried
+        self.menu_context_delivery = {
+            'phase': 'retrying',
+            'epoch': pending['epoch'],
+            'attempt': retried['attempt'],
+            'reason': reason,
+        }
+        self._emit_menu_context_state(pending['epoch'], 'retrying', message, retryable=False)
+        self.layer_wake.set()
+        return True
+
+    @window_transition
+    def retry_menu_context(self, epoch=None):
+        """User-initiated read-only refresh for the currently open menu (never retries writes)."""
+        if not self.visible or not self.menu_context_requester:
+            return False
+        if epoch is not None and epoch != self.menu_epoch:
+            return False
+        if self.menu_tools_active or getattr(self, 'clipboard_epoch', None) == self.menu_epoch:
+            return False
+        panel = self.panel_context.current if self.panel_context else {'kind': 'generic'}
+        if panel.get('kind') not in ('layers', 'canvas') or panel.get('input_focused'):
+            return False
+        now = time.monotonic()
+        pending = {
+            'epoch': self.menu_epoch,
+            'unpublished': True,
+            'attempt': 1,
+            'deadline': now + 8.0,
+        }
+        if panel.get('kind') == 'canvas':
+            pending['canvas_read'] = True
+        self.menu_context_pending = pending
+        self.menu_context_delivery = {'phase': 'manual-retry', 'epoch': self.menu_epoch}
+        self._emit_menu_context_state(self.menu_epoch, 'reading', '正在重新读取 Photoshop 图层状态…', retryable=False)
+        self.layer_wake.set()
+        return True
+
     def _publish_menu_context(self):
+        if not self.menu_context_pending:return
         with self.window_lock:
             pending=self.menu_context_pending
             if pending and (pending.get('resume') or not self.visible or self.menu_epoch!=pending['epoch']
                     or time.monotonic()>pending['deadline']):
                 return self._apply_menu_context(pending,None,None)
             if not pending or not pending.get('unpublished'):return
+            if pending.get('not_before') and time.monotonic()<pending['not_before']:return
             if pending.get('resume'):self.menu_context_pending=None;return
             if not self.visible or self.menu_epoch!=pending['epoch'] or self.stop.is_set() or time.monotonic()>pending['deadline']:
                 self.menu_context_pending=None;return
-            pending['unpublished']=False  # Exactly one publication per menu.
+            pending['unpublished']=False  # Exactly one publication per attempt.
             options={'shape_not_before_ms':pending['shape_not_before_ms']} if 'shape_not_before_ms' in pending else {}
+        pub_error=''
         try:request=self.menu_context_requester(pending['epoch'],**options)
-        except Exception:
-            logging.exception('Fresh menu context request failed');request=None
+        except Exception as exc:
+            logging.warning('Fresh menu context request failed (attempt=%s): %s', pending.get('attempt', 0), exc)
+            pub_error=str(exc)
+            request=None
         with self.window_lock:
             # Retain the published ID even if close/reopen raced publication.
             # The monitor cancels it outside this lock on its next iteration.
             if request:self.menu_context_active=request
             if self.menu_context_pending is not pending:return
             if request and self.visible and self.menu_epoch==pending['epoch'] and not self.stop.is_set():
+                now=time.monotonic()
                 request['deadline']=min(request['deadline'],pending['deadline'])
+                request['attempt']=int(pending.get('attempt',0))
+                request['published_at']=now
+                # If UXP does not even acknowledge reading within 2.5s on attempt 0, trigger one bounded read-only retry.
+                request['ack_deadline']=now+2.5 if request['attempt']==0 else request['deadline']
                 if pending.get('hover_return'):request['hover_return']=True
                 if pending.get('busy_wake'):request['busy_wake']=True
                 if pending.get('canvas_read'):request['canvas_read']=True
                 if 'text_target' in pending:request['text_target']=pending['text_target']
                 self.menu_context_pending=request
-            else:self.menu_context_pending=None
+            else:
+                if self.visible and self.menu_epoch==pending['epoch'] and not self.stop.is_set():
+                    if not self._schedule_menu_context_retry(pending,'publish-error','正在重新连接 Photoshop 图层状态…',0.25):
+                        self.menu_context_delivery={'phase':'publish-failed','epoch':pending['epoch'],'error':pub_error}
+                        self.menu_context_pending=None
+                        self._emit_menu_context_state(pending['epoch'],'failed',
+                            '无法读取图层状态（Photoshop 未响应或插件未就绪）',retryable=True)
+                else:
+                    self.menu_context_pending=None
 
     def _finish_menu_context(self):
         # Disk I/O and schema/catalog validation must not hold the same lock
         # used by Caps/open/hide. Revalidate the exact pending object on commit.
+        if not self.menu_context_pending:
+            self._menu_context_file_cache=None
+            return
         with self.window_lock:
             pending=self.menu_context_pending
         if not pending:
             self._menu_context_file_cache=None
             return
         if 'id' not in pending:
+            if not pending.get('unpublished'):
+                return self._apply_menu_context(pending,None,None)
+            return
+        # Fast unacknowledged-stall check even when menu-context-result.json hasn't changed yet.
+        now=time.monotonic()
+        if (not pending.get('acked') and not pending.get('applied_phase')
+                and pending.get('ack_deadline') and now>pending['ack_deadline']):
+            return self._apply_menu_context(pending,None,None)
+        if now>pending['deadline']:
             return self._apply_menu_context(pending,None,None)
         try:
             source=pending['folder']/'menu-context-result.json'
@@ -2442,20 +2565,48 @@ class Desktop:
     def _apply_menu_context(self,pending,snapshot,prepared):
         if self.menu_context_pending is not pending:return
         if pending.get('resume'):self.menu_context_pending=None;return
-        if not self.visible or self.menu_epoch!=pending['epoch'] or time.monotonic()>pending['deadline']:
-            self.menu_context_delivery={'phase':'expired' if self.visible and self.menu_epoch==pending['epoch'] else 'closed','epoch':pending['epoch']}
+        now=time.monotonic()
+        if not self.visible or self.menu_epoch!=pending['epoch']:
+            self.menu_context_delivery={'phase':'closed','epoch':pending['epoch']}
             self.menu_context_pending=None;return
-        if 'id' not in pending:return
+        ack_stalled=(not pending.get('acked') and not pending.get('applied_phase')
+                     and pending.get('ack_deadline') and now>pending['ack_deadline'])
+        if now>pending['deadline'] or ack_stalled:
+            if not pending.get('applied_phase'):
+                # Only the current publication protocol assigns an acknowledgement
+                # deadline. Legacy observations expire at their original deadline.
+                if pending.get('ack_deadline') and self._schedule_menu_context_retry(pending,'ack-timeout' if ack_stalled else 'timeout',
+                        '图层同步较慢，正在重试读取…',0.15):
+                    return
+                self.menu_context_delivery={'phase':'expired','epoch':pending['epoch'],'attempt':pending.get('attempt',0)}
+                self.menu_context_pending=None
+                self._emit_menu_context_state(pending['epoch'],'failed',
+                    '图层状态读取超时（Photoshop 可能正打开弹窗）',retryable=True)
+                return
+            self.menu_context_delivery={'phase':'expired','epoch':pending['epoch']}
+            self.menu_context_pending=None;return
+        if 'id' not in pending or not isinstance(snapshot,dict):return
         try:
             if snapshot.get('menu_request_id')!=pending['id']:return
             phase=snapshot.get('menu_phase','completed')
             if phase=='reading':
                 if snapshot.get('schema')==1 and snapshot.get('session')==pending['session'] and not pending.get('applied_phase'):
+                    pending['acked']=True
                     # This is read acceptance, NOT a usable layer snapshot.
                     # A fixed deadline from publication cannot be renewed by
                     # repeated markers, heartbeats or an unfinished mutation.
                     pending['deadline']=max(pending['deadline'],pending.get('completion_deadline',pending['deadline']))
                     self.menu_context_delivery={'phase':'reading','epoch':pending['epoch']}
+                return
+            if phase=='error':
+                if snapshot.get('schema')==1 and snapshot.get('session')==pending['session'] and not pending.get('applied_phase'):
+                    err=str(snapshot.get('error') or 'Photoshop 正忙').strip()[:120]
+                    if self._schedule_menu_context_retry(pending,'uxp-error','Photoshop 正忙，正在重试读取图层…',0.30):
+                        return
+                    self.menu_context_delivery={'phase':'error','epoch':pending['epoch'],'error':err}
+                    self.menu_context_pending=None
+                    self._emit_menu_context_state(pending['epoch'],'failed',
+                        f'读取图层失败：{err}',retryable=True)
                 return
             if phase not in ('basic','completed') or pending.get('applied_phase')==phase:return
             if pending.get('hover_return') and (phase!='completed' or getattr(self,'preview_input_guard',None)
@@ -2802,6 +2953,34 @@ class Desktop:
                 and self.gui.GetForegroundWindow()==self.target and self.gui.IsWindowEnabled(self.target)):
             self.shape_draw=(*draw[:3],True)
         self._native_config()
+
+    def group_menu_idle(self):
+        # The asyncio thread may only take this shortcut without waiting.
+        # Any transition or active UI is rechecked on the normal worker.
+        if not self.window_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._group_menu_idle_locked()
+        finally:
+            self.window_lock.release()
+
+    @window_transition
+    def hide_for_group_shortcut(self):
+        if not self._group_menu_idle_locked():
+            return self.hide()
+
+    def _group_menu_idle_locked(self):
+        # Most direct chords start with Photoshop already focused. Avoid a
+        # cross-process ShowWindow, hotkey reconfiguration and layer wake
+        # only when there is absolutely no active menu state to retire.
+        return not (self.visible or self.opening_menu or self.hold_active or self.restore_pending
+                or self.menu_context_pending or self.menu_context_active or self.menu_tools_active
+                or self.layer_tab_stage or self.edit_activation or self.preview_input_guard
+                or getattr(self,'mask_preview',None) or getattr(self,'color_editor_active',False) or self.text_tool_owner
+                or self.typeset_open or self.canvas_shape_epoch is not None
+                or not self.hwnd or not self.gui.IsWindow(self.hwnd)
+                or self.gui.IsWindowVisible(self.hwnd)
+                or not self.target or self.gui.GetForegroundWindow()!=self.target)
 
     @window_transition
     def hide(self, restore=True, *, menu_request=0):

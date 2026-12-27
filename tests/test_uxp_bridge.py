@@ -980,6 +980,18 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.bridge.tasks.get(result['task_id'])['target']['layer_ids'],[2])
             self.assertNotIn('capture_current',self.bridge.tasks.get(result['task_id'])['target'])
 
+    async def test_direct_groups_use_only_a_recent_session_hint_never_a_cached_target(self):
+        import time
+        self.bridge.transport.call.side_effect=None
+        self.bridge.transport.call.return_value={'result':{'verified':True,'count':1},'captured_target':self.target}
+        for age,protocol,reused in ((0,(0,3,300),True),(2,(0,3,300),False),(0,(0,3,287),False)):
+            self.bridge._clipboard_protocol_hint=(time.monotonic()-age,protocol,'test')
+            with patch.object(self.bridge,'_observe_transport',return_value=(None,{'session':'test','probe_version':'0.3.300'})) as lookup:
+                result=await self.bridge.execute('collapseGroups',capture_current=True)
+                self.assertEqual(lookup.call_count,0 if reused else 1)
+                self.bridge.transport.call.assert_called_with('set_label',capture_current=True,capture_session='test',command='collapseGroups')
+                self.assertEqual(result['target']['layer_ids'],[2])
+
     async def test_direct_caps_older_plugin_uses_original_capture_and_menu_never_rebinds(self):
         root=Path(self.temp.name);self.bridge.transport.folder=root
         (root/'probe-last.json').write_text(json.dumps({'probe_version':'0.3.33','session':'test'}),'utf-8')

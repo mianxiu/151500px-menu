@@ -2,6 +2,7 @@
 #include <shobjidl.h>
 #include <string_view>
 #include "ManagerDiagnosticClock.h"
+#include "ShortcutRecorder.h"
 
 static std::string shortcut(const std::string& raw);
 static ImU32 healthToneColor(const std::string& tone);
@@ -442,17 +443,9 @@ class Panel {
         for(char& ch:out)if(ch>='a' && ch<='z')ch=char(ch-'a'+'A');
         return out;
     }
-    void editRolePrefix(){
+    void applyRolePrefix(const std::string& next){
         const auto old=text(field("shortcut_prefix"));
-        Rows choices;
-        for(std::string k:{"capslock","tab","`","space","xbutton1","xbutton2"})
-            choices.emplace_back(keyDisplayLabel(k),k);
-        for(int n=1;n<=24;++n)choices.emplace_back("F"+std::to_string(n),"f"+std::to_string(n));
-        line(t({"组合功能键（自动替换关联组合键）","Combo key (updates linked shortcuts)"}),MenuTextRole::Control);
-        const int idx=MenuControls::listChoice("##combo-key",keyDisplayLabel(old).c_str(),choices,nullptr,nullptr,nullptr,{},scale,
-            t({"无可用项目","No items available"}),t({"筛选","Filter"}),old.c_str(),{},std::min(240.f*scale,ImGui::GetContentRegionAvail().x));
-        if(idx<0 || choices[size_t(idx)].second==old || old.empty())return;
-        const auto next=choices[size_t(idx)].second;
+        if(old.empty() || next==old)return;
         draft["shortcut_prefix"]=next;
         for(const auto& item:value({"settings","shortcuts"}).items()){
             const auto key="shortcuts."+item.key();
@@ -462,8 +455,33 @@ class Panel {
         }
         shortcutCheckAfter=Clock::now()+std::chrono::milliseconds(50);
     }
+    void recordButton(const char* key){
+        auto& recorder=shortcutRecorder;
+        const bool recording=recorder.active() && recorder.field==key;
+        if(button(recording?Label{"取消","Cancel"}:Label{"录入","Record"})){
+            if(recording)recorder.clear();
+            else recorder.begin(key,text(field("shortcut_prefix")));
+        }
+    }
+    void editRolePrefix(){
+        const auto old=text(field("shortcut_prefix"));
+        Rows choices;
+        for(std::string k:{"capslock","tab","`","space","xbutton1","xbutton2"})
+            choices.emplace_back(keyDisplayLabel(k),k);
+        for(int n=1;n<=24;++n)choices.emplace_back("F"+std::to_string(n),"f"+std::to_string(n));
+        line(t({"组合功能键（自动替换关联组合键）","Combo key (updates linked shortcuts)"}),MenuTextRole::Control);
+        const int idx=MenuControls::listChoice("##combo-key",keyDisplayLabel(old).c_str(),choices,nullptr,nullptr,nullptr,{},scale,
+            t({"无可用项目","No items available"}),t({"筛选","Filter"}),old.c_str(),{},std::min(240.f*scale,ImGui::GetContentRegionAvail().x));
+        ImGui::SameLine();
+        ImGui::PushID("shortcut_prefix");
+        recordButton("shortcut_prefix");
+        ImGui::PopID();
+        if(idx>=0)applyRolePrefix(choices[size_t(idx)].second);
+    }
     void editShortcut(const char* key,const char* binding){
         ImGui::PushID(key);
+        recordButton(key);
+        ImGui::SameLine(0,4*scale);
         const bool required=std::string_view(binding)=="toggle" || std::string_view(binding)=="hide";
         std::string current=text(field(key,binding));
         for(char& ch:current)if(ch>='A' && ch<='Z')ch=char(ch-'A'+'a');
@@ -1268,7 +1286,7 @@ class Panel {
         const auto shortcuts=shortcutDraft();
         const bool checked=!shortcuts.is_null() && shortcuts==checkedShortcuts;
         const bool editingAllowed=pending.empty() || pending=="status" || pending==shortcutCheckAction;
-        const bool canSave=!draft.empty() && canAct() && shortcutDraftAllowsSave(shortcuts);
+        const bool canSave=!shortcutRecorder.active() && !draft.empty() && canAct() && shortcutDraftAllowsSave(shortcuts);
         bool save=false;
         if(selected==Page::Shortcuts){
             const auto currentToggle=text(field("shortcuts.toggle","toggle"));
@@ -1311,7 +1329,7 @@ class Panel {
                     {"shortcuts.copyShapeFill","capslock+d"},{"shortcuts.copyStyle","capslock+c"},
                     {"shortcuts.pasteStyle","capslock+v"},{"shortcuts.editStyle","capslock+f"},
                     {"shortcuts.convertSmartObject","f5"},{"shortcuts.cutMove","capslock+x"},
-                    {"shortcuts.renameLayer","f2"},
+                    {"shortcuts.renameLayer","f2"},{"shortcuts.collapseGroups","capslock+g"},
                 };
                 draft["shortcut_prefix"]="capslock";
                 for(const auto& item:defaults)draft[item.first]=item.second;
@@ -1330,6 +1348,29 @@ class Panel {
             ImGui::SameLine();
             action({"勾选选项/工具","Check Options/Tools"},"ui.restore_tab_chrome",idle());
             editRolePrefix();
+            if(shortcutRecorder.active())
+                line(t({"请按键或组合键，点击取消可退出录入。","Press a key or chord. Click Cancel to stop recording."}),MenuTextRole::Secondary);
+            else if(shortcutRecorder.invalid)
+                shortcutIssueLine({"不支持该按键。字母和数字需搭配组合功能键或修饰键。","Unsupported key. Use a prefix or modifier with letters and digits."});
+            const auto roleKey=text(field("shortcut_prefix"));
+            auto assigned=[&](const char* name){
+                if(currentToggle==name || roleKey==name)return true;
+                for(const auto& item:draft.items())
+                    if(item.key().rfind("shortcuts.",0)==0 && item.value()==name)return true;
+                return false;
+            };
+            if(assigned("space"))
+                shortcutIssueLine({"空格用于 Photoshop 临时抓手。绑定后，菜单在工作区会优先使用空格。","Space normally pans in Photoshop. This binding takes priority in the workspace."});
+            if(assigned("tab"))
+                line(t({"Tab 原本切换 Photoshop 面板显示。绑定后，菜单在工作区优先响应。","Tab normally toggles Photoshop panels. The menu takes priority in the workspace."}),MenuTextRole::Secondary);
+            if(assigned("`"))
+                shortcutIssueLine({"反引号可能占用 Photoshop 画笔临时擦除。","Backtick can override Photoshop's temporary brush eraser."});
+            if(currentToggle.rfind("f",0)==0 || roleKey.rfind("f",0)==0)
+                shortcutIssueLine({"功能键可能已分配给 Photoshop 面板或动作。","A function key may already control a Photoshop panel or action."});
+            if(assigned("ctrl+space") || assigned("alt+space"))
+                shortcutIssueLine({"该组合可能与画布缩放或系统菜单冲突。","This chord may conflict with zoom or the system menu."});
+            if(assigned("ctrl+g") || assigned("ctrl+shift+g"))
+                shortcutIssueLine({"该组合可能与 Photoshop 编组或取消编组冲突。","This chord may override Photoshop Group or Ungroup."});
             if(!draft.empty() && !shortcutDraftAllowsSave(shortcuts)){
                 if(checked)shortcutIssueLine({"保存前请修正标黄快捷键","Fix highlighted shortcuts before saving"});
                 else if(shortcuts==requestedShortcuts && pending!=shortcutCheckAction){
@@ -1367,6 +1408,7 @@ class Panel {
                 {"moveToTop",{"移到顶部","Move to top"}},
                 {"moveToBottom",{"移到底部","Move to bottom"}},
                 {"select",{"选择组内图层","Select layers in group"}},
+                {"collapseGroups",{"折叠 / 展开所在组","Collapse / expand groups"}},
                 {"color",{"橙色图层标签","Orange layer label"}},
                 {"copyStyle",{"复制图层样式","Copy layer style"}},
                 {"pasteStyle",{"粘贴样式 / 填充","Paste style / fill"}},
@@ -1404,12 +1446,12 @@ class Panel {
             if(visibleItems.empty()){
                 if(!showCaps)
                     line(t({"未找到匹配的快捷键","No matching shortcuts"}),MenuTextRole::Secondary);
-            }else if(ImGui::GetContentRegionAvail().x>=680*scale){
+            }else if(ImGui::GetContentRegionAvail().x>=790*scale){
                 if(ImGui::BeginTable("##shortcuts-grid",4,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_BordersInnerH)){
                     ImGui::TableSetupColumn("lbl-l",ImGuiTableColumnFlags_WidthStretch,1.0f);
-                    ImGui::TableSetupColumn("in-l",ImGuiTableColumnFlags_WidthFixed,195*scale);
+                    ImGui::TableSetupColumn("in-l",ImGuiTableColumnFlags_WidthFixed,238*scale);
                     ImGui::TableSetupColumn("lbl-r",ImGuiTableColumnFlags_WidthStretch,1.0f);
-                    ImGui::TableSetupColumn("in-r",ImGuiTableColumnFlags_WidthFixed,195*scale);
+                    ImGui::TableSetupColumn("in-r",ImGuiTableColumnFlags_WidthFixed,238*scale);
                     for(size_t i=0;i<visibleItems.size();i+=2){
                         ImGui::TableNextRow();
                         for(size_t side=0;side<2 && i+side<visibleItems.size();++side){
@@ -1427,7 +1469,7 @@ class Panel {
             }else{
                 if(ImGui::BeginTable("##shortcuts-list",2,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_BordersInnerH)){
                     ImGui::TableSetupColumn("lbl",ImGuiTableColumnFlags_WidthStretch,1.f);
-                    ImGui::TableSetupColumn("in",ImGuiTableColumnFlags_WidthFixed,215*scale);
+                    ImGui::TableSetupColumn("in",ImGuiTableColumnFlags_WidthFixed,245*scale);
                     for(const auto* itemPtr:visibleItems){
                         const auto& item=*itemPtr;
                         ImGui::TableNextRow();
@@ -1809,8 +1851,41 @@ class Panel {
 public:
     explicit Panel(HWND window,DWORD parent):owner(window),backendPid(parent),pipe(parent){}
     void showUpdates(){group=3;tab=0;}
+    bool recordShortcutMessage(const MSG& event){
+        auto& recorder=shortcutRecorder;
+        if(!recorder.active())return false;
+        if(event.hwnd!=owner || page()!=Page::Shortcuts || GetForegroundWindow()!=owner ||
+           !canAct() || !IsWindowVisible(owner) || IsIconic(owner)){
+            if(event.hwnd==owner)recorder.clear();
+            return false;
+        }
+        const UINT msg=event.message;
+        if(msg==WM_LBUTTONDOWN || msg==WM_RBUTTONDOWN || msg==WM_MBUTTONDOWN){
+            recorder.clear();
+            // Cancel the pending capture before any other click is processed.
+            return true;
+        }
+        bool used=false;
+        if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN || msg==WM_KEYUP || msg==WM_SYSKEYUP){
+            const bool down=msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN;
+            used=recorder.key(int(event.wParam),down,down && (event.lParam&(1LL<<30)));
+        }else if(msg==WM_XBUTTONDOWN || msg==WM_XBUTTONUP)
+            used=recorder.key(GET_XBUTTON_WPARAM(event.wParam)==XBUTTON1?VK_XBUTTON1:VK_XBUTTON2,msg==WM_XBUTTONDOWN);
+        if(!recorder.candidate.empty()){
+            if(recorder.field=="shortcut_prefix")applyRolePrefix(recorder.candidate);
+            else{
+                draft[recorder.field]=recorder.candidate;
+                shortcutCheckAfter=Clock::now()+std::chrono::milliseconds(50);
+            }
+            recorder.clear();
+        }
+        return used;
+    }
     bool tick(bool visible){
         bool changed=false;
+        if(!shortcutRecorder.field.empty() && (!visible || page()!=Page::Shortcuts || GetForegroundWindow()!=owner)){
+            shortcutRecorder.clear();changed=true;
+        }
         const auto response=pipe.poll();
         if(!response.is_null()){handle(response);changed=true;}
         if(pipe.failed && !reportedTransportFailure){

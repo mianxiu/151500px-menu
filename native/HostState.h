@@ -35,6 +35,10 @@ static ULONGLONG feedbackStarted=0;
 static ULONGLONG completionStarted=0;
 static ULONGLONG taskStarted=0;
 static std::string taskName,taskError,taskRecovery;
+static std::string menuSyncPhase,menuSyncMessage;
+static bool menuSyncRetryable=false;
+static ULONGLONG menuOpenedAt=0;
+static RECT menuSyncRetryBounds{};
 static int taskQueueCount=0;
 struct PreviewProgress {
     bool active=false;std::string stage,phase,operation;int done=0,total=0,frame=0;float displayed=0;
@@ -262,9 +266,10 @@ static bool textSourceLayer=false;
 static bool tableSourceLayer=false;
 static LPARAM gradientMapMenuEpoch=0;
 static unsigned quickMask=0;
-static const std::array<const char*,7> quickActions={"layer.new","layer.solid","layer.group","adjustment.curves","adjustment.hueSaturation","adjustment.colorBalance","adjustment.blackWhite"};
-static const std::array<const char*,7> quickLabels={"新建空白图层","新建纯色填充图层","选中图层打组","新建曲线调整图层","新建色相饱和度调整图层","新建色彩平衡调整图层","新建黑白调整图层"};
-static std::array<RECT,7> quickRows{};
+static constexpr int collapseQuickIndex=7;
+static const std::array<const char*,8> quickActions={"layer.new","layer.solid","layer.group","adjustment.curves","adjustment.hueSaturation","adjustment.colorBalance","adjustment.blackWhite","collapseGroups"};
+static const std::array<const char*,8> quickLabels={"新建空白图层","新建纯色填充图层","选中图层打组","新建曲线调整图层","新建色相饱和度调整图层","新建色彩平衡调整图层","新建黑白调整图层","折叠所在组"};
+static std::array<RECT,quickActions.size()> quickRows{};
 static std::array<RECT,11> capsRows{};
 static const char* capsActions[]={"copyStyle","pasteStyle","editStyle","selectAbove","selectBelow","moveUp","moveDown","moveDocumentTop","moveDocumentBottom","convertSmartObjectsIndividually","convertSmartObject"};
 static const char* capsKeys[]={"c","v","f","w","s","上移","下移","文档顶","文档底","多层智能对象","单层智能对象"};
@@ -273,10 +278,11 @@ static bool capsReady=false;
 static bool documentSortReady=false;
 static bool individualSmartReady=false;
 static bool layerSearchReady=false,textSplitReady=false,layerPreviewReady=false;
-static RECT toolRow{},tableToolRow{},newTextToolRow{},gradientMapToolRow{};
+static RECT toolRow{},tableToolRow{},newTextToolRow{},dimensionToolRow{},gradientMapToolRow{};
 static constexpr int tableToolAction=102;
 static constexpr int gradientMapToolAction=104;
 static constexpr int gradientStyleToolAction=105;
+static constexpr int dimensionToolAction=106;
 static RECT gradientStyleRow{},gradientStyleGroup{};
 static constexpr int shapeToolFirst=72;
 static constexpr std::array<const char*,6> shapeToolActions={"tool.rectangle","tool.ellipse","tool.triangle","tool.polygon","tool.line","tool.pen"};
@@ -304,6 +310,10 @@ static bool returnInputsIdle() {
         !(GetAsyncKeyState(VK_RBUTTON)&0x8000) && !(GetAsyncKeyState(VK_MBUTTON)&0x8000);
 }
 static bool canExecute() {return !menuToolsVisible() && !maskPreviewStarted && (panelKind==4?homepageCapable && !taskBusy:allowed) && !busyFeedback && !inputFocused && panelKind!=3;}
+static bool menuLayerSyncWaiting() {
+    return holdMode && panelKind==2 && layerAware && layerKind==0 && layerMask==0 && quickMask==0 &&
+        canExecute() && taskRecovery.empty() && !holdFinished && !menuToolsVisible();
+}
 static bool hasTextToolTarget(){return layerAware && ((layerKind==4 && layerCount>=1 && layerCount<=64) || (layerKind==5 && textSourceLayer && layerCount==1));}
 static bool gradientMapMenuTarget(){return gradientMapMenuEpoch!=0 && gradientMapMenuEpoch==menuEpoch &&
     panelKind==2 && capsReady && layerAware && layerKind==7 && layerCount==1 && !layerLocked && !layerBackground && canExecute();}
@@ -324,7 +334,10 @@ static bool capsEnabled(int i) {
 }
 
 static bool rowEnabled(int i) {return !((panelKind==0 || panelKind==1) && i>=2) && canExecute() && (panelKind==4 || !layerAware || (layerMask & (1u<<i)));}
-static bool quickEnabled(int i) {return layerAware && panelKind!=4 && canExecute() && (quickMask & (1u<<i));}
+static bool quickEnabled(int i) {
+    if(i==collapseQuickIndex && (panelKind!=2 || !layerCount || !layerKind))return false;
+    return layerAware && panelKind!=4 && canExecute() && (quickMask & (1u<<i));
+}
 static std::string layerTitle() {
     const char* names[]={"图层识别待更新","背景图层","像素图层","图层组","文字图层","智能对象","形状／填充图层","调整图层","混合类型","其他图层"};
     std::string name=names[std::clamp(layerKind,0,9)];

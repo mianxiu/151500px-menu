@@ -86,7 +86,9 @@ class TaskStore:
         temporary = self.path.with_suffix(self.path.suffix + '.tmp')
         try:
             with temporary.open('w', encoding='utf-8') as stream:
-                json.dump(data, stream, ensure_ascii=False, separators=(',', ':'))
+                # Encode the bounded snapshot once instead of holding the GIL
+                # across thousands of tiny writes during a shortcut burst.
+                stream.write(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
                 stream.flush()
                 os.fsync(stream.fileno())
             publish_json(temporary, self.path)

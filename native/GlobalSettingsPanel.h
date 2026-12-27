@@ -31,8 +31,8 @@ struct GlobalSettingsPanel {
                 if(pos!=std::string::npos)v.replace(pos,old.size(),roles[role]);
             }
         }
-        const char* actions[]={"toggle","hide","select","color","moveToTop","moveToBottom","selectAbove","selectBelow","extendAbove","extendBelow","copyShapeFill","copyStyle","pasteStyle","editStyle","convertSmartObject","cutMove","renameLayer"};
-        const char* names[]={"唤出菜单","收起菜单","选择组内图层","橙色图层标签","移到顶部","移到底部","单选上一个图层","单选下一个图层","向上扩展多选","向下扩展多选","复制形状填充","复制图层样式","粘贴样式/填充","打开图层样式","转换为智能对象","剪切移动图层","重命名图层"};
+        const char* actions[]={"toggle","hide","select","color","moveToTop","moveToBottom","selectAbove","selectBelow","extendAbove","extendBelow","copyShapeFill","copyStyle","pasteStyle","editStyle","convertSmartObject","cutMove","renameLayer","collapseGroups"};
+        const char* names[]={"唤出菜单","收起菜单","选择组内图层","橙色图层标签","移到顶部","移到底部","单选上一个图层","单选下一个图层","向上扩展多选","向下扩展多选","复制形状填充","复制图层样式","粘贴样式/填充","打开图层样式","转换为智能对象","剪切移动图层","重命名图层","折叠 / 展开所在组"};
         ImGui::SetNextItemWidth(-1);
         MenuControls::choice("##shortcut-action",names,binding);
         auto& value=draft.at("shortcuts").at(actions[binding]);

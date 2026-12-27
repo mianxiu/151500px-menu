@@ -12,6 +12,7 @@
 #include "../CanvasViewTransform.h"
 #include "../CanvasNavigationCursor.h"
 #include "../TextStyleDraft.h"
+#include "../DimensionMath.h"
 #include <optional>
 #include <limits>
 #include <set>
@@ -131,7 +132,74 @@ struct MenuToolsPanel {
     ImVec2 proofNativeSize{};
     double proofZoomChanged=0;
     double canvasInteraction=0;
-    bool tableObject=false,standaloneTable=false,newText=false;
+    bool tableObject=false,standaloneTable=false,standaloneDimension=false,newText=false;
+    struct DimensionExistingGroup {
+        int id=0;
+        std::string name;
+        Json source;
+    };
+    struct DimensionSavedRig {
+        std::string id;
+        std::string name;
+        Json rig;
+    };
+    ImVec2 dimensionDocSize{1000.f,800.f};
+    float dimensionDocRes=72.f;
+    DimensionMath::DocumentModel dimensionModel;
+    std::vector<DimensionMath::DocumentModel> dimensionUndo,dimensionRedo;
+    std::vector<DimensionExistingGroup> dimensionExistingGroups;
+    std::vector<DimensionSavedRig> dimensionSavedRigs;
+    std::vector<std::string> dimensionAllGroupNames;
+    std::string dimensionPresetsPath,dimensionPresetNotice;
+    std::map<std::string,Json> dimensionSavedDrafts;
+    bool dimensionAutoSaveDirty=false,dimensionDraftRestored=false;
+    double dimensionAutoSaveChangedAt=0.0;
+    std::string dimensionAutoSaveStatus;
+    int dimensionSelected=-1,dimensionToolMode=1,dimensionAxisLock=0,dimensionPlaceStage=0;
+    int dimensionDragKind=0,dimensionDragIndex=-1,dimensionEditingGroupId=0,dimensionCustomLabelId=-1;
+    bool dimensionShowRig=true,dimensionDirty=false;
+    DimensionMath::Vec2 dimensionDragOriginDoc{},dimensionDragPivotDoc{};
+    DimensionMath::Rig dimensionDragRigSnapshot{};
+    DimensionMath::Vec2 dimensionDragItemP1{},dimensionDragItemP2{};
+    std::vector<DimensionMath::Item> dimensionDragItemsSnapshot;
+    double dimensionDragStartDist=1.0;
+    bool dimensionZoomScrub=false;
+    float dimensionZoomScrubStart=1.f;
+    ImVec2 dimensionZoomScrubPos{};
+    ImGuiID dimensionEditNumberId=0;
+    bool dimensionEditNumberFocus=false;
+    char dimensionEditNumberBuf[64]{};
+    int dimensionInlineKind=0,dimensionInlineIndex=-1;
+    bool dimensionInlineOpen=false,dimensionInlineFocus=false;
+    ImVec2 dimensionInlinePos{};
+    char dimensionInlineBuf[129]{};
+    int dimensionContextKind=0,dimensionContextTarget=-1;
+    bool dimensionContextOpen=false;
+    ImVec2 dimensionContextPos{};
+    bool dimensionPromptOnPlace=true,dimensionPopupWasOpen=false;
+    bool dimensionTextClickPending=false;
+    int dimensionTextClickItem=-1;
+    ImVec2 dimensionTextClickPos{};
+    DimensionMath::Item dimensionDraftItem;
+    char dimensionCustomLabelBuf[129]{},dimensionGroupNameBuf[129]{},dimensionPresetNameBuf[65]{};
+    bool dimensionNumber(const char* id,double& value,float width,float step,double low,double high,const char* format,float scale,int editDecimals=1);
+    std::string dimensionCurrentGroupKey()const;
+    void dimensionMarkChanged();
+    void dimensionFlushAutoSave(bool force=false);
+    void dimensionDiscardDraft();
+    bool dimensionCalibrateFromItem(int itemIdx,double actualLength);
+    void dimensionDeleteRig(int rigId,bool keepItems=false);
+    void resetDimensionForDocument(double docW,double docH,double docRes);
+    void dimensionCheckpoint();
+    void dimensionUndoRedo(bool redo);
+    void dimensionLoadSavedRigs(const Json& list);
+    void dimensionSwitchTargetGroup(int groupId);
+    void dimensionReceiveRead(const Json& result);
+    void drawDimensionCanvas(float scale,ImU32 pasteboard,bool available);
+    void drawDimensionLeftPanel(float scale,float width,bool canEdit);
+    void drawDimensionRightPanel(float scale,float width,bool canEdit);
+    void drawStandaloneDimension(float scale,float gap,float h,ImU32 pasteboardColor,bool available,bool hostForeground,
+                                 bool toolbarInTitle,ImVec2 titleStart,float windowButtonsX,float titleHeight);
     bool plainTextCreate=false;
     std::string sourceTextKind,draftTextKind;
     std::array<float,2> measuredTextBox{},textShapeDocument{},measuredTextOrigin{};
@@ -857,7 +925,8 @@ struct MenuToolsPanel {
         if(event.value("type",std::string())=="menu.tools.opened") {
             if(!event.value("ok",true)){reset();active=true;error=event.value("error",std::string("面板未能打开"));requireText(error);return;}
             reset();active=ready=focus=true;mode=event.at("mode").get<std::string>();
-            standaloneTable=mode=="table";newText=mode=="new-text";if(standaloneTable || newText)mode="typeset";
+            standaloneTable=mode=="table";standaloneDimension=mode=="dimension";newText=mode=="new-text";
+            if(standaloneTable || standaloneDimension || newText)mode="typeset";
             if(mode=="typeset"){
                 openedAt=GetTickCount64();
                 focusFromPhotoshop();
@@ -868,7 +937,8 @@ struct MenuToolsPanel {
                 tablePresetLibrary=event.value("table_presets",Json::object());
                 for(const auto& item:tablePresetLibrary.items())requireText(item.key());
             }
-            if(mode=="split" || mode=="typeset")submit("text.read",Json::object());
+            if(standaloneDimension)submit("dimension.read",Json::object());
+            else if(mode=="split" || mode=="typeset")submit("text.read",Json::object());
             else changeSearch(ImGui::GetTime()-.18);
             return;
         }
@@ -884,6 +954,21 @@ struct MenuToolsPanel {
                     }else{
                         tablePresetError=event.value("message","表格预设保存失败");
                         requireText(tablePresetError);
+                    }
+                }else if(event.value("domain",std::string())=="dimension_draft"){
+                    if(event.value("ok",false)){
+                        const auto op=event.value("op",std::string());
+                        const auto gk=event.value("group_key",std::string());
+                        const auto sat=event.value("saved_at",std::string());
+                        if(op=="save"){
+                            dimensionAutoSaveStatus=sat.empty()?"已实时保存":"已实时保存 "+sat;
+                            if(dimensionSavedDrafts.count(gk))dimensionSavedDrafts[gk]["saved_at"]=sat;
+                        }else if(op=="clear"){
+                            dimensionSavedDrafts.erase(gk);
+                            dimensionDraftRestored=false;
+                            dimensionAutoSaveStatus.clear();
+                        }
+                        requireText(dimensionAutoSaveStatus);
                     }
                 }else if(event.value("ok",false)){
                     styleLibrary=event.at("styles");selectedStylePreset=event.value("selected_style",std::string());
@@ -952,6 +1037,19 @@ struct MenuToolsPanel {
         const auto action=event.value("action",std::string());const auto& result=event.at("result");
         if(action=="text.table.layout"){
             acceptTableDrawing(result);return;
+        }
+        if(action=="dimension.read"){
+            dimensionReceiveRead(result);return;
+        }
+        if(action=="dimension.preset.save" || action=="dimension.preset.delete"){
+            if(result.contains("saved_rigs"))dimensionLoadSavedRigs(result["saved_rigs"]);
+            dimensionPresetNotice=result.value("message",std::string());
+            requireText(dimensionPresetNotice);
+            if(action=="dimension.preset.save")dimensionPresetNameBuf[0]=0;
+            return;
+        }
+        if(action=="dimension.apply"){
+            saveViewSettings();send("hide");reset();return;
         }
         if(action=="layers.search") {
             results=result;
@@ -1130,7 +1228,7 @@ struct MenuToolsPanel {
             if(actualRevision.empty()){
                 canvasState=CanvasState::failed;canvasMessage="画布回执缺少文字版本，请重试背景";return;
             }
-            if(revision!=actualRevision){revision=actualRevision;changedText();}
+            if(revision!=actualRevision){revision=actualRevision;if(!standaloneDimension)changedText();}
             if(!loadCanvas(result)){
                 canvasState=CanvasState::failed;canvasMessage="画布图像已过期，请重试背景";
                 traceTypeset("background-image-unavailable");
@@ -1140,18 +1238,20 @@ struct MenuToolsPanel {
                 canvasSourceWidth=result.value("source_width",0.f);
                 canvasSourceHeight=result.value("source_height",0.f);
                 tableLayoutDirty=true;
-                const auto frame=objectTextFrame.is_object()?objectTextFrame:result.value("text_frame",Json(nullptr));
-                canvasReference=result.value("reference",false);
-                canvasTextFrame=(!canvasReference || newText) && frame.is_object();
-                if(canvasTextFrame){
-                    canvasWrap=frame.at("wrap").get<bool>();
-                    textBox=frame.at("box").get<decltype(textBox)>();
-                    canvasEm=frame.at("em").get<float>();
-                    const auto color=frame.at("color").get<std::array<int,3>>();
-                    canvasInk=ImGui::ColorConvertFloat4ToU32({color[0]/255.f,color[1]/255.f,color[2]/255.f,1.f});
+                if(!standaloneDimension){
+                    const auto frame=objectTextFrame.is_object()?objectTextFrame:result.value("text_frame",Json(nullptr));
+                    canvasReference=result.value("reference",false);
+                    canvasTextFrame=(!canvasReference || newText) && frame.is_object();
+                    if(canvasTextFrame){
+                        canvasWrap=frame.at("wrap").get<bool>();
+                        textBox=frame.at("box").get<decltype(textBox)>();
+                        canvasEm=frame.at("em").get<float>();
+                        const auto color=frame.at("color").get<std::array<int,3>>();
+                        canvasInk=ImGui::ColorConvertFloat4ToU32({color[0]/255.f,color[1]/255.f,color[2]/255.f,1.f});
+                    }
                 }
             }
-            maybePrefetchFonts();
+            if(!standaloneDimension)maybePrefetchFonts();
         } else if(action=="text.proof"){
             if(result.value("isolated",false)!=(backgroundMode!=0))return;
             if(result.value("table",false)){
@@ -1345,7 +1445,7 @@ struct MenuToolsPanel {
         ImGui::PopStyleColor();
         bool fitKey=false;
         const bool toolbarInTitle=typeset && ready && !opening && !(pending && !writeProgress.empty()) &&
-            (!standaloneTable || !revision.empty());
+            ((!standaloneTable && !standaloneDimension) || !revision.empty());
         const auto titleStart=ImGui::GetCursorScreenPos();
         const float titleHeight=figmaDisplayWidgetHeight*scale;
         const float windowButtonsX=titleStart.x+ImGui::GetContentRegionAvail().x-2*titleHeight-gap;
@@ -1364,13 +1464,14 @@ struct MenuToolsPanel {
             if(MenuControls::iconButton(resize,maximized?49:48,scale,false,titleHeight))toggleMaximized();
             ImGui::SameLine();
             if(MenuControls::iconButton("关闭",41,scale,false,titleHeight)){
+                if(standaloneDimension)dimensionFlushAutoSave(true);
                 saveViewSettings();send("hide");ImGui::EndChild();reset();return;
             }
             const auto& io=ImGui::GetIO();
             const bool keyboard=available && hostForeground && !composingText() && !io.KeyAlt && !io.KeySuper &&
                 !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) && !resizeHandle;
             if(keyboard && io.KeyCtrl && !io.KeyShift){
-                if(!standaloneTable && textTab!=3 && !revision.empty() && ImGui::IsKeyPressed(ImGuiKey_F,false)){
+                if(!standaloneTable && !standaloneDimension && textTab!=3 && !revision.empty() && ImGui::IsKeyPressed(ImGuiKey_F,false)){
                     focusFind=true;
                     const int lo=std::min(selectionStart,selectionEnd),hi=std::max(selectionStart,selectionEnd);
                     if(hi>lo && size_t(hi-lo)<sizeof(find)){
@@ -1405,8 +1506,10 @@ struct MenuToolsPanel {
                ImGui::IsMouseReleased(ImGuiMouseButton_Left) && selectionStart!=selectionEnd){
                 applyFormatPainter();
             }
-            if(keyboard && !io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Escape,false)){
-                if(formatPainterArmed){formatPainterArmed=false;formatPainterLocked=false;formatPainterStatus="已取消格式刷";ImGui::ClearActiveID();}
+            if(keyboard && !io.KeyCtrl && !io.KeyShift && !(standaloneDimension && dimensionPopupWasOpen) && ImGui::IsKeyPressed(ImGuiKey_Escape,false)){
+                if(standaloneDimension && (dimensionPlaceStage>0 || dimensionDragKind>0 || dimensionEditNumberId!=0)){
+                    dimensionPlaceStage=0;dimensionDragKind=0;dimensionEditNumberId=0;ImGui::ClearActiveID();
+                }else if(formatPainterArmed){formatPainterArmed=false;formatPainterLocked=false;formatPainterStatus="已取消格式刷";ImGui::ClearActiveID();}
                 else if(tableHeaderDrag.snapshot){tableHeaderDrag={};ImGui::ClearActiveID();}
                 else if(tableCellDrag.snapshot){tableCellDrag={};ImGui::ClearActiveID();}
                 else if(tableRowDrag.edge>0){tableRowDrag={};ImGui::ClearActiveID();}
@@ -1426,6 +1529,10 @@ struct MenuToolsPanel {
                     directTextTool=-1;textTab=0;groupFields.clear();pendingGroupFields.clear();pendingGroupGeneration=-1;
                     showCanvasSource=true;editingCanvasResult=false;changedText();
                 }else if(!pending){
+                    if(standaloneDimension){
+                        dimensionFlushAutoSave(true);
+                        saveViewSettings();send("hide");ImGui::EndChild();reset();return;
+                    }
                     const bool tableDirty=(standaloneTable || tableObject)?!undoDrafts.empty():tablePlaced;
                     const bool anyDirty=multiText?multiModifiedCount()>0:(draft!=sourceDisplay || hasStyles() || draftListChanged || tableDirty);
                     if(anyDirty)ImGui::OpenPopup("关闭排版草稿");
@@ -1442,17 +1549,19 @@ struct MenuToolsPanel {
             }
             if(available && hostForeground && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) &&
                !tableHeaderDrag.snapshot && !tableCellDrag.snapshot && !composingText() &&
-               (canvasTextActive || sideTextActive || tableEditing || fallbackDraftActive || (textTab==3 && groupFieldActive) || !ImGui::IsAnyItemActive()) &&
+               (standaloneDimension || canvasTextActive || sideTextActive || tableEditing || fallbackDraftActive || (textTab==3 && groupFieldActive) || !ImGui::IsAnyItemActive()) &&
                io.KeyCtrl && !io.KeyAlt && !io.KeySuper){
-                if(ImGui::IsKeyPressed(ImGuiKey_Z,false))restoreDraft(io.KeyShift);
-                else if(!io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Y,false))restoreDraft(true);
+                if(ImGui::IsKeyPressed(ImGuiKey_Z,false)){if(standaloneDimension)dimensionUndoRedo(io.KeyShift);else restoreDraft(io.KeyShift);}
+                else if(!io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Y,false)){if(standaloneDimension)dimensionUndoRedo(true);else restoreDraft(true);}
             }
         }
         if(opening || !ready){ImGui::TextWrapped("%s",error.empty()?"正在准备输入保护…":error.c_str());if(!typeset && MenuControls::button("关闭",scale))send("hide");ImGui::EndChild();return;}
         if(pending && !writeProgress.empty())ImGui::TextWrapped("%s",writeProgress.c_str());
         const bool editableRead=typeset && (pendingAction=="text.canvas" || pendingAction=="text.fonts" || pendingAction=="text.find");
         ImGui::BeginDisabled((pending && mode!="search" && !editableRead && pendingAction!="text.preview" && pendingAction!="text.proof") || !available);
-        if(standaloneTable){
+        if(standaloneDimension){
+            drawStandaloneDimension(scale,gap,h,pasteboardColor,available,hostForeground,toolbarInTitle,titleStart,windowButtonsX,titleHeight);
+        }else if(standaloneTable){
             drawStandaloneTable(scale,gap,h,pasteboardColor,available,hostForeground,toolbarInTitle,titleStart,windowButtonsX,titleHeight);
         }else if(mode=="search") {
             if(focus){ImGui::SetKeyboardFocusHere();focus=false;}
@@ -1716,3 +1825,4 @@ struct MenuToolsPanel {
 #include "TypesetInspector.h"
 #include "TypesetSidebar.h"
 #include "TablePanel.h"
+#include "DimensionPanel.h"

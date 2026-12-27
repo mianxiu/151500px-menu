@@ -294,8 +294,8 @@ sealed partial class ControlHost : Form
         var prefix=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList};
         prefix.Items.AddRange(new[]{"capslock","tab","`","space","xbutton1","xbutton2"}.Concat(Enumerable.Range(1,24).Select(n=>"f"+n)).ToArray());
         field("shortcut_prefix","组合功能键（保存时联动）",prefix);
-        string[] keys={"toggle","hide","select","color","moveToTop","moveToBottom","selectAbove","selectBelow","extendAbove","extendBelow","copyShapeFill","copyStyle","pasteStyle","editStyle","convertSmartObject","cutMove"};
-        string[] labels={"按住唤出 / 松开执行","收起菜单","选择组内图层","橙色图层标签","移到顶部","移到底部","单选上一个图层","单选下一个图层","向上扩展多选","向下扩展多选","复制形状填充","复制图层样式","粘贴样式 / 填充","打开图层样式","转换为智能对象","剪切移动图层"};
+        string[] keys={"toggle","hide","select","color","moveToTop","moveToBottom","selectAbove","selectBelow","extendAbove","extendBelow","copyShapeFill","copyStyle","pasteStyle","editStyle","convertSmartObject","cutMove","collapseGroups"};
+        string[] labels={"按住唤出 / 松开执行","收起菜单","选择组内图层","橙色图层标签","移到顶部","移到底部","单选上一个图层","单选下一个图层","向上扩展多选","向下扩展多选","复制形状填充","复制图层样式","粘贴样式 / 填充","打开图层样式","转换为智能对象","剪切移动图层","折叠 / 展开所在组"};
         for(int i=0;i<keys.Length;i++)field("shortcuts."+keys[i],labels[i],new TextBox());
     }
     void LoadFields()

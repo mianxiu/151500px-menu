@@ -216,8 +216,23 @@ struct CanvasShapePanel {
         if(g.showParameters)g.parameters();
         else{
             ImGui::SameLine(0,gap);
+            auto& opts=g.paint()["options"];
+            const bool rev=opts.value("reverse",false);
+            MenuControls::shortcutIconStrip<4>("##shape-grad-quick",scale,[&](int i){
+                if(i==0)return MenuControls::ShortcutStripItem{"##sq-rev",115,nullptr,rev?"已启用反向渐变（点击关闭）":"反向渐变方向",rev,true};
+                if(i==1)return MenuControls::ShortcutStripItem{"##sq-dist",116,nullptr,g.canDistributeStops()?"等距分布色标":"等距分布（至少需要 3 个节点）",false,g.canDistributeStops()};
+                if(i==2)return MenuControls::ShortcutStripItem{"##sq-fade",117,nullptr,"切换透明淡出（100% → 0%）",false,true};
+                return MenuControls::ShortcutStripItem{"##sq-mid",118,nullptr,g.hasCustomMidpoint()?"重置中点为 50%":"中点均为默认 50%",false,g.hasCustomMidpoint()};
+            },[&](int i){
+                if(i==0){opts["reverse"]=!rev;g.paintChanged();}
+                else if(i==1)g.distributeStops();
+                else if(i==2)g.fadeOpacity();
+                else g.resetMidpoints();
+            });
+            ImGui::SameLine(0,menuDenseGap*scale);
             ImGui::BeginDisabled(!g.canRemove());
-            if(MenuControls::button("删除",scale,true))g.remove();
+            if(MenuControls::iconButton("##shape-del-stop",126,scale,true,0,false,
+                g.canRemove()?"删除当前选中节点（Delete）":"至少保留一个节点"))g.remove();
             ImGui::EndDisabled();
             if(!ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput && !ImGui::GetIO().KeyMods &&
                !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) && ImGui::IsKeyPressed(ImGuiKey_Delete,false))g.remove();

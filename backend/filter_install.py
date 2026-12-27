@@ -21,7 +21,8 @@ PLUGIN_ID = 'com.15100px.menu.filter-probe'
 REVISIONS = {
     '151500px-TextFilterProbe.8bf': ('e0a40835a26efd69d69a99c8342601fc57027c39a766d3d9d58853ab210c7a8b',),
     '151500px-TextFilterReply.8li': ('784fbbd76dc7135a3fc8848ddb40c015cbf7857975554fb7ff9b168bbd8844d9',
-                                      '076e689efb0678e33ae517654ac464682d94ee810891029fa32a62a12c996994'),
+                                      '076e689efb0678e33ae517654ac464682d94ee810891029fa32a62a12c996994',
+                                      'b5c71969378e83eedaad650d832f4efdb1206b801ee613222023ff1d12f46194'),
     'main.js': ('4eae569dc10e97f33f69296b969fe9f0aae034228f7a131fff0323252c8db13a',),
     'manifest.json': ('d04ff6b8be73a6b5300070a97185473b46b0514308c3fb1f51097aa0ae7433db',
                       'd48127c97eb1fccea9f2d280e806f39f0d6bdf35ce7f91b239f92e5875c06445',

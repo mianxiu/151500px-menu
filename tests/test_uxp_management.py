@@ -22,6 +22,22 @@ class UxpManagementTests(unittest.TestCase):
         self.manager=UxpManager(self.base/'data', ROOT/'uxp/offline-probe', self.base/'roaming',
                                 running=Mock(return_value=False),hosts=Mock(return_value=[{'version':'24.0.1'}]))
     def tearDown(self):self.temp.cleanup()
+    def test_status_retains_both_payloads_and_rehashes_changed_module(self):
+        from backend.uxp_management import _status_digest
+        self.manager.install()
+        _status_digest.cache_clear()
+        self.addCleanup(_status_digest.cache_clear)
+        self.assertTrue(self.manager.status()['matches_builtin'])
+        with patch('backend.uxp_management.digest', wraps=digest) as hashed:
+            for _ in range(3):
+                self.assertTrue(self.manager.status()['matches_builtin'])
+            hashed.assert_not_called()
+            module = self.manager.plugin/'src/labels-sort.js'
+            with module.open('ab') as stream:
+                stream.write(b'\n// modified')
+            self.assertFalse(self.manager.status()['matches_builtin'])
+            hashed.assert_called_once_with(module)
+
     def test_status_checks_each_stamp_once_and_detects_next_change(self):
         from backend.paths import file_stamp
         self.manager.install()

@@ -3,6 +3,8 @@
 // Native management window lifetime and message loop.
 static HANDLE managerParent=nullptr;
 static LRESULT CALLBACK managerWindowProcedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
+    if(msg==WM_KILLFOCUS || msg==WM_CANCELMODE || msg==WM_CLOSE || (msg==WM_ACTIVATEAPP && !wp))
+        ManagerPanel::shortcutRecorder.clear();
     if(msg==WM_TIMER && wp==1 && managerParent && WaitForSingleObject(managerParent,0)!=WAIT_TIMEOUT)
         msg=WM_CLOSE;
     if(msg==WM_CLOSE){ManagerPanel::cancelDialog();DestroyWindow(hwnd);return 0;}
@@ -49,6 +51,7 @@ static int runManagerWindow(DWORD parent,const std::function<void()>& loadFont){
             if(message.hwnd==window && message.message==WM_APP+129){
                 panel.showUpdates();frameDirty=true;continue;
             }
+            if(panel.recordShortcutMessage(message)){frameDirty=true;continue;}
             TranslateMessage(&message);DispatchMessageW(&message);
         }
         if(!IsWindow(window))return 0;

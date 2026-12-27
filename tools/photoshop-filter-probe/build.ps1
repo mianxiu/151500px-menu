@@ -14,7 +14,7 @@ try {
     $base = 'cl /nologo /LD /EHsc /W4 /std:c++17 /DWIN32=1 /I "%TEXT_FILTER_SDK%\photoshopapi\photoshop" /I "%TEXT_FILTER_SDK%\photoshopapi\pica_sp"'
     foreach ($module in @(
         @{resource='FilterProbe'; file='151500px-TextFilterProbe.8bf'; define=''},
-        @{resource='FilterReply'; file='151500px-TextFilterReply.8li'; define='/DFILTER_PROBE_REPLY=1'}
+        @{resource='FilterReply'; file='151500px-TextFilterReply.8li'; define='/O2 /DFILTER_PROBE_REPLY=1 user32.lib'}
     )) {
         $name = $module.resource
         $rc = 'rc /nologo /i "%TEXT_FILTER_BUILD%" /fo "%TEXT_FILTER_BUILD%\{0}.res" {0}.rc' -f $name

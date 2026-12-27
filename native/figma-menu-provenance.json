@@ -173,6 +173,13 @@
       "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     },
     {
+      "operation": "collapseGroups",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/collapseGroups.svg",
+      "sha256": "8be2a5188c6c0cfb4c515596e375f0b9759ce490b7503bcef61b75fdd2856d71",
+      "adaptation": "Folder silhouette from 749:0 with a right-pointing disclosure triangle on the nine-unit grid."
+    },
+    {
       "operation": "layer.group",
       "authorship": "Figma-style extension, not an original component",
       "asset": "native/figma-inspired-assets/layer-group.svg",
@@ -906,11 +913,144 @@
       "asset": "native/figma-inspired-assets/tool-pen.svg",
       "sha256": "d333c7e8996e514985efb6409f9104e008fa798a88efeaf50cabe7d6fc891f31",
       "adaptation": "Shape pen nib and ferrule on the shared nine-unit grid."
+    },
+    {
+      "operation": "gradient.style.linear",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-style-linear.svg",
+      "sha256": "1ddb3a5727443d520f2a3e0dca0febb51ea21e3733653e422494fc4d8116b28a",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.style.radial",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-style-radial.svg",
+      "sha256": "9c7352515d384bcb5aac05b0416cb020ee4bc548d4830429e6e25382ec9bedba",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.style.angle",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-style-angle.svg",
+      "sha256": "c7479f77f5c58bcc990b349af37f9a814c4c407d9f1944e80e166793e1b238dd",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.style.reflected",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-style-reflected.svg",
+      "sha256": "290e3e637ecb1b5cffb21527a2d0046345ec9d165f09018c42893bf8f379d846",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.style.diamond",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-style-diamond.svg",
+      "sha256": "b635f16b9ea9e138fe32b17e5200d54ab04ab41e563f276564b14a18adbb6378",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.reverse",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-reverse.svg",
+      "sha256": "63bebd88f9f9fa7c33f409f1fa3334b5141bb675f01aa2937453f3b9c72a7a68",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.distribute",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-distribute.svg",
+      "sha256": "6f6b79d3bc8441bc810d965f6a21680c7b73b6c6f438e859c32695c0ec26b81a",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.fade",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-fade.svg",
+      "sha256": "4dc9e05c60a1a57546a34102decd3343ac2a165831096521399ac456a7ea8e4b",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.resetMidpoint",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-resetMidpoint.svg",
+      "sha256": "9517a36a30ef6605b3fe5871c9284b0046236dce8058fdd581bf32180f5fbfd3",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.favorite",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-favorite.svg",
+      "sha256": "1b709675e3dd0994a8ff32419c029d57c32da1ab9329cfb927860f5c295c4475",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.compare",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-compare.svg",
+      "sha256": "6b66fb2c52654a53b7441bb06e3b56f36e506bcbf61fb7feb5689e698f013044",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.resetAll",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-resetAll.svg",
+      "sha256": "77d199e8227a470e23e9c88118a7508a54e1619f3d9696cba87e84d8a286e788",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "gradient.more",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/gradient-more.svg",
+      "sha256": "311e9fdab79c3236d680d010e84ad984fac74ef81f588839842a59de4f902a99",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "layerStyle.visible",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/layerStyle-visible.svg",
+      "sha256": "521620dd038745aef2acfd8e1cd9bddc01e2a16560e14ed779f112bd9d148565",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "layerStyle.hidden",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/layerStyle-hidden.svg",
+      "sha256": "51710bbc6931940e9b3e8d97ed3b29f9b16c87a67ace9cfa471bb9d9aa8ccab9",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "layerStyle.add",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/layerStyle-add.svg",
+      "sha256": "7c9814ea7b0fe317e511bb08991a5e8b8a25cfd650489121c8d42a87bea946e9",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "layerStyle.delete",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/layerStyle-delete.svg",
+      "sha256": "51338e13a6bd0d61492a1a19de1cda544850bb1362217e513fe12cc5e2af219c",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "layerStyle.list",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/layerStyle-list.svg",
+      "sha256": "b04f34319607bb1a8ebbd1d3df88183450fcf02bfafb335d1bc063a31cbb1c31",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
+    },
+    {
+      "operation": "tools.dimension",
+      "authorship": "Figma-style extension, not an original component",
+      "asset": "native/figma-inspired-assets/tools-dimension.svg",
+      "sha256": "80f7d147325e6a0e7ab3056944d8e47e6447bdd9d042c0fb4ebccafbc8909130",
+      "adaptation": "Nine-unit grid, one-unit linework and original monochrome tones"
     }
   ],
   "extension_source": {
     "file": "native/figma-inspired-icons.json",
-    "sha256": "2bbb50a0e2223a541f3f0c514c71b88475d6bcca0d67634d091549c41912980f",
+    "sha256": "1c75963927c8d9ca5811f2357a856069494c487d09966cb94ba93fed76f53f7f",
     "reference_nodes": [
       "809:619",
       "346:6",

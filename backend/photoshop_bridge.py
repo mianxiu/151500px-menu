@@ -353,6 +353,16 @@ class PhotoshopBridge:
     def _result_message(self, action, result):
         if action=='view.screenMode':return '已发送 Photoshop 屏幕模式切换命令'
         message = validate_command(action).label + '已完成'
+        if action=='collapseGroups':
+            details=json.loads(result)
+            count=details['count']
+            if details.get('expanded') is True:
+                restored=details.get('restored_layers')
+                if type(restored) is int and restored>0:
+                    return f'已展开 {count} 个图层组，恢复选中 {restored} 个图层'
+                return f'已展开 {count} 个图层组'
+            if details.get('selected_groups') is True:return f'已折叠并选中 {len(details["group_ids"])} 个图层组'
+            return f'已折叠 {count} 个图层组' if count else '所选图层组已折叠'
         if action=='shape.paint' and json.loads(result).get('cancelled'):return '已取消预览并恢复原值'
         if action in ('editStyle','pasteStyle') and json.loads(result).get('cancelled'):return '已取消图层样式，未提交修改'
         if action == 'label.none':

@@ -39,6 +39,18 @@ class ShortcutRoleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(invalid)
 
+    def test_conflicts_leave_current_bindings_untouched(self):
+        original = self.settings.get()
+        for key in ('capslock+g', 'capslock', 'ctrl+esc', 'alt+tab', 'alt+f4',
+                    'ctrl+alt+capslock+g', 'q', 'shift+ctrl+esc', 'ctrl+f',
+                    'shift+f', 'shift+ctrl+f', 'ctrl+shift+f'):
+            data = self.settings.get()
+            data['shortcuts']['color'] = key
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.settings.save(data)
+            self.assertEqual(self.settings.get(), original)
+            self.assertFalse(self.path.exists())
+
     def test_legacy_data_gets_default_and_self_edits_round_trip(self):
         data = self.settings.get()
         del data['shortcut_prefix']
@@ -76,3 +88,11 @@ class ShortcutFileTests(unittest.IsolatedAsyncioTestCase):
                                         'shortcuts':legacy['shortcuts']}), 'utf8')
             await protocol.request('settings.shortcuts.import', {'path': str(path)})
             self.assertEqual(settings.get(), legacy)
+            settings.save(custom)
+            old = dict(legacy['shortcuts'], color='capslock+g')
+            del old['collapseGroups']
+            path.write_text(json.dumps({'shortcuts':old}), 'utf8')
+            await protocol.request('settings.shortcuts.import', {'path': str(path)})
+            self.assertEqual(settings.get()['shortcut_prefix'], 'capslock')
+            self.assertEqual(settings.get()['shortcuts']['color'], 'capslock+g')
+            self.assertEqual(settings.get()['shortcuts']['collapseGroups'], '')

@@ -140,14 +140,16 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 // Debounced controls and the caret can advance without more input.
                 const bool shapeHoverWaiting=shapeDirectHoverSince && !gradientOffered && !gradientOfferFailed &&
                     ImGui::GetTime()-shapeDirectHoverSince<.15;
-                const bool heartbeat=GImGui->PlatformImeData.WantTextInput || shapeHoverWaiting ||
+                const bool syncHintWaiting=menuLayerSyncWaiting() && menuSyncPhase.empty() &&
+                    menuOpenedAt && GetTickCount64()-menuOpenedAt<450;
+                const bool heartbeat=GImGui->PlatformImeData.WantTextInput || shapeHoverWaiting || syncHintWaiting ||
                     (menuToolsVisible() && menuTools.needsIdleTick()) ||
                     (gradientWindow && GetForegroundWindow()==window && ImGui::IsAnyItemActive());
                 // While the Tab color editor is open and uncaptured, the pointer
-                // may enter the Photoshop canvas outside our popup HWND without
+                // may leave our popup for another screen location without
                 // delivering WM_MOUSEMOVE. Poll cursor eligibility at 16ms and
                 // only re-render when eyedropper state actually transitions.
-                const bool canvasSampleWatch=!gradientWindow && !shapeEyedropActive && shapeCanvasSampleEligible();
+                const bool canvasSampleWatch=!gradientWindow && ((!shapeEyedropActive && shapeCanvasSampleEligible()) || shapeSampleAfterRedraw);
                 const DWORD timeout=canvasSampleWatch?16:(heartbeat?125:INFINITE);
                 const DWORD wake=MsgWaitForMultipleObjectsEx(0,nullptr,timeout,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
                 if(wake==WAIT_FAILED)throw std::runtime_error("Idle menu wait failed");

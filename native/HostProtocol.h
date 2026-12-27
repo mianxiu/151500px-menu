@@ -289,7 +289,7 @@ static void accept(const Json& event) {
         // The backend has verified the new selected layer in this document and epoch.
         // Its transaction can finish while a separate native read is still loading.
         if(current && type=="menu.tools.result" && menuTools.active && menuTools.mode=="typeset" &&
-           !menuTools.standaloneTable && event.value("ok",false) && event.contains("result") &&
+           !menuTools.standaloneTable && !menuTools.standaloneDimension && event.value("ok",false) && event.contains("result") &&
            event.at("result").is_object() && event.at("result").value("continue_editing",false))
             retainTypesetOnCompletion=true;
         if(type=="menu.tools.preview.result" && pending && !menuTools.previewPending && !taskBusy)busyFeedback=false;
@@ -328,6 +328,17 @@ static void accept(const Json& event) {
     if (type=="layer.move.state") {LayerMovePanel::update(event);return;}
     if (type=="isolation.tip") {IsolationHintPanel::update(event);return;}
     if (type=="shortcut.tip") {ShortcutCornerTip::update(event);return;}
+    if (type=="menu.context.state") {
+        if (event.value("epoch",LPARAM(-1))==menuEpoch && window && IsWindowVisible(window)) {
+            menuSyncPhase=event.value("phase",std::string());
+            menuSyncMessage=event.value("message",std::string());
+            menuSyncRetryable=event.value("retryable",false);
+            if (!menuSyncMessage.empty()) requireText(menuSyncMessage);
+            requireText("正在读取 Photoshop 图层状态…重新读取");
+            frameDirty=true;
+        }
+        return;
+    }
     if(type=="clipboard.chooser"){
         if(event.value("epoch",LPARAM(-1))==menuEpoch && holdMode && IsWindowVisible(window) &&
            taskRecovery.empty() && !maskPreviewStarted){
@@ -392,12 +403,13 @@ static void accept(const Json& event) {
             if (action=="shape.copyPaint")taskName="复制形状填充与描边";
             if (action=="shape.pastePaint")taskName="粘贴形状填充与描边";
             for (const auto& label:labelColors) if (action==std::string("label.")+label.id) taskName=std::string(label.name)+"标签";
-            for(int i=0;i<7;++i)if(action==quickActions[i])taskName=quickLabels[i];
+            for(int i=0;i<int(quickActions.size());++i)if(action==quickActions[i])taskName=quickLabels[i];
             for(int i=0;i<int(capsRows.size());++i)if(action==capsActions[i])taskName=capsLabels[i];
             if(action=="extendAbove")taskName="向上扩展图层多选";
             if(action=="extendBelow")taskName="向下扩展图层多选";
             if(action=="convertSmartObject")taskName="转换为智能对象";
             if(action=="renameLayer")taskName="重命名图层";
+            if(action=="dimension.apply")taskName="写入尺寸标注图层组";
             notice.clear();interactionError.clear();taskError.clear();taskRecovery.clear();taskFailed=false;taskHasResult=false;completionStarted=0;
         }
         updateBusy(event.value("busy",false),event.value("queue_ready",false),event.value("queue_count",0));

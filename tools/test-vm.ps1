@@ -20,20 +20,31 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Start', 'Stop', 'Restart', 'Connect', 'Reset', 'SetCores', 'Deploy', 'Exec', 'SmokeTest', 'SyncGpuDriver')]
+    [ValidateSet('Status', 'Preflight', 'Start', 'Stop', 'Restart', 'Connect', 'Reset', 'SetCores', 'Deploy', 'Exec', 'SmokeTest', 'SyncGpuDriver')]
     [string]$Action = 'Status',
 
     [ValidateSet(2, 4)]
     [int]$Cores = 4,
 
-    [ValidateSet('2022', '2023')]
+    [ValidateSet('2022', '2023', '2024', '2025')]
     [string]$PsVersion = '2023',
 
     [string]$Command,
 
     [switch]$Interactive,
 
+    [ValidateRange(1, 3000)]
+    [int]$TimeoutSeconds = 120,
+
+    [switch]$PassThru,
+
     [switch]$SkipDeploy,
+
+    [switch]$NoLaunch,
+
+    [string]$PackageSha256,
+
+    [switch]$OnlyIfRunning,
 
     [switch]$Watch,
 
@@ -48,6 +59,26 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+
+# Hyper-V cmdlets work natively without UAC under Windows PowerShell 5.1 for Hyper-V Administrators
+if ($PSVersionTable.PSEdition -eq 'Core' -and -not $MyInvocation.ScriptName -and
+    -not $PassThru -and $Action -ne 'Preflight') {
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    foreach ($kv in $PSBoundParameters.GetEnumerator()) {
+        if ($kv.Value -is [switch]) {
+            if ($kv.Value.IsPresent) { $argList += "-$($kv.Key)" }
+        } else {
+            $argList += "-$($kv.Key)"
+            $argList += [string]$kv.Value
+        }
+    }
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" @argList
+    exit $LASTEXITCODE
+}
+
+# The Hyper-V module uses COMPUTERNAME even for a local Get-VM. Some
+# non-interactive launchers omit it from their process environment.
+if (-not $env:COMPUTERNAME) { $env:COMPUTERNAME = [Environment]::MachineName }
 
 $repoRoot  = Split-Path -Parent $PSScriptRoot
 $goldenVhd = Join-Path $VmRoot 'PS-QA-Combined.vhdx'
@@ -66,32 +97,73 @@ function Require-HyperVAccess {
         $vm = Get-VM -Name $VmName -ErrorAction Stop
         return $vm
     } catch {
-        if ($_.Exception.Message -match '权限|permission|authorized|access') {
+        $identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (-not ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+                   $identity.IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-578')))) {
             throw "No Hyper-V permission in current shell token. Sign out/in Windows (Hyper-V Administrators group) or run PowerShell as Administrator."
         }
         throw
     }
 }
 
+function Assert-TestVmIsolation($vm) {
+    if ($vm.Name -ne 'PS-QA-22' -or $VmRoot -ne 'F:\PS-QA\VM' -or $GuestUser -ne 'PSQA') {
+        throw 'Only the isolated PS-QA-22 test VM is supported.'
+    }
+    $disks = @(Get-VMHardDiskDrive -VM $vm)
+    if ($disks.Count -ne 1 -or $disks[0].Path -ne $activeVhd -or
+        @(Get-VMNetworkAdapter -VM $vm).Count -or
+        @(Get-VMDvdDrive -VM $vm | Where-Object Path).Count) {
+        throw 'Expected just the active test disk, no network adapters and no mounted media.'
+    }
+    if (-not (Get-Item -LiteralPath $goldenVhd).IsReadOnly -or
+        (Get-VHD -Path $activeVhd).ParentPath -ne $goldenVhd -or
+        (Get-VHD -Path $goldenVhd).ParentPath -ne (Join-Path $VmRoot 'QA-Windows-CleanBase.vhdx')) {
+        throw 'Unexpected PS-QA disk chain or writable baseline.'
+    }
+}
+
 function Stop-TestVm($vm, [int]$GraceSeconds = 30) {
     $v = Get-VM -Id $vm.Id
     if ($v.State -eq 'Off') { return }
+    if ($v.State -ne 'Running') { throw "VM is not ready for shutdown: $($v.State)" }
+    Assert-TestVmIsolation $v
+    Invoke-Command -VMId $v.Id -Credential (Get-GuestCredential) -ScriptBlock {
+        $ErrorActionPreference = 'Stop'
+        if ($env:COMPUTERNAME -ne 'PS-QA-22' -or (Get-Process Photoshop,Illustrator -ErrorAction SilentlyContinue) -or
+            (Get-ScheduledTask | Where-Object { $_.TaskName -like 'PSQA-*' -and $_.State -in 'Queued','Running' })) {
+            throw 'Guest has active work. Verify it and exit normally before shutdown.'
+        }
+        # A retired, windowless MenuHost can remain blocked in a driver after
+        # its pipe closed. Only allow normal guest shutdown with proof of EOF.
+        foreach ($proc in @(Get-Process '151500px-menu' -ErrorAction SilentlyContinue)) {
+            $child = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)"
+            $data = 'C:\Users\PSQA\AppData\Local\151500px-menu'
+            $log = Get-Content -LiteralPath "$data\service.log" -Tail 300 -Encoding UTF8
+            $eof = "Detaching idle windowless MenuHost after EOF: $($proc.Id)"
+            $stamp = $proc.StartTime.ToString('yyyy-MM-dd HH:mm:ss')
+            if ($proc.Path -ne 'C:\PS-QA\app\151500px-menu\151500px-menu.exe' -or
+                $proc.SessionId -ne 1 -or $proc.MainWindowHandle -ne [IntPtr]::Zero -or
+                $child.CommandLine -notmatch " --menu-host --parent $($child.ParentProcessId) " -or
+                (Get-Process -Id $child.ParentProcessId -ErrorAction SilentlyContinue) -or
+                (Get-ChildItem -LiteralPath $data -Filter '*pending*.json' -File) -or
+                -not ($log | Where-Object { $_ -ge $stamp -and $_.EndsWith($eof) })) {
+                throw "Guest backend or component $($proc.Id) is still active."
+            }
+        }
+    }
+    # Request guest shutdown through integration services. Never fall back to power loss.
+    $job = Stop-VM -VM $v -AsJob -Confirm:$false
     try {
-        $cred = Get-GuestCredential
-        Invoke-Command -VMName $VmName -Credential $cred -ScriptBlock { Stop-Computer -Force } -ErrorAction SilentlyContinue
-    } catch {}
+        if (Wait-Job -Job $job -Timeout $GraceSeconds) { Receive-Job -Job $job -ErrorAction Stop | Out-Null }
+    } finally {
+        if ($job.State -ne 'Running') { Remove-Job -Job $job }
+    }
     for ($i = 0; $i -lt $GraceSeconds; $i++) {
         Start-Sleep -Seconds 1
         if ((Get-VM -Id $vm.Id).State -eq 'Off') { return }
     }
-    $v = Get-VM -Id $vm.Id
-    if ($v.State -ne 'Off') {
-        Stop-VM -VM $v -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 5
-    }
-    if ((Get-VM -Id $vm.Id).State -ne 'Off') {
-        Stop-VM -VM (Get-VM -Id $vm.Id) -TurnOff -Force
-    }
+    throw "Normal shutdown of $VmName was not confirmed. No forced power-off."
 }
 
 function Wait-GuestReady([int]$TimeoutSeconds = 90) {
@@ -100,7 +172,8 @@ function Wait-GuestReady([int]$TimeoutSeconds = 90) {
     while ((Get-Date) -lt $deadline) {
         try {
             $ok = Invoke-Command -VMName $VmName -Credential $cred -ScriptBlock {
-                (Get-Process explorer -ErrorAction SilentlyContinue).Count -ge 1
+                $env:COMPUTERNAME -eq 'PS-QA-22' -and
+                    @(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq 1).Count -eq 1
             } -ErrorAction Stop
             if ($ok) { return $true }
         } catch {}
@@ -124,85 +197,146 @@ function Invoke-GuestInteractive([string]$ScriptText, [int]$TimeoutSeconds = 120
 try {
     & {
 $body
-    } *>&1 | Out-String | Set-Content -LiteralPath '$out' -Encoding UTF8
+    } *>&1 | Out-String -Stream | Add-Content -LiteralPath '$out' -Encoding UTF8
     'OK' | Set-Content -LiteralPath '$done' -Encoding ASCII
 } catch {
     ("ERROR: " + `$_.Exception.Message + "`r`n" + `$_.ScriptStackTrace) | Add-Content -LiteralPath '$out' -Encoding UTF8
     'FAIL' | Set-Content -LiteralPath '$done' -Encoding ASCII
 }
 "@
+        # Parse with the guest's Windows PowerShell version before creating
+        # the task. Syntax errors occur before the script can write a receipt.
+        $parseErrors = $null
+        [void][Management.Automation.Language.Parser]::ParseInput($wrapped, [ref]$null, [ref]$parseErrors)
+        if ($parseErrors) { throw "Guest command was not submitted: $($parseErrors[0].Message)" }
         Set-Content -LiteralPath $ps1 -Value $wrapped -Encoding UTF8
-        $act  = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ps1`""
+        $act  = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ps1`""
         $prin = New-ScheduledTaskPrincipal -UserId 'PSQA' -LogonType Interactive -RunLevel Limited
         Register-ScheduledTask -TaskName $tid -Action $act -Principal $prin -Force | Out-Null
         try {
             Start-ScheduledTask -TaskName $tid
-            $end = (Get-Date).AddSeconds($timeout)
-            while ((Get-Date) -lt $end -and -not (Test-Path -LiteralPath $done)) {
+            $elapsed = [Diagnostics.Stopwatch]::StartNew()
+            while ($elapsed.Elapsed.TotalSeconds -lt $timeout -and -not (Test-Path -LiteralPath $done)) {
                 Start-Sleep -Milliseconds 500
             }
-            $status = if (Test-Path -LiteralPath $done) { (Get-Content -LiteralPath $done -Raw).Trim() } else { 'TIMEOUT' }
-            $output = if (Test-Path -LiteralPath $out)  { Get-Content -LiteralPath $out -Raw } else { '' }
-            [pscustomobject]@{ Status = $status; Output = $output }
+            $status = 'TIMEOUT'
+            $output = ''
+            if (Test-Path -LiteralPath $done) {
+                $status = (Get-Content -LiteralPath $done -Raw).Trim()
+                if (Test-Path -LiteralPath $out) { $output = Get-Content -LiteralPath $out -Raw }
+            } else {
+                # The worker may still have an exclusive Add-Content handle.
+                # Keep the original task and output intact for later inspection.
+                $output = "No confirmed exit for $tid. Inspect $out and $done without repeating the task."
+            }
+            [pscustomobject]@{ Status = $status; Output = $output; Task = $tid }
         } finally {
-            Unregister-ScheduledTask -TaskName $tid -Confirm:$false -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $ps1, $out, $done -ErrorAction SilentlyContinue
+            if ($status -in 'OK','FAIL') {
+                Unregister-ScheduledTask -TaskName $tid -Confirm:$false -ErrorAction SilentlyContinue
+                if ($status -eq 'OK') { Remove-Item -LiteralPath $ps1, $out, $done -ErrorAction SilentlyContinue }
+            }
         }
     }
     return $res
 }
 
-function Deploy-LatestBuild {
+function Deploy-LatestBuild([switch]$LaunchApp) {
     $distDir = Join-Path $repoRoot 'dist\151500px-menu'
+    $distExe = Join-Path $distDir '151500px-menu.exe'
     $backendZip = Get-ChildItem (Join-Path $repoRoot 'dist') -Filter '151500px-menu-Backend-*.zip' -File -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
 
-    if (-not $backendZip -and -not (Test-Path -LiteralPath $distDir)) {
+    if (-not $backendZip -and -not (Test-Path -LiteralPath $distExe)) {
         throw "No build found in $repoRoot\dist. Build the project first."
+    }
+
+    if ($PackageSha256 -and (-not $backendZip -or (Get-FileHash -LiteralPath $backendZip.FullName).Hash -ne $PackageSha256)) {
+        throw 'The benchmark package changed before deployment.'
+    }
+    $useDistFolder = -not $PackageSha256 -and (Test-Path -LiteralPath $distExe) -and (
+        -not $backendZip -or ((Get-Item -LiteralPath $distExe).LastWriteTime -gt $backendZip.LastWriteTime)
+    )
+    $tempZip = $null
+    if ($useDistFolder) {
+        $tempZip = Join-Path $env:TEMP ("151500px-menu-deploy-" + [guid]::NewGuid().ToString('N').Substring(0,8) + '.zip')
+        Compress-Archive -Path $distDir -DestinationPath $tempZip -CompressionLevel Fastest -Force
+        $zipToSend = $tempZip
+        $sourceLabel = 'dist\151500px-menu'
+    } else {
+        $zipToSend = $backendZip.FullName
+        $sourceLabel = $backendZip.Name
     }
 
     $cred = Get-GuestCredential
     $sess = New-PSSession -VMName $VmName -Credential $cred
     try {
-        # Stop any running menu backend inside guest before overwriting
+        Invoke-Command -Session $sess -FilePath (Join-Path $PSScriptRoot 'vm-guest-quit.ps1') -ErrorAction Stop | Out-Host
         Invoke-Command -Session $sess -ScriptBlock {
-            Get-Process '151500px-menu' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 500
             New-Item -Path 'C:\PS-QA\staging', 'C:\PS-QA\app' -ItemType Directory -Force | Out-Null
-            Get-ChildItem 'C:\PS-QA\staging' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
         }
 
-        if ($backendZip) {
-            Write-Host "Copying $($backendZip.Name) to guest via PowerShell Direct..."
-            Copy-Item -ToSession $sess -LiteralPath $backendZip.FullName -Destination 'C:\PS-QA\staging\backend.zip' -Force
-            Invoke-Command -Session $sess -ScriptBlock {
-                Get-ChildItem 'C:\PS-QA\app' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
-                Expand-Archive -LiteralPath 'C:\PS-QA\staging\backend.zip' -DestinationPath 'C:\PS-QA\app' -Force
+        Write-Host "Copying $sourceLabel to guest via PowerShell Direct..."
+        Copy-Item -ToSession $sess -LiteralPath $zipToSend -Destination 'C:\PS-QA\staging\backend.zip' -Force
+        $digest = (Get-FileHash -LiteralPath $zipToSend).Hash
+        Invoke-Command -Session $sess -ArgumentList $digest -ScriptBlock {
+            param($expected)
+            if ((Get-FileHash -LiteralPath 'C:\PS-QA\staging\backend.zip').Hash -ne $expected) {
+                throw 'Deployment package SHA-256 mismatch.'
             }
-        } else {
-            Write-Host "Copying dist\151500px-menu folder to guest via PowerShell Direct..."
-            Copy-Item -ToSession $sess -LiteralPath $distDir -Destination 'C:\PS-QA\app' -Recurse -Force
+            if ((Get-Process '151500px-menu' -ErrorAction SilentlyContinue) -or
+                (Get-ScheduledTask | Where-Object { $_.TaskName -like 'PSQA-*' -and $_.State -in 'Queued','Running' })) {
+                throw 'Guest became active, keeping existing installation.'
+            }
+            $target = 'C:\PS-QA\app\151500px-menu'
+            if (Test-Path -LiteralPath $target) {
+                if ((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected app junction' }
+                Remove-Item -LiteralPath $target -Recurse -Force
+            }
+            Expand-Archive -LiteralPath 'C:\PS-QA\staging\backend.zip' -DestinationPath 'C:\PS-QA\app' -Force
         }
 
         $exePath = Invoke-Command -Session $sess -ScriptBlock {
             $exe = Get-ChildItem 'C:\PS-QA\app' -Filter '151500px-menu.exe' -Recurse -File | Select-Object -First 1
             if (-not $exe) { throw '151500px-menu.exe not found after deploy' }
+            try {
+                $ws = New-Object -ComObject WScript.Shell
+                $sc = $ws.CreateShortcut('C:\Users\PSQA\Desktop\151500px-menu.lnk')
+                $sc.TargetPath = $exe.FullName
+                $sc.WorkingDirectory = $exe.DirectoryName
+                $sc.Save()
+            } catch {}
             $exe.FullName
         }
         Write-Host "Deployed to guest: $exePath"
+
+        if ($LaunchApp) {
+            $launchScript = @"
+`$ErrorActionPreference = 'Stop'
+`$exe = '$exePath'
+Start-Process -FilePath `$exe -WorkingDirectory (Split-Path `$exe -Parent)
+`$h = `$null
+for (`$i = 0; `$i -lt 35; `$i++) {
+    Start-Sleep -Seconds 1
+    try { `$h = Invoke-RestMethod 'http://127.0.0.1:15151/api/health' -TimeoutSec 2; if (`$h.ready) { break } } catch {}
+}
+if (-not `$h -or -not `$h.ready) { throw '151500px-menu failed to become ready in Session 1' }
+Write-Output ("GUEST_MENU_RUNNING version={0} pid={1} exe={2}" -f `$h.version, `$h.pid, `$h.executable)
+"@
+            $lr = Invoke-GuestInteractive $launchScript 60
+            if ($lr.Status -ne 'OK') { throw "Failed to launch 151500px-menu in Session 1: $($lr.Output)" }
+            Write-Host ($lr.Output.Trim())
+        }
+
         return $exePath
     } finally {
         Remove-PSSession -Session $sess -ErrorAction SilentlyContinue
+        if ($tempZip -and (Test-Path -LiteralPath $tempZip)) { Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue }
     }
 }
 
 function Open-LiveWatchWindow {
     # Keep Hyper-V Basic Session (1920x1080 @ 100%) instead of Enhanced Session 4K RDP popup
-    try {
-        if ((Get-VMHost -ErrorAction SilentlyContinue).EnableEnhancedSessionMode) {
-            Set-VMHost -EnableEnhancedSessionMode $false -ErrorAction SilentlyContinue
-        }
-    } catch {}
+    if ($Action -ne 'Connect' -and (Get-VMHost).EnableEnhancedSessionMode) { throw 'This test requires Hyper-V basic session mode.' }
     $existing = @(Get-CimInstance Win32_Process -Filter "Name='vmconnect.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like "*$VmName*" })
     if ($existing.Count -eq 0) {
@@ -210,14 +344,23 @@ function Open-LiveWatchWindow {
     }
 }
 
+# Viewing an existing basic session does not require disk management privileges.
 if ($Action -eq 'Connect') {
+    if ($VmName -ne 'PS-QA-22') { throw 'Only PS-QA-22 is supported.' }
     Open-LiveWatchWindow
     return
 }
-
+$vmGate = $null
+if ($Action -in 'Stop','Restart','Deploy','Reset','SetCores','SyncGpuDriver' -or
+    ($Action -eq 'Exec' -and $Interactive)) {
+    $vmGate = & (Join-Path $PSScriptRoot 'vm-lock.ps1')
+}
+try {
 $vm = Require-HyperVAccess
+if ($Action -ne 'Status') { Assert-TestVmIsolation $vm }
 
 switch ($Action) {
+    'Preflight' { return $vm }
     'Status' {
         $hd = @($vm | Get-VMHardDiskDrive | Select-Object -ExpandProperty Path) -join ', '
         $gpup = @(Get-VMGpuPartitionAdapter -VM $vm -ErrorAction SilentlyContinue).Count -gt 0
@@ -280,14 +423,9 @@ switch ($Action) {
             throw "Golden base VHDX not found: $goldenVhd"
         }
         Stop-TestVm $vm 30
-        $hd = Get-VMHardDiskDrive -VM $vm
-        if ($hd.Path -ne $activeVhd) {
-            Set-VMHardDiskDrive -VMHardDiskDrive $hd -Path $activeVhd
-        }
         if (Test-Path -LiteralPath $activeVhd) {
             Remove-Item -LiteralPath $activeVhd -Force
         }
-        (Get-Item -LiteralPath $goldenVhd).IsReadOnly = $true
         $null = New-VHD -Path $activeVhd -ParentPath $goldenVhd -Differencing
         Write-Host "Recreated fresh differencing disk $activeVhd from $goldenVhd."
         Start-VM -VM $vm
@@ -342,17 +480,29 @@ switch ($Action) {
     }
 
     'Deploy' {
-        if ($vm.State -ne 'Running') { Start-VM -VM $vm; Wait-GuestReady 90 | Out-Null }
-        Deploy-LatestBuild | Out-Null
+        if ($vm.State -ne 'Running') {
+            if ($OnlyIfRunning) {
+                Write-Host "$VmName is $($vm.State); skipped auto-deploy (-OnlyIfRunning)."
+                return
+            }
+            Start-VM -VM $vm
+            if ($Watch) { Open-LiveWatchWindow }
+            Wait-GuestReady 90 | Out-Null
+        } elseif ($Watch) {
+            Open-LiveWatchWindow
+        }
+        Deploy-LatestBuild -LaunchApp:(-not $NoLaunch) | Out-Null
     }
 
     'Exec' {
         if (-not $Command) { throw 'Provide -Command "..." to run inside the guest.' }
         if ($vm.State -ne 'Running') { Start-VM -VM $vm; Wait-GuestReady 90 | Out-Null }
         if ($Interactive) {
-            $r = Invoke-GuestInteractive $Command 120
+            $r = Invoke-GuestInteractive $Command $TimeoutSeconds
+            if ($PassThru) { return $r }
             Write-Host "Interactive Status: $($r.Status)"
             Write-Host $r.Output
+            if ($r.Status -ne 'OK') { throw "Guest task $($r.Task) reported $($r.Status). Preserve its evidence." }
         } else {
             $cred = Get-GuestCredential
             Invoke-Command -VMName $VmName -Credential $cred -ScriptBlock ([scriptblock]::Create($Command))
@@ -360,67 +510,11 @@ switch ($Action) {
     }
 
     'SmokeTest' {
-        if ($vm.State -ne 'Running') { Start-VM -VM $vm; if ($Watch) { Open-LiveWatchWindow }; Wait-GuestReady 90 | Out-Null }
-        elseif ($Watch) { Open-LiveWatchWindow }
-        $exePath = if ($SkipDeploy) {
-            $cred = Get-GuestCredential
-            Invoke-Command -VMName $VmName -Credential $cred -ScriptBlock {
-                (Get-ChildItem 'C:\PS-QA\app' -Filter '151500px-menu.exe' -Recurse -File | Select-Object -First 1).FullName
-            }
-        } else {
-            Deploy-LatestBuild
-        }
-        $psExe = if ($PsVersion -eq '2022') {
-            'C:\Program Files\Adobe\Adobe Photoshop 2022\Photoshop.exe'
-        } else {
-            'C:\Program Files\Adobe\Adobe Photoshop 2023\Photoshop.exe'
-        }
-        $progId = if ($PsVersion -eq '2022') { 'Photoshop.Application.160' } else { 'Photoshop.Application.170' }
-
-        $smokeScript = @"
-Add-Type -AssemblyName System.Windows.Forms
-`$ErrorActionPreference = 'Stop'
-`$exe = '$exePath'
-`$psExe = '$psExe'
-`$progId = '$progId'
-
-# Stop any prior test processes cleanly
-Get-Process Photoshop, '151500px-menu' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 1
-
-# 1. Start backend
-Start-Process -FilePath `$exe -ArgumentList '--headless' -WorkingDirectory (Split-Path `$exe -Parent)
-`$health = `$null
-for (`$i = 0; `$i -lt 30; `$i++) {
-    Start-Sleep -Seconds 1
-    try { `$health = Invoke-RestMethod 'http://127.0.0.1:15151/api/health' -TimeoutSec 2; if (`$health.ready) { break } } catch {}
-}
-if (-not `$health -or -not `$health.ready) { throw 'Backend failed to become ready' }
-Write-Output "BACKEND_OK version=`$(`$health.version) pid=`$(`$health.pid)"
-
-# 2. Start Photoshop and wait for COM + UXP handshake
-`$psProc = Start-Process -FilePath `$psExe -PassThru
-`$com = `$null
-for (`$i = 0; `$i -lt 45; `$i++) {
-    Start-Sleep -Seconds 1
-    try { `$com = [Runtime.InteropServices.Marshal]::GetActiveObject(`$progId); break } catch {}
-    try { `$com = [Runtime.InteropServices.Marshal]::GetActiveObject('Photoshop.Application'); break } catch {}
-}
-if (-not `$com) { throw "COM connection failed for `$progId (PID `$(`$psProc.Id))" }
-Write-Output "COM_OK version=`$(`$com.Version) pid=`$(`$psProc.Id)"
-
-# Create a tiny temporary document to verify real interaction & clean close
-`$doc = `$com.Documents.Add(800, 600, 72, 'PSQA-Smoke')
-Start-Sleep -Seconds 3
-`$status = Invoke-RestMethod 'http://127.0.0.1:15151/api/status' -TimeoutSec 3
-Write-Output "UXP_STATUS uxp_ready=`$(`$status.photoshop.uxp_ready) uxp_ver=`$(`$status.uxp.version) doc_id=`$(`$status.photoshop.document_id)"
-`$doc.Close(2) # psDoNotSaveChanges
-Write-Output 'SMOKE_PASS'
-"@
-        Write-Host "Running interactive Session 1 smoke test for Photoshop $PsVersion..."
-        $res = Invoke-GuestInteractive $smokeScript 150
-        Write-Host "Result: $($res.Status)"
-        Write-Host $res.Output
-        if ($res.Status -ne 'OK') { exit 1 }
+        # Reuse the guarded three-layer desktop test. It handles the GPU prompt,
+        # verifies COM and the live UXP session and closes only its own fixture.
+        & (Join-Path $PSScriptRoot 'vm-acceptance.ps1') -Versions $PsVersion -NoWatch:(-not $Watch) -SkipDeploy:$SkipDeploy -LeaveRunning -ReportPath (Join-Path $repoRoot '.runtime\vm-smoke-report.json')
     }
+}
+} finally {
+    if ($vmGate) { $vmGate.ReleaseMutex(); $vmGate.Dispose() }
 }

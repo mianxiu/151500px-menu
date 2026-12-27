@@ -7,7 +7,7 @@ static void send(const char* action,const Json& params=Json()) {
     for(int i:{9,10})if(std::string(action)==capsActions[i] && !capsEnabled(i))return;
     if((panelKind==0 || panelKind==1) && (std::string(action)=="moveToTop" || std::string(action)=="moveToBottom" ||
                        std::string(action)=="moveUp" || std::string(action)=="moveDown" || std::string(action)=="moveDocumentTop" || std::string(action)=="moveDocumentBottom"))return;
-    for(int i=0;i<7;++i)if(std::string(action)==quickActions[i] && !quickEnabled(i))return;
+    for(int i=0;i<int(quickActions.size());++i)if(std::string_view(action)==quickActions[i] && !quickEnabled(i))return;
     for(const char* tool:shapeToolActions)if(std::string_view(action)==tool && !shapeToolsEnabled())return;
     if(layerAware && panelKind!=4) {
         int row=std::string(action).rfind("label.",0)==0?1:-1;

@@ -2,15 +2,38 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const code=process.argv.includes('--baseline')?require('node:child_process').execFileSync('git',['show','HEAD:uxp/offline-probe/main.js'],{encoding:'utf8'}):fs.readFileSync('uxp/offline-probe/main.js','utf8');
 const settle=async()=>{for(let i=0;i<30;i++)await new Promise(resolve=>setImmediate(resolve));};
-async function host(version,official=false){
+async function host(version,official=false,socket=false,sdk=false){
  const files=new Map(),control={now:Date.now(),cost:0,reads:0,shapes:0,kind:'shape-fill',ids:[7],changed:false};
  let poll,release,releaseRead,releaseText,notify;
  const timers=[];
  const context=()=>{control.reads++;control.now+=control.cost;return {session:control.session,schema:1,document_id:1,layer_ids:control.ids,kind:control.kind,mask:15,quick_mask:127};};
- const folder={async getEntry(name){if(name==='menu-context-cancel.json')control.cancelChecks=(control.cancelChecks||0)+1;if(!files.has(name))throw Error('missing');return {async read(){return files.get(name);}};},async createFile(name){return {async write(raw){files.set(name,raw);}};}};
+ let wake=0;
+ const publish=(name,value)=>{
+   files.set(name,value);
+   files.set('observer-wake.txt',String(++wake).padStart(16,'0'));
+ };
+ const folder={async getEntry(name){
+   if(name==='menu-context-request.json')control.menuChecks=(control.menuChecks||0)+1;
+   if(name==='menu-context-cancel.json')control.cancelChecks=(control.cancelChecks||0)+1;
+   if(!files.has(name))throw Error('missing');
+   return {async read(){return files.get(name);}};
+ },async createFile(name){
+   if(name.startsWith('result-'))control.resultOpens=(control.resultOpens||0)+1;
+   return {async write(raw){
+     if(name.startsWith('result-')){
+       const value=JSON.parse(raw);
+       const phase=value.phase==='accepted' && value.captured_target?'bound':value.phase;
+       (control.resultWrites??=[]).push(phase);
+       if(control.failWrite===phase){control.failWrite=null;throw Error('write failed');}
+     }
+     files.set(name,raw);
+   }};
+ }};
  const labels={isShapeTool:()=>false,capture:async()=>{control.captures=(control.captures||0)+1;return {session:control.session,document_id:1,layer_ids:[7],active_layer_id:7};},
    setLabel:async request=>{control.writes=(control.writes||0)+1;
      if(request.capture_current){const saved=JSON.parse(files.get('result-'+request.id+'.json'));assert.equal(saved.phase,'accepted');assert.deepEqual(saved.captured_target,request.target);assert.equal(request.target.active_layer_id,7);}
+     if(request.command==='collapseGroups')return {verified:true,selection_context:null,
+       expanded:!!control.reopened,selected_groups:!control.reopened};
      if(request.command==='shape.preview')return control.preview;
      return {verified:true,selection_context:context()};},
    clipboardSmartCopy:async()=>{control.copies=(control.copies||0)+1;return {executed:true,verified:true,command:'copyStyle',count:1};},
@@ -19,10 +42,30 @@ async function host(version,official=false){
    observeShape:async(context,force,catalog,checkpoint)=>{control.shapes++;if(control.block)await new Promise(r=>{release=r;});if(checkpoint)await checkpoint(true);control.afterShape=(control.afterShape||0)+1;if(control.shapeFail)throw Error('color unavailable');
      return {available:true,revision:'s:1'};}};
  labels.captureSelection=labels.capture;
- const sandbox={console:{log(){}},module:{exports:{}},Date:class extends Date{static now(){return control.now;}},setInterval(fn,ms){if(ms===16)poll=fn;},
+ labels.captureGroupTarget=async()=>{
+   if(control.blockGroupCheck)await new Promise(resolve=>{control.releaseGroupCheck=resolve;});
+   return {...await labels.capture(),layer_ids:control.ids.slice()};
+ };
+ labels.groupSelectionUnchanged=async previous=>{
+   control.idChecks=(control.idChecks||0)+1;
+   if(control.blockGroupCheck)await new Promise(resolve=>{control.releaseGroupCheck=resolve;});
+   return previous.layer_ids.join(',')===control.ids.join(',');
+ };
+ labels.isolationID=()=>null;
+ const sandbox={WebSocket:socket?class {
+   constructor(url){assert.equal(url,'ws://localhost:15151/uxp-wake');control.socket=this;}
+ }:undefined,console:{log(){}},module:{exports:{}},Date:class extends Date{static now(){return control.now;}},setInterval(fn,ms){if(ms===16)poll=fn;},
    setTimeout(fn,ms){timers.push([ms,fn]);},require(name){
+   if(socket && name==='fs')return {async readFile(path,options){
+     assert.equal(path,'plugin-data:/probe-request.json');
+     assert.equal(options.encoding,'utf-8');
+     control.fileReads=(control.fileReads||0)+1;
+     if(control.pathUnavailable || !files.has('probe-request.json'))throw Error('not available');
+     return files.get('probe-request.json');
+   }};
    if(name==='./labels.js')return (ps,session)=>{control.session=session;return labels;};if(name==='./probe-config.js')return 'token';
    if(name==='photoshop')return {app:{documents:[],activeDocument:null},
+     messaging:sdk?{addSDKMessagingListener(f){control.native=f;}}:undefined,
      core:{executeAsModal(){throw Error('unexpected modal');},...(official?{redrawDocument(){throw Error('unexpected redraw');}}:{})},
      action:{batchPlay(){throw Error('unexpected action');},addNotificationListener(_,handler){notify=handler;}}};
    if(name==='uxp')return {storage:{localFileSystem:{getDataFolder:async()=>folder,getPluginFolder:async()=>{throw Error('no manifest');}}},host:{version},versions:{}};
@@ -30,14 +73,141 @@ async function host(version,official=false){
  }};
  vm.runInNewContext(code,sandbox);await settle();
  const session=JSON.parse(files.get('probe-last.json')).session;
- const request=(id='a'.repeat(32),values={})=>files.set('menu-context-request.json',JSON.stringify({id,session,token:'token',expires_at_ms:control.now+9000,...values}));
+ const request=(id='a'.repeat(32),values={})=>publish('menu-context-request.json',JSON.stringify({id,session,token:'token',expires_at_ms:control.now+9000,...values}));
  return {files,control,poll:()=>poll(),request,release:()=>release(),releaseRead:()=>releaseRead(),releaseText:()=>releaseText(),
    result:()=>JSON.parse(files.get('menu-context-result.json')),notify:event=>notify(event,{}),
+   complete:()=>{const i=timers.findIndex(([ms])=>ms===0);assert.ok(i>=0);return timers.splice(i,1)[0][1]();},
+   groupTimers:()=>timers.filter(([ms])=>ms===8).length,
+   wakeGroup:()=>{const i=timers.findIndex(([ms])=>ms===8);assert.ok(i>=0);return timers.splice(i,1)[0][1]();},
    runPaintTimer:()=>{
      const timer=timers.findIndex(([ms])=>ms>0 && ms<=45);
      assert.notEqual(timer,-1,'Deferred shape checks use a bounded wake');
      return timers.splice(timer,1)[0][1]();
    }};
+}
+
+async function testGroupPriority(){
+ const direct=(h,id)=>{
+   const session=h.control.session;
+   h.files.set('probe-request.json',JSON.stringify({token:'token',id:id.repeat(32),session,
+     command:'collapseGroups',operation:'set_label',capture_current:true,capture_session:session,expires_at_ms:h.control.now+5000}));
+ };
+ const legacy=await host('24.0.1',false,false,true);
+ const challengeId=JSON.parse(legacy.files.get('probe-last.json')).sdk_wake;
+ assert.ok(challengeId>0);
+ const sdkNotice=(stage,challenge=challengeId,pluginId='151500pxTextFilterReply')=>
+   legacy.control.native({pluginId,message:{textFilterProbeStage:stage,textFilterProbeChallenge:challenge,pxWakeWindow:41}});
+ direct(legacy,'2');
+ sdkNotice(4,0);sdkNotice(5,0);await settle();
+ assert.equal(legacy.control.writes,undefined);
+ sdkNotice(4);sdkNotice(5,0);sdkNotice(5,undefined,'wrong');await settle();
+ assert.equal(legacy.control.writes,undefined);
+ sdkNotice(5);sdkNotice(5);await settle();
+ assert.equal(legacy.control.writes,1);
+ assert.equal(JSON.parse(legacy.files.get('result-'+'2'.repeat(32)+'.json')).timings_ms.wake,1);
+ direct(legacy,'3');legacy.control.now+=65;await legacy.poll();await settle();
+ assert.equal(legacy.control.writes,2);
+ const connected=await host(undefined,false,true);
+ const notify=data=>connected.control.socket.onmessage({data});
+ direct(connected,'a');
+ notify('!');notify('arbitrary');await settle();
+ assert.equal(connected.control.writes,undefined,'ignore unpaired or invalid notices');
+ notify('1'.repeat(32));notify('!');notify('!');await settle();
+ assert.equal(connected.control.writes,1,'a notice during execution cannot replay the command');
+ assert.deepEqual(connected.control.resultWrites,['accepted','bound','completed']);
+ assert.equal(JSON.parse(connected.files.get('result-'+'a'.repeat(32)+'.json')).timings_ms.wake,1);
+ await connected.poll();await settle();
+ assert.equal(connected.groupTimers(),0,'connected loopback suppresses burst polling');
+ direct(connected,'b');connected.control.now+=65;await connected.poll();await settle();
+ assert.equal(connected.control.writes,2,'watchdog covers a lost signal');
+ connected.control.socket.onclose();direct(connected,'c');await connected.poll();await settle();
+ assert.equal(connected.control.writes,3,'disconnect resumes the ordinary cadence immediately');
+ assert.ok(connected.control.fileReads>=3,'direct reads see atomic request replacements');
+ connected.control.pathUnavailable=true;direct(connected,'d');await connected.poll();await settle();
+ const directReads=connected.control.fileReads;
+ direct(connected,'e');await connected.poll();await settle();
+ assert.equal(connected.control.writes,5,'switching to the entry API preserves both new commands');
+ assert.equal(connected.control.fileReads,directReads,'stop attempting an unsupported path API');
+ const h=await host();direct(h,'7');await h.poll();await h.complete();
+ assert.equal(h.control.resultOpens,1,'direct group uses one entry within the request');
+ assert.deepEqual(h.control.resultWrites,['accepted','bound','completed']);
+ for(const phase of ['accepted','bound','completed']){
+   const broken=await host();
+   broken.control.failWrite=phase;
+   direct(broken,'4');await broken.poll();await broken.poll();await broken.poll();
+   const result=broken.files.get('result-'+'4'.repeat(32)+'.json');
+   assert.equal(broken.control.writes||0,phase==='completed'?1:0,'write barrier '+phase);
+   if(phase==='completed'){
+     assert.equal(broken.control.resultOpens,2,'only the failed final publication reopens the file');
+     assert.deepEqual(broken.control.resultWrites,['accepted','bound','completed','completed']);
+     assert.equal(JSON.parse(result).phase,'completed');
+   }else if(phase==='bound')assert.equal(JSON.parse(result).phase,'failed');
+   else assert.ok(!result);
+ }
+ const first=h.control.reads,original=h.files.get('layer-context.json');
+ assert.equal(h.control.writes,1);
+ for(let i=0;i<9;i++){h.control.now+=100;await h.poll();}
+ assert.equal(h.control.captures,1,'only the command needs the full bind');
+ assert.equal(h.control.idChecks,3,'unchanged IDs back off after the first check');
+ assert.equal(h.control.reads,first,'unchanged idle selection did not rescan siblings');
+ assert.equal(h.files.get('layer-context.json'),original,'no retimestamp of old permissions');
+ h.control.ids=[12];h.control.now+=100;await h.poll();
+ assert.equal(h.control.reads,first+1,'full context back at the deadline');
+ h.control.ids=[15];h.control.now+=100;await h.poll();
+ assert.equal(h.control.reads,first+2,'external selection change without a notification');
+ h.notify('set');h.control.now+=10;await h.poll();
+ assert.equal(h.control.reads,first+3,'notification bypasses the idle window');
+ h.request();await h.poll();
+ assert.deepEqual(h.result().layer_ids,[15],'explicit menu requests still bind independently');
+ const early=await host();direct(early,'1');await early.poll();
+ direct(early,'2');await early.complete();
+ assert.equal(early.control.writes,2,'command already queued before completion starts runs without another tick');
+ await early.poll();await early.poll();
+ assert.equal(early.control.writes,2,'completed request is never replayed');
+ const k=await host();direct(k,'8');await k.poll();
+ k.control.readBlock=true;
+ const work=k.complete();await settle();direct(k,'9');k.releaseRead();await work;
+ assert.equal(k.control.writes,2,'command took over at the checkpoint, without a poll tick');
+ k.control.readBlock=false;await k.poll();
+ assert.equal(k.control.writes,2,'no duplicate submission');
+ const t=await host();direct(t,'a');await t.poll();await t.complete();
+ t.control.now+=100;t.control.blockGroupCheck=true;
+ const idle=t.poll();await settle();
+ direct(t,'b');await t.poll();await t.poll();
+ assert.equal(t.control.writes,1,'cannot overlap a busy reader');
+ t.control.blockGroupCheck=false;t.control.releaseGroupCheck();await idle;
+ assert.equal(t.control.writes,2,'missed ticks coalesce into one immediate mailbox check');
+ await t.poll();assert.equal(t.control.writes,2);
+ const w=await host();await w.poll();assert.equal(w.groupTimers(),0,'no idle timer');
+ direct(w,'c');await w.poll();await w.complete();
+ await w.poll();await w.poll();assert.equal(w.groupTimers(),1);
+ const before=w.control.reads;
+ w.control.now+=150;await w.wakeGroup();
+ assert.equal(w.control.reads,before,'extra wake does not perform idle host reads');
+ await w.poll();direct(w,'d');w.control.now+=8;await w.wakeGroup();
+ assert.equal(w.control.writes,2,'intervening command goes through the normal receipt path');
+ await w.poll();assert.equal(w.control.writes,2);
+ direct(w,'e');w.control.now+=1201;await w.wakeGroup();
+ assert.equal(w.control.writes,2,'late timers do not extend a completed burst');
+ w.control.reopened=true;await w.poll();assert.equal(w.control.writes,3);
+ await w.poll();assert.equal(w.groupTimers(),1,'next fold after expansion');
+ w.control.now+=1201;await w.wakeGroup();await w.poll();
+ assert.equal(w.groupTimers(),0,'idle polls do not restart the timer');
+ const o=await host();
+ o.files.set('observer-wake.txt','0000000000000000');
+ await o.poll();const checks=o.control.menuChecks;
+ for(let i=0;i<5;i++){o.control.now+=16;await o.poll();}
+ assert.equal(o.control.menuChecks,checks,'identical wake skips the three observer mailboxes');
+ o.request();await o.poll();assert.equal(o.result().menu_request_id,'a'.repeat(32));
+ await o.poll();
+ const packet=JSON.parse(o.files.get('menu-context-request.json'));
+ o.files.set('menu-context-request.json',JSON.stringify({...packet,id:'b'.repeat(32)}));
+ o.control.now+=96;await o.poll();
+ assert.equal(o.result().menu_request_id,'b'.repeat(32),'lost wake covered by fallback');
+ const e=await host();const count=e.control.reads;
+ e.notify('select');e.notify('set');await settle();
+ assert.equal(e.control.reads,count+1,'coalesced selection event needs no timer tick');
+ await e.poll();assert.equal(e.control.reads,count+1);
 }
 
 async function testShapeGrace(){
@@ -101,6 +271,7 @@ async function testShapeGrace(){
 }
 async function main(){
  if(!process.argv.includes('--baseline')){
+   await testGroupPriority();
    await testShapeGrace();
    for(const variant of ['ready','menu','failed','consumed','invalid','other-host']){
      const x=await host(variant==='other-host'?'24.2.0':'24.0.1',variant==='other-host'),session=x.control.session;
@@ -255,7 +426,7 @@ async function main(){
  h=await host();h.control.block=true;h.request();h.poll();await settle();
  h.control.now+=31000;h.release();await settle();assert.equal(h.result().menu_phase,'basic');
  // Background selection reads also yield before consuming the next DOM block.
- h=await host();h.control.now+=200;h.control.readBlock=true;h.poll();await settle();
+ h=await host();h.control.now+=1000;h.control.readBlock=true;h.poll();await settle();
  h.files.set('probe-request.json',JSON.stringify({id:'8'.repeat(32),operation:'set_label',command:'selectAbove',token:'token',session:h.control.session,expires_at_ms:h.control.now+9000}));
   const earlierReads=h.control.reads;h.releaseRead();await settle();
   if(process.argv.includes('--baseline'))assert.equal(h.control.reads,earlierReads);
@@ -296,6 +467,12 @@ async function main(){
   if(accepted)h.files.set('result-'+expiredId+'.json','{"phase":"accepted"}');
   await h.poll();await settle();assert.equal(h.files.get('result-'+expiredId+'.json'),accepted?'{"phase":"accepted"}':undefined);assert.equal(h.control.writes,undefined);
  }
- console.log('PASS: slow basic/paint reads; private optional text source; fresh eligibility; identity/expiry/token fences; paint failure; no idle color reads');
+ // Non-interrupted DOM/modal read error must publish an explicit fast error receipt instead of silently stalling.
+ h=await host();h.control.beforeCheck=()=>{throw Error('Modal dialog active');};h.control.extraChecks=1;
+ h.request('e'.repeat(32));await h.poll();await settle();
+ assert.equal(h.result().menu_request_id,'e'.repeat(32));
+ assert.equal(h.result().menu_phase,'error');
+ assert.match(h.result().error,/Modal dialog active/);
+ console.log('PASS: slow basic/paint reads; private optional text source; fresh eligibility; identity/expiry/token fences; paint failure; fast error receipt; no idle color reads');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

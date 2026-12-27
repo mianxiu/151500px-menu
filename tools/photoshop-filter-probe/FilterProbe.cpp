@@ -45,13 +45,13 @@ struct MessageSuites {
         plugin = nullptr;
     }
 
-    SPErr send(int32 stage, int32 challenge) const {
+    SPErr send(int32 stage, int32 challenge, const char* destination=receiver) const {
         PIActionDescriptor message = nullptr;
         SPErr status = descriptors->Make(&message);
         if (status != kSPNoError) return status;
         status = descriptors->PutInteger(message, stageKey, stage);
         if (status == kSPNoError) status = descriptors->PutInteger(message, challengeKey, challenge);
-        if (status == kSPNoError) status = messaging->SendUXPMessage(plugin, receiver, message);
+        if (status == kSPNoError) status = messaging->SendUXPMessage(plugin, destination, message);
         descriptors->Free(message);
         return status;
     }
@@ -89,12 +89,59 @@ void refreshGradient(PIActionDescriptor message) {
 MessageSuites session;
 bool listening = false;
 
+// A private message-only window lives on the Photoshop thread that owns
+// the SDK session. Its only output is a hint to the fixed UXP recipient.
+// No action descriptors from the sender, document calls or worker threads.
+namespace Wake {
+constexpr wchar_t windowClass[]=L"151500px.SDK.Wake.v1";
+constexpr UINT notice=WM_APP+0x541;
+HWND window=nullptr;
+HMODULE module=nullptr;
+DWORD owner=0;
+bool sending=false;
+
+LRESULT CALLBACK receive(HWND hwnd,UINT msg,WPARAM kind,LPARAM cookie) {
+    if(msg!=notice)return DefWindowProcW(hwnd,msg,kind,cookie);
+    if(hwnd==window && listening && !sending && cookie>0 && cookie<=0x7fffffff &&
+       (kind==1 || kind==2) && GetCurrentThreadId()==owner){
+        sending=true;
+        session.send(kind==1?5:6,static_cast<int32>(cookie),"com.15100px.menu.offline-probe");
+        sending=false;
+    }
+    return 0;
+}
+
+void close(){
+    if(window)DestroyWindow(window);
+    window=nullptr;
+    if(module)UnregisterClassW(windowClass,module);
+    module=nullptr;
+}
+
+void connect(){
+    owner=GetCurrentThreadId();
+    if(!window){
+        HMODULE self=nullptr;
+        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,windowClass,&self))return;
+        WNDCLASSW cls{};
+        cls.hInstance=self;
+        cls.lpszClassName=windowClass;
+        cls.lpfnWndProc=receive;
+        if(!RegisterClassW(&cls))return;
+        module=self;
+        window=CreateWindowExW(0,windowClass,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,self,nullptr);
+        if(!window){close();return;}
+    }
+}
+}
+
 void reply(PIActionDescriptor message) {
     int32 stage = 0, challenge = 0;
     if (!listening || session.descriptors->GetInteger(message, session.stageKey, &stage) != kSPNoError ||
         session.descriptors->GetInteger(message, session.challengeKey, &challenge) != kSPNoError ||
-        stage != 2 || challenge <= 0) return;
-    session.send(3, challenge);
+        challenge <= 0) return;
+    if (stage == 2) session.send(3, challenge);
 }
 #endif
 }
@@ -114,10 +161,12 @@ extern "C" __declspec(dllexport) SPErr SPAPI AutoPluginMain(
         if (status == kSPNoError) status = session.messaging->AddUXPMessageListener(session.plugin, reply);
         if (status != kSPNoError) session.close();
         listening = status == kSPNoError;
+        if(listening) Wake::connect();
         return status;
     }
     if (input->basic->IsEqual(selector, kSPInterfaceShutdownSelector) && listening) {
         listening = false;
+        Wake::close();
         const auto status = session.messaging->RemoveUXPMessageListener(session.plugin);
         session.close();
         return status;

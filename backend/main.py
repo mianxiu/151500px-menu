@@ -12,6 +12,7 @@ import logging.handlers
 from urllib.parse import urlparse
 
 from tornado import web, websocket
+from .uxp_wake import UxpWake, UxpWakeHandler
 from tornado.httpclient import AsyncHTTPClient, HTTPRequest
 from .photoshop_bridge import ACTIONS, COMMANDS, PhotoshopBridge, load_scripts
 from .uxp_bridge import DIRECT_CLIPBOARD_VERSION, SMART_CLIPBOARD_VERSION, UxpBridge
@@ -234,7 +235,9 @@ class Application(web.Application):
         self._tab_chrome_task=None
         self.recent_documents = RecentDocuments()
         self.label_palette = LabelPalette()
+        self.uxp_wake = UxpWake()
         if isinstance(self.bridge, UxpBridge):
+            self.bridge.transport.wake_plugin = self.uxp_wake.notify
             self.bridge.transport.label_palette = self.label_palette
         self.application_updates = ApplicationUpdates(self.runtime)
         self.uxp_auto=UxpAutoUpdate(self.runtime)
@@ -254,6 +257,7 @@ class Application(web.Application):
         self.restart_preparing = False
         self.headless = self.no_desktop = False
         routes = [
+            (r"/uxp-wake", UxpWakeHandler),
             (r"/websocket", WSHandler), (r"/api/health", HealthHandler),
             (r"/api/status", StatusHandler), (r"/api/service", ServiceHandler),
             (r"/api/tasks", TasksHandler),
@@ -1565,6 +1569,10 @@ class Application(web.Application):
                                 and isinstance(self.bridge,UxpBridge))) and snapshot and not snapshot.get('layer_ids'):
                             from .layer_context import empty_canvas_target
                             frozen_target=empty_canvas_target(snapshot)
+                        elif name=='collapseGroups' and 'menu_epoch' in args:
+                            if not snapshot or not snapshot.get('collapse_group_ids'):
+                                raise TaskCancelled('请从图层菜单选择需要折叠的组')
+                            frozen_target={key:snapshot[key] for key in ('session','document_id','layer_ids','collapse_group_ids')}
                         elif isinstance(self.bridge,UxpBridge) and 'menu_epoch' in args and snapshot and (len(snapshot.get('layer_ids',[]))==1 or name in ('shape.paint','shape.pastePaint') and snapshot.get('shape_editor',{}).get('mask_batch') is True):
                             frozen_target={key:snapshot.get(key) for key in ('session','document_id','layer_ids')}
                             frozen_target['active_layer_id']=(snapshot.get('shape_editor',{}).get('active_layer_id') if name in ('shape.paint','shape.pastePaint') and snapshot.get('shape_editor',{}).get('mask_batch') else snapshot['layer_ids'][0])
@@ -1592,7 +1600,11 @@ class Application(web.Application):
                                     self.desktop.begin_shape_draw(args['menu_epoch'])
                                     self.canvas_shape_source=None
                                     self.desktop.canvas_shape_epoch=None
-                                await asyncio.to_thread(self.desktop.hide)
+                                if name=='collapseGroups' and 'menu_epoch' not in args:
+                                    if not self.desktop.group_menu_idle():
+                                        await asyncio.to_thread(self.desktop.hide_for_group_shortcut)
+                                else:
+                                    await asyncio.to_thread(self.desktop.hide)
                     # Frozen menu targets stay bound; direct UXP Caps actions capture
                     # in their single request and revalidate inside the write transaction.
                     if name=='view.screenMode':
@@ -1838,6 +1850,9 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             mapping['document.new'] = 'document.new'
             move=getattr(app,'layer_move',None)
             if move:move.before_action(action)
+            if action=='menu.context.retry':
+                app.desktop.retry_menu_context(event_args.get('menu_epoch'))
+                return
             if action=='canvas.shape.cancel':
                 await app.cancel_canvas_shape(event_args['params']['epoch'])
                 return

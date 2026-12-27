@@ -26,6 +26,7 @@ DOCUMENT_CREATIONS = frozenset((
     'adjustment.colorBalance','adjustment.blackWhite',
 ))
 CAPS_ACTIONS = {
+    "collapseGroups":{"label":"折叠所在组"},
     "moveDocumentTop":{"label":"移到文档顶部"}, "moveDocumentBottom":{"label":"移到文档底部"},
     "selectAbove":{"label":"单选上一个图层"}, "selectBelow":{"label":"单选下一个图层"},
     "extendAbove":{"label":"向上扩展图层多选"}, "extendBelow":{"label":"向下扩展图层多选"},
@@ -105,6 +106,7 @@ REGISTRY = MappingProxyType({
     'text.replace':Command('text.replace','文本查找替换','text-style-and-layout-read-back',channel='uxp-local-files'),
     'text.split':Command('text.split','拆分文字图层','text-style-position-and-order-read-back',channel='uxp-local-files'),
     'text.object':Command('text.object','写回矢量文字对象','vector-pdf-source-metadata-and-selection-read-back',channel='uxp-local-files'),
+    'dimension.apply':Command('dimension.apply','写入尺寸标注图层组','vector-and-text-group-xmp-read-back',channel='uxp-local-files'),
     **{name:Command(name,COMMANDS[name]['label'],'native-paint-path-mask-order-read-back',channel='uxp-local-files')
        for name in (*PAINT_CLIPBOARD,'shape.copyPaint','shape.pastePaint','gradient.pasteLayers')},
 })

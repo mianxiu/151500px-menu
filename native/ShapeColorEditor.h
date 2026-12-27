@@ -493,7 +493,22 @@ static ULONGLONG shapePendingCanvasUntil=0;
 static LPARAM shapeEyedropEpoch=0;
 static std::string shapeEyedropRevision;
 static int shapeEyedropChannel=0,shapeEyedropStop=0;
+// A drag is a local preview. The draft and the PS preview transaction
+// receive just the final pixel, so cancelling cannot leak a partial change.
+static HCURSOR shapeRing=nullptr;
+static COLORREF shapeDragColor=CLR_INVALID;
+static ULONGLONG shapeDragTick=0;
+static HCURSOR shapeSampleCursor(){return shapeRing?shapeRing:gradientCanvas.sampleCursor();}
+static void clearShapeDrag(){
+    if(shapeRing){
+        if(GetCursor()==shapeRing)SetCursor(gradientCanvas.sampleCursor());
+        DestroyCursor(shapeRing);shapeRing=nullptr;
+    }
+    if(shapeDragColor!=CLR_INVALID)frameDirty=true;
+    shapeDragColor=CLR_INVALID;shapeDragTick=0;
+}
 static void stopShapeEyedrop() {
+    clearShapeDrag();
     const bool owned=shapeEyedropActive;
     shapeEyedropActive=shapeEyedropDown=shapeCanvasSample=shapeSampleAfterRedraw=false;
     shapeLastCanvas=nullptr;shapeLastCanvasAt=0;
@@ -524,11 +539,11 @@ static bool beginShapeEyedrop() {
 static bool applyShapeSample(COLORREF pixel) {
     const bool valid=shapeEyedropActive && pixel!=CLR_INVALID && shapeEyedropAllowed() && menuEpoch==shapeEyedropEpoch &&
         shapeEditor.channel==shapeEyedropChannel && shapeEditor.stop==shapeEyedropStop && shapeEditor.draft.value("revision",std::string())==shapeEyedropRevision;
-    // Keep the canvas capture between canvas samples. Releasing it on every
+    // Keep capture between screen samples. Releasing it on every
     // mouse-up lets Photoshop briefly replace the pipette and take the next click.
     const auto kind=shapeEditor.current().value("kind","");
     const bool continuous=valid && shapeCanvasSample && (kind=="solid" || (kind=="gradient" && !shapeEditor.gradients[shapeEditor.channel].editingOpacity()));
-    if(continuous)shapeEyedropDown=false;
+    if(continuous){clearShapeDrag();shapeEyedropDown=false;}
     else stopShapeEyedrop();
     if(!valid)return false;
     if(kind!="solid" && kind!="gradient")return false;
@@ -621,9 +636,14 @@ static HWND shapeWindowUnderMenu(POINT at,HWND owner){
     }
     return nullptr;
 }
-// Automatic sampling belongs only to the Photoshop image under the pointer.
-static bool shapeCanvasPixel(POINT at){
-    if(shapeMenuSurfaceHit(at))return false;
+// The popup HWND includes transparent space. Only visible controls own
+// input there. The OS screen DC supplies the pixel on any display.
+static bool shapeScreenSamplePoint(POINT at){
+    return !shapeMenuSurface.rects.empty() && !shapeMenuSurfaceHit(at);
+}
+// Identify a PS image only for the transient preview-redraw guard. Never
+// walk the window tree for eligibility on pointer motion or idle frames.
+static bool shapeImagePixel(POINT at){
     HWND hit=WindowFromPoint(at);
     const HWND owner=GetWindow(window,GW_OWNER);
     if(!owner)return false;
@@ -648,6 +668,27 @@ static bool shapeCanvasRedrawing(POINT at){
     if(hit==window)hit=shapeWindowUnderMenu(at,owner);
     return hit==owner || hit==shapeLastCanvas;
 }
+static void previewShapePixel(POINT at){
+    const auto now=GetTickCount64();
+    if(!shapeEyedropDown || (shapeDragTick && now-shapeDragTick<16) ||
+       (shapeCanvasSample && !shapeScreenSamplePoint(at)) ||
+       (shapeCanvasRedrawing(at) && !shapeImagePixel(at)))return;
+    shapeDragTick=now;
+    const COLORREF pixel=readScreenSample(at);
+    if(pixel==CLR_INVALID || pixel==shapeDragColor)return;
+    const auto& paint=shapeEditor.current();
+    if(paint.contains("stops") && size_t(shapeEditor.stop)>=paint.at("stops").size())return;
+    const auto& color=paint.contains("stops")?paint.at("stops").at(shapeEditor.stop):paint;
+    if(!color.contains("rgb") || color.at("rgb").size()!=3)return;
+    const auto& rgb=color.at("rgb");
+    const auto previous=RGB(rgb[0].get<int>(),rgb[1].get<int>(),rgb[2].get<int>());
+    if(auto next=GradientCanvasPanel::makeEyedropper(pixel,previous)){
+        SetCursor(next);
+        if(shapeRing)DestroyCursor(shapeRing);
+        shapeRing=next;
+    }
+    shapeDragColor=pixel;frameDirty=true;
+}
 static void pickShapeScreenPixel(POINT at){
     if(!applyShapeSample(readScreenSample(at)))notice="屏幕取色失败，请重试";
 }
@@ -665,54 +706,64 @@ static void updateShapeCanvasSample(){
     POINT at{};
     if(!GetCursorPos(&at))return;
     if(shapeCanvasSample){
-        if(shapeSampleAfterRedraw && (at.x!=shapePendingCanvasPoint.x || at.y!=shapePendingCanvasPoint.y ||
-           GetTickCount64()>shapePendingCanvasUntil))shapeSampleAfterRedraw=false;
-        if(shapeCanvasPixel(at)){
-            if(std::exchange(shapeSampleAfterRedraw,false))pickShapeScreenPixel(at);
-        }else if(!shapeEyedropDown && !shapeCanvasRedrawing(at))stopShapeEyedrop();
+        if(!shapeScreenSamplePoint(at)){
+            if(!shapeEyedropDown)stopShapeEyedrop();
+            return;
+        }
+        if(shapeSampleAfterRedraw){
+            if(at.x!=shapePendingCanvasPoint.x || at.y!=shapePendingCanvasPoint.y ||
+               GetTickCount64()>shapePendingCanvasUntil)shapeSampleAfterRedraw=false;
+            else if(shapeImagePixel(at)){
+                shapeSampleAfterRedraw=false;
+                pickShapeScreenPixel(at);
+            }
+        }
         return;
     }
     if(shapeEyedropActive || !shapeCanvasSampleEligible())return;
-    if(shapeCanvasPixel(at) && beginShapeEyedrop())shapeCanvasSample=true;
+    if(shapeScreenSamplePoint(at) && beginShapeEyedrop())shapeCanvasSample=true;
 }
 static bool shapeEyedropMessage(UINT msg,WPARAM wp,LPARAM lp) {
+    const bool down=msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK;
+    const bool button=down || msg==WM_LBUTTONUP;
+    POINT at{};
+    if(button){
+        at={LONG(short(LOWORD(lp))),LONG(short(HIWORD(lp)))};
+        if(!ClientToScreen(window,&at))return false;
+    }
+    // An in-window click can arrive before the first hover frame.
+    if(!shapeEyedropActive && down && !selfTest && shapeCanvasSampleEligible() &&
+       shapeScreenSamplePoint(at) && beginShapeEyedrop())shapeCanvasSample=true;
     if(!shapeEyedropActive)return false;
     if(!shapeEyedropAllowed()){stopShapeEyedrop();return false;}
-    if(shapeCanvasSample && msg==WM_MOUSEMOVE && !shapeEyedropDown){
-        POINT at{};
-        if(GetCursorPos(&at) && !shapeCanvasPixel(at) && !shapeCanvasRedrawing(at)){
+    if(shapeCanvasSample && (button || ((msg==WM_SETCURSOR || msg==WM_MOUSEMOVE) && !shapeEyedropDown))){
+        if((!button && !GetCursorPos(&at)) || !shapeScreenSamplePoint(at)){
+            const bool owned=shapeEyedropDown;
             stopShapeEyedrop();
             frameDirty=true;
-            return false;
-        }
-    }
-    if(shapeCanvasSample && (msg==WM_SETCURSOR || msg==WM_LBUTTONDOWN || msg==WM_LBUTTONUP)){
-        POINT at{};GetCursorPos(&at);
-        if(!shapeCanvasPixel(at)){
-            if(shapeCanvasRedrawing(at)){
-                if(msg==WM_SETCURSOR)SetCursor(gradientCanvas.sampleCursor());
-                if(msg==WM_LBUTTONDOWN){shapeSampleAfterRedraw=false;shapeEyedropDown=true;}
-                if(msg==WM_LBUTTONUP){
-                    shapeSampleAfterRedraw=std::exchange(shapeEyedropDown,false);
-                    shapePendingCanvasPoint=at;shapePendingCanvasUntil=shapeLastCanvasAt+750;
-                }
-                return true;
-            }
-            const bool owned=shapeEyedropDown;stopShapeEyedrop();
             return owned && msg==WM_LBUTTONUP;
         }
+        if(down){
+            if(!shapeImagePixel(at) && !shapeCanvasRedrawing(at))shapeLastCanvas=nullptr;
+        }else if(msg==WM_LBUTTONUP && shapeEyedropDown && shapeCanvasRedrawing(at) && !shapeImagePixel(at)){
+            clearShapeDrag();shapeEyedropDown=false;shapeSampleAfterRedraw=true;
+            shapePendingCanvasPoint=at;shapePendingCanvasUntil=shapeLastCanvasAt+750;
+            return true;
+        }
     }
-    if(msg==WM_SETCURSOR){SetCursor(gradientCanvas.sampleCursor());return true;}
+    if(msg==WM_SETCURSOR){SetCursor(shapeSampleCursor());return true;}
     if(msg==WM_CAPTURECHANGED || msg==WM_CANCELMODE){stopShapeEyedrop();return false;}
     // Esc and Enter must continue to the existing menu cancel/apply paths.
     if(msg==WM_KEYDOWN && wp==VK_ESCAPE){stopShapeEyedrop();return false;}
     if(msg==WM_RBUTTONDOWN || msg==WM_RBUTTONUP){stopShapeEyedrop();return true;}
-    if(msg==WM_LBUTTONDOWN){shapeSampleAfterRedraw=false;shapeEyedropDown=true;return true;}
+    if(down){shapeSampleAfterRedraw=false;shapeEyedropDown=true;previewShapePixel(at);return true;}
+    if(msg==WM_MOUSEMOVE && shapeEyedropDown){
+        at={LONG(short(LOWORD(lp))),LONG(short(HIWORD(lp)))};
+        if(ClientToScreen(window,&at))previewShapePixel(at);
+        return true;
+    }
     if(msg==WM_LBUTTONUP){
-        if(shapeEyedropDown){
-            POINT at{LONG(short(LOWORD(lp))),LONG(short(HIWORD(lp)))};ClientToScreen(window,&at);
-            pickShapeScreenPixel(at);
-        }
+        if(shapeEyedropDown)pickShapeScreenPixel(at);
         return true;
     }
     // Mouse motion still updates ImGui so returning to the panel is immediate.
@@ -1264,7 +1315,9 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
             if(shapeRgbInputs(color.contains("native")?color["native"]["values"]:color["rgb"],inner,model))shapeEditor.colorChanged();
             {MenuTextStyle text(MenuTextRole::Secondary);ImGui::TextWrapped("确认后更新PS；颜色以画布为准。");}
         } else {
-        Json& c=paintKind=="solid"?p["rgb"]:p["stops"][shapeEditor.stop]["rgb"];
+        Json drag;
+        if(shapeDragColor!=CLR_INVALID)drag=Json::array({GetRValue(shapeDragColor),GetGValue(shapeDragColor),GetBValue(shapeDragColor)});
+        Json& c=!drag.is_null()?drag:paintKind=="solid"?p["rgb"]:p["stops"][shapeEditor.stop]["rgb"];
         const float reserve=(wrapValues?2:1)*row+iconRow*(wrapActions?2:1)+(shapeEditor.channel?row:0.f)+historyHeight;
         const float pickerWidth=fixedRgbPicker?inner:std::min(inner,std::max(120*scale,ImGui::GetContentRegionAvail().y-reserve+(2*menuPanelGap+menuHueBarWidth+menuHarmonyLaneWidth)*scale));
         ImGui::SetNextItemWidth(pickerWidth);
@@ -1378,7 +1431,7 @@ static void drawShapeEditor(const RECT& anchor) {
     // drawing so the color panel renders interactive on this frame without flicker.
     if(shapeCanvasSample){
         POINT cursor{};
-        if(GetCursorPos(&cursor) && shapeMenuSurfaceHit(cursor))stopShapeEyedrop();
+        if(!shapeEyedropDown && GetCursorPos(&cursor) && shapeMenuSurfaceHit(cursor))stopShapeEyedrop();
     }
     shapeEditor.bounds=shapeEditor.maskBounds=shapeEditor.copyBounds=shapeEditor.gradientBounds=shapeEditor.featherBounds=shapeEditor.densityBounds=shapeEditor.hexBounds={};shapeEditor.rgbBounds={};
     shapeEditor.channelBounds={};
@@ -1436,5 +1489,5 @@ static void syncShapeCanvasSample() {
     if(shapeEyedropActive && !shapeEyedropAllowed())stopShapeEyedrop();
     updateShapeCanvasSample();
     if(shapeEyedropActive!=eyedropBefore)frameDirty=true;
-    if(shapeEyedropActive)SetCursor(gradientCanvas.sampleCursor());
+    if(shapeEyedropActive)SetCursor(shapeSampleCursor());
 }

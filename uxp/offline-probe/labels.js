@@ -6,6 +6,7 @@ const createLayerView=require('./src/layer-view.js');
 const createTabChrome=require('./src/tab-chrome.js');
 const createInterfacePreferences=require('./src/interface-preferences.js');
 const createTextTools=require('./src/text.js');
+const createDimensionTools=require('./src/dimension.js');
 const {createStabilityFixture,sameDescriptor}=require('./src/core.js');
 const createLayerReadDiagnostics=require('./src/layer-read-diagnostics.js');
 const {createLayerMove,createCapsActions,createLayerCommand}=require('./src/labels-sort.js');
@@ -18,6 +19,7 @@ module.exports = function createLabels(ps, session, options={}) {
   const extendedColors=extendedLabelColors(ps);
   const layerSearch=createLayerSearch(ps,session,captureSelection);
   const textTools=createTextTools(ps,session,captureSelection,creationTree,options);
+  const dimensionTools=createDimensionTools(ps,session,captureSelection,options);
   const layerMove=createLayerMove(ps,session,captureSelection,creationTree);
   const layerView=createLayerView(ps,session,captureSelection,
     options.nativeGradientView===true?capture:captureSelection,options.nativeGradientView===true);
@@ -123,6 +125,10 @@ module.exports = function createLabels(ps, session, options={}) {
     if (!host.app.documents.length) return {session,document_id:null,layer_ids:[],kind:'none',mask:0};
     const doc=host.app.activeDocument,sourceSelection=doc.activeLayers,selected=[],k=host.constants.LayerKind;
     for(let i=0;i<sourceSelection.length;i++){selected.push(sourceSelection[i]);if(i%4===3)yield;}
+    // Even one selected layer can take a long time on PS 24. Give a pending
+    // command a chance between expensive groups of host getters. The caller
+    // coalesces checkpoints and synchronous readers simply drain the iterator.
+    yield;
     // Host-backed DOM getters are costly. Reuse reads only within this one
     // snapshot, never across requests or the final selection identity check.
     // Cross-read position hints are separately revalidated against fresh IDs.
@@ -191,20 +197,25 @@ module.exports = function createLabels(ps, session, options={}) {
     }
     const kinds=[];
     for(let i=0;i<selected.length;i++) {kinds.push(layerKind(selected[i]));if(i%4===3)yield;}
+    yield;
     const ids=[];for(let i=0;i<selected.length;i++){ids.push(read(selected[i],'id'));if(i%4===3)yield;}
     ids.sort((a,b)=>a-b);const background=kinds.includes('background');
     const parents=[];
     for(let i=0;i<selected.length;i++) {parents.push(read(selected[i],'parent'));if(i%4===3)yield;}
+    yield;
     const parentIds=parents.map(parent=>parent?read(parent,'id'):null);
+    // Reuse the selection read. A selected group represents itself, never
+    // every ancestor. A root layer contributes no group.
+    const collapseIds=[...new Set(kinds.map((kind,i)=>kind==='group'?read(selected[i],'id'):parentIds[i])
+      .filter(id=>Number.isSafeInteger(id)&&id>0))].sort((a,b)=>a-b);
     const sameParent=parentIds.every(id=>id===parentIds[0]);
     let locked=false,parentLocked=false;
-    let lockReads=0;
     for(const layer of selected) {
       for(let node=layer,depth=0;node && depth<=64;node=read(node,'parent'),depth++) {
         const allLocked=read(node,'allLocked');
         if(depth<64 && (allLocked || read(node,'positionLocked')))locked=true;
         if(depth>0 && allLocked)parentLocked=true;
-        if(++lockReads%4===0)yield;
+        yield;
       }
     }
     let mask=0,singleIndex;
@@ -265,12 +276,14 @@ module.exports = function createLabels(ps, session, options={}) {
         }
       }
     }
+    yield;
     if(host.app.activeDocument.id!==doc.id || Array.from(doc.activeLayers,l=>l.id).sort((a,b)=>a-b).join(',')!==ids.join(','))
       throw Error('Layer context changed during read');
     const quickMask=selectionQuickMask(host.constants,doc.mode,doc.bitsPerChannel,ids,kinds,background,locked,parentLocked,sameParent);
     return {session,document_id:doc.id,layer_ids:ids,selection_count:ids.length,
       kind:kinds.every(kind=>kind===kinds[0])?(kinds[0] || 'none'):'mixed',
       types:[...new Set(kinds)],background,locked,same_parent:sameParent,mask,quick_mask:quickMask,
+      ...(collapseIds.length?{collapse_group_ids:collapseIds}:{}),
       ...(options.gradientMapCommit && selected.length===1 && !locked && !background && k.GRADIENTMAP!==undefined &&
         read(selected[0],'kind')===k.GRADIENTMAP && doc.mode===host.constants.DocumentMode.RGB &&
         doc.bitsPerChannel===host.constants.BitsPerChannelType.EIGHT?{gradient_map:true}:{})};
@@ -365,33 +378,52 @@ module.exports = function createLabels(ps, session, options={}) {
       return {session,document_id:doc.id,active_layer_id:active.layerID,layer_ids:ids};
     } catch(_) {return capture();} // Read-only compatibility fallback, never a write retry.
   }
-  async function captureKnownStyleTarget() {
+  const captureKnownStyleTarget=()=>captureCheckedTarget('剪贴板');
+  // The group shortcut only needs five ID properties. Keep these together
+  // without queuing a second Photoshop turn behind a pending redraw. Other
+  // commands, including smart paste, keep their own scheduling.
+  const captureGroupTarget=async(compact=false)=>
+    (await captureCheckedTarget('图层组',compact?{synchronousExecution:true}:{})).target;
+  // This Boolean only skips a redundant background scan. It cannot supply a
+  // write target. The command itself always uses the full five-property bind.
+  async function groupSelectionUnchanged(previous) {
+    if(previous?.session!==session || !previous.layer_ids?.length)return false;
+    const [doc,selection]=await ps.action.batchPlay([
+      nativeSelectionProperty('documentID'),nativeSelectionProperty('targetLayersIDs')
+    ],{synchronousExecution:true});
+    const refs=selection?.targetLayersIDs;
+    if(doc?._obj==='error' || selection?._obj==='error' || doc?.documentID!==previous.document_id ||
+       !Array.isArray(refs) || refs.length!==previous.layer_ids.length)return false;
+    const remaining=new Set(previous.layer_ids);
+    return refs.every(ref=>ref?._ref==='layer' && remaining.delete(ref._id)) && remaining.size===0;
+  }
+  async function captureCheckedTarget(operation,options={}) {
     // Repeat the document and selection on either side of the active layer
     // within this one host batch. The modal still checks the full target.
     const property=nativeSelectionProperty;
     const values=await ps.action.batchPlay([property('documentID'),property('targetLayersIDs'),
-      property('layerID',true),property('targetLayersIDs'),property('documentID')],{});
+      property('layerID',true),property('targetLayersIDs'),property('documentID')],options);
     const [firstDoc,firstSelection,active,lastSelection,lastDoc]=Array.isArray(values)?values:[];
     function readID(row,key) {
       const value=row?._obj==='error'?undefined:row?.[key];
       if(value===undefined)return null;
-      if(!Number.isSafeInteger(value) || value<=0)throw Error('剪贴板目标身份无效');
+      if(!Number.isSafeInteger(value) || value<=0)throw Error(operation+'目标身份无效');
       return value;
     }
     function readIDs(row) {
       const refs=row?._obj==='error'?undefined:row?.targetLayersIDs;
       if(refs===undefined)return null;
       if(!Array.isArray(refs) || refs.some(ref=>ref?._ref!=='layer' || !Number.isSafeInteger(ref._id) || ref._id<=0))
-        throw Error('剪贴板选区身份无效');
+        throw Error(operation+'选区身份无效');
       const ids=refs.map(ref=>ref._id).sort((a,b)=>a-b);
-      if(new Set(ids).size!==ids.length)throw Error('剪贴板选区身份无效');
+      if(new Set(ids).size!==ids.length)throw Error(operation+'选区身份无效');
       return ids;
     }
     const beforeDoc=readID(firstDoc,'documentID'),afterDoc=readID(lastDoc,'documentID');
     const beforeIDs=readIDs(firstSelection),afterIDs=readIDs(lastSelection),activeID=readID(active,'layerID');
     const documentID=beforeDoc??afterDoc,ids=beforeIDs??afterIDs;
     if(beforeDoc && afterDoc && beforeDoc!==afterDoc || beforeIDs && afterIDs && !sameDescriptor(beforeIDs,afterIDs) ||
-        ids && activeID && !ids.includes(activeID))throw Error('剪贴板目标已改变');
+        ids && activeID && !ids.includes(activeID))throw Error(operation+'目标已改变');
     if(ids && !ids.length)throw Error('没有选中图层');
     if(beforeDoc && afterDoc && beforeIDs && afterIDs && activeID)
       return {target:{session,document_id:documentID,active_layer_id:activeID,layer_ids:ids},binding:'native-am'};
@@ -400,7 +432,7 @@ module.exports = function createLabels(ps, session, options={}) {
     // did obtain remains binding. Never turn an observed change into a retry.
     const target=await captureSelection();
     if(documentID && target.document_id!==documentID || activeID && target.active_layer_id!==activeID ||
-        ids && !sameDescriptor(target.layer_ids,ids))throw Error('剪贴板目标已改变');
+        ids && !sameDescriptor(target.layer_ids,ids))throw Error(operation+'目标已改变');
     return {target,binding:'compatibility'};
   }
   function selectionMatches(value) {
@@ -437,6 +469,7 @@ module.exports = function createLabels(ps, session, options={}) {
     return inherited;
   }
   async function setLabel(request,previewIO=null,deferFillFeedback=false) {
+    if(request.command==='dimension.apply')return dimensionTools.apply(request);
     if(request.command==='text.replace'||request.command==='text.proof')return textTools.replace(request);
     if(request.command==='text.split')return textTools.split(request);
     if(request.command==='layer.moveToTarget')return layerMove.execute(request);
@@ -549,7 +582,9 @@ module.exports = function createLabels(ps, session, options={}) {
   const {feedbackReadComparison,styleReadComparison,labelInheritanceComparison,nativeReadComparison}=
     createLayerReadDiagnostics(ps,session,{stability,capture,selectionContext,readSelectionContext,nativePlan,inheritedLabels});
   return {createGradientMapProbe:token=>createGradientMapProbe(ps,options.hostVersion,session,token),gradientMap,
-    toolPatterns:shapePaint.toolPaint?.patterns,isShapeTool:command=>shapeTools.has(command),extendedLabelColors:extendedColors,isolationID:layerView.isolationID,inspectLayerView:layerView.inspect,inspectGradientView:layerView.gradient,restoreTabChrome:tabChrome.restoreTabChrome,clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,captureKnownStyleTarget,inspectLayerMove:layerMove.inspect,readText:textTools.read,readTextCanvas:textTools.canvas,readTextFonts:textTools.fonts,observeTextSource:textTools.menuSource,searchLayers:layerSearch.search,previewLayer:layerSearch.preview,styleReadComparison,labelInheritanceComparison,feedbackReadComparison,nativeReadComparison,selectionContextNative:(checkpoint,full=false)=>nativeSelectionContext(ps,session,readSelectionContext,checkpoint,!full,nativePlan),stability,capture,captureSelection,setLabel,documentTarget,createDocument,selectionContext,selectionContextFresh,selectionMatches,interfacePreferences,observeShape:async(...args)=>{
+    groupEvent:caps.groupEvent,observeGroups:caps.observeGroups,
+    groupSelectionUnchanged,
+    toolPatterns:shapePaint.toolPaint?.patterns,isShapeTool:command=>shapeTools.has(command),extendedLabelColors:extendedColors,isolationID:layerView.isolationID,inspectLayerView:layerView.inspect,inspectGradientView:layerView.gradient,restoreTabChrome:tabChrome.restoreTabChrome,clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,captureKnownStyleTarget,captureGroupTarget,inspectLayerMove:layerMove.inspect,readText:textTools.read,readTextCanvas:textTools.canvas,readTextFonts:textTools.fonts,observeTextSource:textTools.menuSource,inspectDimension:dimensionTools.inspect,readDimensionCanvas:dimensionTools.canvas,searchLayers:layerSearch.search,previewLayer:layerSearch.preview,styleReadComparison,labelInheritanceComparison,feedbackReadComparison,nativeReadComparison,selectionContextNative:(checkpoint,full=false)=>nativeSelectionContext(ps,session,readSelectionContext,checkpoint,!full,nativePlan),stability,capture,captureSelection,setLabel,documentTarget,createDocument,selectionContext,selectionContextFresh,selectionMatches,interfacePreferences,observeShape:async(...args)=>{
     if(!nativeSelection)return shapePaint.observe(...args);
     // Only explicit optional editor reads enter a short read-only modal scope.
     // Idle selection polling uses batchPlay and never occupies modal execution.

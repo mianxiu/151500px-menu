@@ -12,6 +12,7 @@ from .layer_context import fresh, validate
 from .layer_search import LayerSearch, require_available
 from .settings import atomic_json
 from .text_tools import TextTools
+from .dimension_tools import DimensionTools
 from . import text_canvas,typeset_settings
 
 
@@ -39,6 +40,8 @@ class MenuTools:
         self.preview_request=None
         self.search=LayerSearch(app)
         self.text=TextTools(app)
+        self.dimension=DimensionTools(app)
+        self.dimension_only=False
         self._font_catalog_cache=None
         self._disk_font_catalog=None
         self._font_refresh_session=None
@@ -166,7 +169,7 @@ class MenuTools:
         epoch=args.get('menu_epoch')
         if epoch is not None and (type(epoch) is not int or epoch<=0):raise ValueError('无效的菜单会话')
         mode=params.get('mode','search')
-        if mode not in ('search','split','typeset','table','new-text'):raise ValueError('未知的Caps工具')
+        if mode not in ('search','split','typeset','table','new-text','dimension'):raise ValueError('未知的Caps工具')
         require_available(self.app)
         if self.pending or self.app.panel_lock.locked():raise RuntimeError('工具正在处理，本次未接受')
         return await self._open(mode,epoch,input_guard=args.get('input_guard'))
@@ -195,13 +198,15 @@ class MenuTools:
                 raise
             self.epoch=epoch
             self.table_only=mode=='table'
+            self.dimension_only=mode=='dimension'
             self.new_text=mode=='new-text'
             self.last_request=0
             self.search=LayerSearch(self.app)
             self.text=thumbnail_read[0] if thumbnail_read else TextTools(self.app)
+            self.dimension=DimensionTools(self.app)
             self.thumbnail_read=thumbnail_read[1] if thumbnail_read else None
             event={'type':'menu.tools.opened','epoch':epoch,'mode':mode}
-            if mode in ('typeset','table','new-text'):
+            if mode in ('typeset','table','new-text','dimension'):
                 event['view_settings']=typeset_settings.load(self.app.runtime/'typeset-view.json')
                 self.new_text_defaults=event['view_settings'].get('new_text_style',{})
                 event['style_library']=typeset_settings.load_styles(self.app.runtime/'typeset-styles.json')
@@ -233,7 +238,7 @@ class MenuTools:
         epoch=args.get('menu_epoch');value=args.get('params')
         style_actions=({'style_name','style'},{'style_name','style_op'},{'style_name','style_op','new_name'})
         if (type(epoch) is not int or epoch!=self.epoch or
-                not isinstance(value,dict) or set(value) not in ({'view_settings'},{'table_preset'},*style_actions)):
+                not isinstance(value,dict) or set(value) not in ({'view_settings'},{'table_preset'},{'dimension_draft'},*style_actions)):
             raise ValueError('排版设置会话已改变')
         desktop=self.app.desktop
         if not desktop.visible or not desktop.typeset_open or desktop.menu_epoch!=epoch:
@@ -241,6 +246,15 @@ class MenuTools:
         if 'view_settings' in value:
             saved=typeset_settings.save(self.app.runtime/'typeset-view.json',value['view_settings'])
             return {'view_settings':saved}
+        if 'dimension_draft' in value:
+            event={'type':'menu.tools.styles','epoch':epoch,'domain':'dimension_draft'}
+            try:
+                res=await asyncio.to_thread(self.dimension.handle_draft,value['dimension_draft'])
+            except (ValueError,OSError) as error:
+                desktop.event({**event,'ok':False,'message':str(error)})
+                raise ValueError(str(error)) from error
+            desktop.event({**event,'ok':True,**res})
+            return res
         if 'table_preset' in value:
             event={'type':'menu.tools.styles','epoch':epoch,'domain':'table'}
             try:
@@ -277,7 +291,7 @@ class MenuTools:
         epoch=args.get('menu_epoch');value=args.get('params',{})
         if (type(epoch) is not int or epoch<=0 or not isinstance(value,dict) or set(value)!={'request','action','args'} or
                 type(value['request']) is not int or not 1<=value['request']<=2147483647 or
-                value['action'] not in ('layers.search','layers.focus','layers.edit-text','text.read','text.fonts','text.canvas','text.split','text.find','text.preview','text.proof','text.apply','text.write','text.multi.apply','text.vector','text.table','text.table.layout') or not isinstance(value['args'],dict)):
+                value['action'] not in ('layers.search','layers.focus','layers.edit-text','text.read','text.fonts','text.canvas','text.split','text.find','text.preview','text.proof','text.apply','text.write','text.multi.apply','text.vector','text.table','text.table.layout','dimension.read','dimension.apply','dimension.preset.save','dimension.preset.delete') or not isinstance(value['args'],dict)):
             raise ValueError('无效的Caps工具请求')
         async def guard(_target=None):
             if epoch != self.epoch:raise RuntimeError('工具会话已改变，本次未执行')
@@ -306,7 +320,28 @@ class MenuTools:
                 progress('正在核对文档和图层')
             stage='read'
             if getattr(self,'table_only',False) and action not in ('text.read','text.canvas','text.table','text.table.layout'):raise ValueError('独立表格不支持此操作')
-            if action=='layers.search':
+            if getattr(self,'dimension_only',False) and action not in ('dimension.read','dimension.apply','dimension.preset.save','dimension.preset.delete','text.canvas'):raise ValueError('尺寸标注不支持此操作')
+            if action=='dimension.read':
+                result=await self.dimension.read(params)
+                await guard()
+                if getattr(self.app,'runtime',None):
+                    canvas=text_canvas.connection(self.app.runtime,self.app.desktop.target)
+                    result['canvas_available']=bool(canvas or result.get('canvas_reference_available'))
+                else:
+                    result['canvas_available']=bool(result.get('canvas_reference_available'))
+                document_view=await self._read_document_view(result['target'])
+                if document_view is not None:
+                    await guard()
+                    result['document_view']=document_view
+            elif action=='dimension.apply':
+                result=await self.dimension.apply(params,menu_guard=guard)
+            elif action=='dimension.preset.save':
+                result=await asyncio.to_thread(self.dimension.save_preset,params)
+                await guard()
+            elif action=='dimension.preset.delete':
+                result=await asyncio.to_thread(self.dimension.delete_preset,params)
+                await guard()
+            elif action=='layers.search':
                 result=await self.search.search(params)
                 await guard()
                 await asyncio.to_thread(self.app.desktop.resize_menu_tools,epoch,len(result['items']))
@@ -395,19 +430,27 @@ class MenuTools:
                     await guard()
                     result={'fonts':catalog['fonts']}
             elif action=='text.canvas':
-                saved=self.text.snapshot
+                dim_mode=getattr(self,'dimension_only',False)
+                saved=self.dimension.snapshot if dim_mode else self.text.snapshot
                 background=params.get('background',False)
-                if (not saved or params.get('revision')!=saved['revision'] or set(params)-{'revision','background'}
-                        or type(background) is not bool):
+                exclude_group_id=params.get('exclude_group_id',0) if dim_mode else 0
+                allowed_keys={'revision','background','exclude_group_id'} if dim_mode else {'revision','background'}
+                if (not saved or params.get('revision')!=saved['revision'] or set(params)-allowed_keys
+                        or type(background) is not bool or type(exclude_group_id) is not int or exclude_group_id<0):
                     raise ValueError('请重新读取当前排版目标')
+                if dim_mode and exclude_group_id>0 and exclude_group_id not in saved.get('existing_group_ids',set()):
+                    raise ValueError('要隐藏的标注图层组无效')
                 reference=saved.get('canvas_reference_available') is True
-                if (saved.get('table_only') or saved.get('new_text') or saved.get('multi_text')) and background:
+                if (saved.get('table_only') or saved.get('new_text') or saved.get('multi_text') or dim_mode) and background:
                     raise ValueError('当前模式需要读取原画布')
                 canvas_conn=text_canvas.connection(self.app.runtime,self.app.desktop.target) if getattr(self.app,'runtime',None) else None
                 canvas_installed=getattr(getattr(self.app,'canvas_install',None),'inspection',{}).get('installation')=='installed'
+                # When editing an existing dimension group, always use UXP read_reference so the edited group is hidden cleanly.
+                if dim_mode and exclude_group_id>0 and reference:
+                    memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,dimension=True,exclude_group_id=exclude_group_id)
                 # On PS 24.2+ where ps.imaging.getPixels is available and Generator is not connected,
                 # skip waiting on Generator and read the reference canvas directly.
-                if (background and (canvas_conn or not reference)) or (not background and not reference):
+                elif (background and (canvas_conn or not reference)) or (not background and not reference):
                     try:
                         memory,result=await text_canvas.read(self.app.runtime,self.app.desktop.target,saved['target'],background=background,
                                                              trace=(epoch,value['request']),legacy_bridge=self.app.bridge,installed=canvas_installed)
@@ -416,10 +459,10 @@ class MenuTools:
                             raise text_canvas.CanvasTargetChanged() from error
                         if error.state!='limited' or not reference:raise
                         await guard()
-                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved)
+                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,dimension=dim_mode,exclude_group_id=exclude_group_id)
                 else:
                     try:
-                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved)
+                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,dimension=dim_mode,exclude_group_id=exclude_group_id)
                     except text_canvas.CanvasUnavailable as error:
                         if isinstance(error,text_canvas.CanvasTargetChanged) or not canvas_conn:raise
                         await guard()
@@ -502,18 +545,19 @@ class MenuTools:
             if read_trace:
                 logging.info('Typeset epoch=%s request=%s action=%s stage=sent elapsed_ms=%d',
                              epoch,value['request'],action,(time.monotonic()-started)*1000)
-            if action in ('text.split','text.apply','text.write','text.multi.apply','text.vector','text.table','layers.focus'):
+            if action in ('text.split','text.apply','text.write','text.multi.apply','text.vector','text.table','layers.focus','dimension.apply'):
                 await self.app.broadcast({'type':'notice','scope':'operation','ok':True,'message':result['message']})
             return result
         except Exception as error:
             if isinstance(error,text_canvas.CanvasTargetChanged):
                 self.text.snapshot=self.text.plan=self.text.transient_plan=self.text.proved=None
+                self.dimension.snapshot=None
             state=({'canvas_state':error.state} if isinstance(error,text_canvas.CanvasUnavailable) else {})
             self.app.desktop.event({**event,'ok':False,'error':str(error),**state})
             if read_trace:
                 logging.info('Typeset epoch=%s request=%s action=%s stage=%s elapsed_ms=%d outcome=%s',
                              epoch,value['request'],action,stage,(time.monotonic()-started)*1000,state.get('canvas_state',type(error).__name__))
-            if value['action'] in ('text.split','text.apply','text.write','text.multi.apply','text.vector','text.table','layers.focus'):
+            if value['action'] in ('text.split','text.apply','text.write','text.multi.apply','text.vector','text.table','layers.focus','dimension.apply'):
                 await self.app.broadcast({'type':'notice','scope':'operation','ok':False,'message':str(error)})
             return {'message':str(error),'error':str(error)}
         finally:self.pending=False

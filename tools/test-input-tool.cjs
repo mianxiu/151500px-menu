@@ -18,7 +18,7 @@ async function host(){
     }};
   vm.runInNewContext(source,sandbox);await settle();
   return {files,state,emit:async(event,descriptor)=>{state.listener(event,descriptor);await settle();},poll:async()=>{timers.get(16)();await settle();},toolPoll:async()=>{timers.get(250)();await settle();},
-    request(changes={}){const request={schema:1,id:'a'.repeat(32),token:'private-test-token',session:state.session,expires_at_ms:Date.now()+1000,...changes};files.set('input-tool-request.json',JSON.stringify(request));return request;},
+    request(changes={}){const request={schema:1,id:'a'.repeat(32),token:'private-test-token',session:state.session,expires_at_ms:Date.now()+1000,...changes};files.set('input-tool-request.json',JSON.stringify(request));files.set('observer-wake.txt',request.id.slice(0,16));return request;},
     response:()=>JSON.parse(files.get('input-tool-response.json'))};
 }
 (async()=>{

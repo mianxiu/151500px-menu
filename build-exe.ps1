@@ -1,5 +1,7 @@
 param(
-    [string]$OutputDirectory = 'dist'
+    [string]$OutputDirectory = 'dist',
+    [switch]$SkipVmDeploy,
+    [switch]$StartVm
 )
 $ErrorActionPreference = 'Stop'
 $menuPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
@@ -23,4 +25,18 @@ try {
     $menuDigest = (Get-FileHash -LiteralPath $menuExe -Algorithm SHA256).Hash.ToLowerInvariant()
     "$menuDigest  151500px-menu.exe" | Set-Content -LiteralPath (Join-Path $OutputDirectory '151500px-menu.exe.sha256') -Encoding ascii
     Write-Host "Built: $menuExe"
+
+    # Automatically sync and launch the newly built dist into PS-QA-22 (when running, or when -StartVm is passed)
+    $vmScript = Join-Path $PSScriptRoot 'tools\test-vm.ps1'
+    if (-not $SkipVmDeploy -and $OutputDirectory -eq 'dist' -and (Test-Path -LiteralPath $vmScript)) {
+        try {
+            if ($StartVm) {
+                & $vmScript -Action Deploy
+            } else {
+                & $vmScript -Action Deploy -OnlyIfRunning
+            }
+        } catch {
+            Write-Warning "Auto-deploy to PS-QA-22 skipped/failed: $($_.Exception.Message)"
+        }
+    }
 } finally { Pop-Location }

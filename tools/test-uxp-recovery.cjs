@@ -50,7 +50,10 @@ function host(files,control) {
     setTimeout(fn,ms){if(ms===0){timers.push(fn);return;}return setTimeout(fn,ms);},clearTimeout,module:{exports:{}},require(name){
     if(name==='./probe-config.js')return 'secret';
     if(name==='./labels.js')return ()=>labels;
-    if(name==='photoshop')return {app:{documents:[]},action:{addNotificationListener(events,callback){notification=callback;}}};
+    if(name==='photoshop')return {
+      app:{documents:[],...(control.actionOnly?{}:{activeDocument:null})},
+      action:{batchPlay(){throw Error('Unexpected host action');},addNotificationListener(events,callback){notification=callback;}}
+    };
     if(name==='uxp')return {storage:{localFileSystem:{getDataFolder:async()=>folder,getPluginFolder:async()=>{throw Error('not needed');}}},host:{version:control.host||'24.0.1'},versions:{uxp:'6.3.3'}};
     throw Error(name);
   }};
@@ -66,7 +69,7 @@ async function main(){
   // A native selection refresh must not delay the terminal result. Its cache
   // is separately updated with current capabilities as soon as the worker is idle.
   for(const hostVersion of ['24.2.0','24.2.1']) {
-    const files=new Map(),control={executed:0,created:0,host:hostVersion,prepared:true};
+    const files=new Map(),control={executed:0,created:0,host:hostVersion,actionOnly:true,prepared:true};
     const plugin=host(files,control);await settle();const before=control.contextReads;
     request(files);await plugin.command();
     const receipt=JSON.parse(files.get('result-'+ 'a'.repeat(32)+'.json'));

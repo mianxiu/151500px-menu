@@ -23,7 +23,9 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-@lru_cache(maxsize=32)
+# Both script trees plus the installed manifest, probe credentials and
+# ownership receipt inputs must fit together, even during a version switch.
+@lru_cache(maxsize=4 * (len(OWNED) + 1))
 def _status_digest(path, stamp):
     return digest(path)
 
@@ -57,15 +59,20 @@ def validate(folder, *, allow_previous_floor=False):
         raise ValueError('UXP 插件的 Photoshop 宿主声明与安装包不一致')
     if data.get('main')!='main.js' or data.get('manifestVersion')!=5 or host.get('data')!={'apiVersion':2,'loadEvent':'startup'}:
         raise ValueError('UXP 插件启动方式或 API 不兼容')
-    if data.get('requiredPermissions')!={'localFileSystem':'plugin'}:
-        raise ValueError('离线插件只能请求本地插件文件权限')
+    files={'localFileSystem':'plugin'}
+    wake={**files,'network':{'domains':['ws://localhost:15151']}}
+    previous=allow_previous_floor and data.get('version')=='0.3.302' and data.get('requiredPermissions')=={
+        **files,'network':{'domains':['ws://127.0.0.1:15151']}}
+    if not previous and data.get('requiredPermissions') not in (files,wake):
+        raise ValueError('离线插件只允许插件文件和指定的本机回环唤醒权限')
     for name in source_files(folder):
         content = (folder/name).read_bytes()
         if not content: raise ValueError('插件文件为空：'+name)
         content.decode('utf-8-sig')
     return data
 
-def photoshop_process_ids():
+@lru_cache(maxsize=1)
+def _process_api():
     import ctypes
     from ctypes import wintypes as W
     class Entry(ctypes.Structure):
@@ -76,6 +83,12 @@ def photoshop_process_ids():
     api.CreateToolhelp32Snapshot.restype=W.HANDLE
     api.Process32FirstW.argtypes=api.Process32NextW.argtypes=[W.HANDLE,ctypes.POINTER(Entry)]
     api.CloseHandle.argtypes=[W.HANDLE]
+    return api,Entry
+
+def photoshop_process_ids():
+    import ctypes
+    # Only the ABI is shared. Each caller owns a new process snapshot.
+    api,Entry=_process_api()
     handle=api.CreateToolhelp32Snapshot(2,0)
     if handle==ctypes.c_void_p(-1).value: raise ctypes.WinError(ctypes.get_last_error())
     try:

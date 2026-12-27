@@ -79,19 +79,18 @@ struct GradientPanel {
         flush(true);
         showNotice("渐变缩放已恢复到 100%");
     }
-    void scaleValue(const char* label){
-        optionValue(label,"scale",1,1000,.25f,"%.2f%%");
+    void scaleValue(const char* label,float width=fieldWidth){
+        optionValue(label,"scale",1,1000,.25f,"%.2f%%",width);
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            MenuControls::tip("拖动调整渐变缩放，双击输入 1% 至 1000%，按 Enter 确认",scale);
+            MenuControls::tip("拖动调整画布渐变范围，双击输入 1% 至 1000%，按 Enter 确认",scale);
     }
     void scaleResetButton(){
         if(paint().at("options").at("style")=="angle")return;
-        ImGui::SameLine();
+        ImGui::SameLine(0,menuDenseGap*scale);
         ImGui::BeginDisabled(!canResetScale());
-        if(MenuControls::button("恢复缩放",scale,true))resetScale();
+        if(MenuControls::iconButton("##reset-scale",88,scale,true,0,false,
+            canResetScale()?"将画布渐变范围恢复到 100%":"当前画布渐变范围已为 100%"))resetScale();
         ImGui::EndDisabled();
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
-            MenuControls::tip("将当前渐变缩放恢复到 100%，保留中心和角度",scale);
     }
     int overlayPosition() const {
         return int(std::find(overlayOrder.begin(),overlayOrder.end(),overlayIndex)-overlayOrder.begin());
@@ -495,25 +494,38 @@ struct GradientPanel {
         released=true;paintChanged();checkpoint();flush(true);
     }
     float clipboardButtons(float scale,float applyLeft,float y,const ImRect& timelineBounds,HWND window){
-        constexpr const char* copyLabel="复制";
-        constexpr const char* pasteLabel="粘贴";
-        const float padding=2*ImGui::GetStyle().FramePadding.x;
-        const float pasteLeft=applyLeft-2*menuPanelGap*scale-ImGui::CalcTextSize(pasteLabel).x-padding;
-        const float copyLeft=pasteLeft-menuDenseGap*scale-ImGui::CalcTextSize(copyLabel).x-padding;
+        const float side=menuShortcutHeight*scale,gap=menuDenseGap*scale;
+        const float moreLeft=applyLeft-menuPanelGap*scale-side;
+        const float pasteLeft=moreLeft-gap-side;
+        const float copyLeft=pasteLeft-gap-side;
+        const float pinLeft=copyLeft-gap-side;
+        const bool hasOptions=paint().contains("options");
+        const bool cssEditable=editable() && !clipboardPending && !pending && hasOptions &&
+            !paint().at("stops").empty() && paint().at("stops").front().contains("rgb");
+        ImGui::SetCursorScreenPos({pinLeft,y});
+        if(MenuControls::iconButton("##gradient-pin",119,scale,true,0,false,"收藏当前渐变 · 右键仅收藏类型与过渡")){
+            if(!PaintHistory::save(paint(),true))showNotice("收藏保存失败或已满");
+            else showNotice("已收藏到渐变历史");
+        }
+        if(ImGui::BeginPopupContextItem("##gradient-save-options")){
+            MenuControls::PanelStyle popup(scale,true);
+            if(MenuControls::button("收藏类型与过渡",scale,true)){
+                showNotice(PaintHistory::save(PaintHistory::transition(paint()),true)?"已收藏类型与过渡":"收藏保存失败或已满");
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
         ImGui::SetCursorScreenPos({copyLeft,y});
-        ImGui::BeginDisabled(clipboardPending || pending || !paint().contains("options"));
-        if(MenuControls::button(copyLabel,scale,true)){
+        ImGui::BeginDisabled(clipboardPending || pending || !hasOptions);
+        if(MenuControls::iconButton("##gradient-copy",16,scale,true,0,false,
+            cssEditable?"复制整个渐变 · 右键可复制/粘贴 CSS":"复制整个渐变")){
             clipboardPending=true;
             std::cout<<Json{{"type","gradient.copy"},{"channel",channel?"stroke":"fill"},{"draft",draft}}.dump()<<std::endl;
         }
         ImGui::EndDisabled();
-        const bool cssEditable=editable() && !clipboardPending && !pending && paint().contains("options") &&
-            !paint().at("stops").empty() && paint().at("stops").front().contains("rgb");
-        if(cssEditable && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            MenuControls::tip("右键打开渐变剪贴板与画布取样",scale);
         if(cssEditable && ImGui::BeginPopupContextItem("##gradient-css")){
             {
-                MenuControls::PanelStyle popup(scale);
+                MenuControls::PanelStyle popup(scale,true);
                 if(MenuControls::button("复制 CSS",scale,true)){cssClipboard(true);ImGui::CloseCurrentPopup();}
                 if(MenuControls::button("粘贴 CSS",scale,true)){cssClipboard(false);ImGui::CloseCurrentPopup();}
                 if(overlay && canSampleColor() && MenuControls::button("画布取样拟合",scale,true)){
@@ -527,21 +539,41 @@ struct GradientPanel {
         const auto model=[](const Json& gradient){
             return gradient.at("stops").front().value("native",Json::object()).value("model",std::string());
         };
-        const bool compatible=clipboard.is_object() && paint().contains("options") && model(clipboard)==model(paint());
+        const bool compatible=clipboard.is_object() && hasOptions && model(clipboard)==model(paint());
         ImGui::BeginDisabled(clipboardPending || !compatible);
-        if(MenuControls::button(pasteLabel,scale,true))pasteGradient();
+        if(MenuControls::iconButton("##gradient-paste",17,scale,true,0,false,
+            compatible?"粘贴已复制的渐变":"粘贴渐变（暂无兼容的渐变剪贴板）"))pasteGradient();
         ImGui::EndDisabled();
-        const float pinLeft=copyLeft-menuDenseGap*scale-ImGui::CalcTextSize("收藏").x-padding;
-        ImGui::SetCursorScreenPos({pinLeft,y});
-        if(MenuControls::button("收藏",scale,true)){
-            if(!PaintHistory::save(paint(),true))showNotice("收藏保存失败或已满");
-            else showNotice("已收藏到渐变历史");
-        }
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("收藏当前渐变 · 右键仅收藏类型与过渡",scale);
-        if(ImGui::BeginPopupContextItem("##gradient-save-options")){
-            if(MenuControls::button("收藏类型与过渡",scale,true)){
-                showNotice(PaintHistory::save(PaintHistory::transition(paint()),true)?"已收藏类型与过渡":"收藏保存失败或已满");
-                ImGui::CloseCurrentPopup();
+        ImGui::SetCursorScreenPos({moreLeft,y});
+        ImGui::BeginDisabled(clipboardPending || pending || !hasOptions);
+        if(MenuControls::iconButton("##gradient-more",122,scale,true,0,false,"更多渐变工具（反转色标 / 等距 / CSS / 画布取样拟合）"))
+            ImGui::OpenPopup("##gradient-more-menu");
+        ImGui::EndDisabled();
+        if(ImGui::BeginPopup("##gradient-more-menu")){
+            {
+                MenuControls::PanelStyle popup(scale,true);
+                if(MenuControls::button("反转色标顺序",scale,true)){reverseStops();ImGui::CloseCurrentPopup();}
+                ImGui::BeginDisabled(!canDistributeStops());
+                if(MenuControls::button("等距分布节点",scale,true)){distributeStops();ImGui::CloseCurrentPopup();}
+                ImGui::EndDisabled();
+                if(MenuControls::button("切换透明淡出",scale,true)){fadeOpacity();ImGui::CloseCurrentPopup();}
+                ImGui::BeginDisabled(!hasCustomMidpoint());
+                if(MenuControls::button("重置中点为 50%",scale,true)){resetMidpoints();ImGui::CloseCurrentPopup();}
+                ImGui::EndDisabled();
+                if(canSwapChannels() && MenuControls::button("互换填充与描边",scale,true)){swapChannels();ImGui::CloseCurrentPopup();}
+                if(MenuControls::button("收藏类型与过渡",scale,true)){
+                    showNotice(PaintHistory::save(PaintHistory::transition(paint()),true)?"已收藏类型与过渡":"收藏保存失败或已满");
+                    ImGui::CloseCurrentPopup();
+                }
+                if(cssEditable){
+                    ImGui::Separator();
+                    if(MenuControls::button("复制 CSS 渐变",scale,true)){cssClipboard(true);ImGui::CloseCurrentPopup();}
+                    if(MenuControls::button("粘贴 CSS 渐变",scale,true)){cssClipboard(false);ImGui::CloseCurrentPopup();}
+                    if(overlay && canSampleColor() && MenuControls::button("画布拉线取样拟合",scale,true)){
+                        fitArmed=SetPropW(window,GradientNavigation::sampleProperty,window)!=FALSE;
+                        ImGui::CloseCurrentPopup();
+                    }
+                }
             }
             ImGui::EndPopup();
         }
@@ -1142,25 +1174,62 @@ struct GradientPanel {
         dirty=released=true;
         return true;
     }
+    void drawOverlaySwatch(ImDrawList* draw,const Json& fill,ImVec2 a,ImVec2 b) const {
+        const float rounding=std::min(ImGui::GetStyle().FrameRounding,2.f*scale);
+        const auto& colors=fill.at("stops");
+        const auto border=ImGui::GetColorU32(ImGuiCol_Border);
+        if(!colors.empty() && colors.front().contains("rgb")){
+            const Json empty=Json::array();
+            const auto& alpha=fill.contains("opacity_stops")?fill.at("opacity_stops"):empty;
+            const auto method=fill.value("method",std::string("classic"));
+            const bool rev=fill.contains("options") && fill.at("options").value("reverse",false);
+            ImGui::RenderColorRectWithAlphaCheckerboard(draw,a,b,0,std::max(3.f*scale,(b.y-a.y)*.5f),{0,0});
+            constexpr int segs=12;
+            ImU32 leftCol=rampColor(colors,alpha,rev?float(end):0.f,method);
+            for(int s=1;s<=segs;++s){
+                const float pos=float(s)*end/segs;
+                const ImU32 rightCol=rampColor(colors,alpha,rev?end-pos:pos,method);
+                const float x0=a.x+(b.x-a.x)*(s-1)/segs,x1=a.x+(b.x-a.x)*s/segs;
+                draw->AddRectFilledMultiColor({x0,a.y},{x1,b.y},leftCol,rightCol,rightCol,leftCol);
+                leftCol=rightCol;
+            }
+        }else if(!colors.empty()){
+            const ImU32 c0=swatch(colors.front(),ImGui::GetColorU32(ImGuiCol_Text));
+            const ImU32 c1=swatch(colors.back(),ImGui::GetColorU32(ImGuiCol_Text));
+            draw->AddRectFilledMultiColor(a,b,c0,c1,c1,c0);
+        }
+        draw->AddRect(a,b,border,rounding,0,scale);
+    }
     void styleRows(bool canEdit){
-        MenuTextStyle text(MenuTextRole::Control);
-        const float gap=menuPanelGap*scale,h=menuControlHeight*scale;
-        // Keep the add button reachable when the list scrolls or is in a compact popup.
-        if(ImGui::BeginChild("##styles-list",{0,-h-ImGui::GetStyle().ItemSpacing.y},ImGuiChildFlags_None,ImGuiWindowFlags_AlwaysVerticalScrollbar)){
+        const float gap=menuDenseGap*scale,h=menuShortcutHeight*scale;
+        {
+            MenuTextStyle headerFont(MenuTextRole::Secondary);
+            char countText[24];
+            std::snprintf(countText,sizeof(countText),"%d/%zu",overlayPosition()+1,overlays.size());
+            const auto countSize=ImGui::CalcTextSize(countText);
+            const auto rowPos=ImGui::GetCursorScreenPos();
+            const float avail=ImGui::GetContentRegionAvail().x;
+            const float titleH=ImGui::GetTextLineHeight();
+            auto* draw=ImGui::GetWindowDrawList();
+            draw->AddText(rowPos,ImGui::GetColorU32(ImGuiCol_PlotLines),creatingOverlay?"新建渐变叠加":"渐变叠加");
+            draw->AddText({rowPos.x+std::max(0.f,avail-countSize.x),rowPos.y},ImGui::GetColorU32(ImGuiCol_TextDisabled),countText);
+            ImGui::Dummy({avail,titleH});
+        }
+        // Keep the layer-style toolbar pinned to the bottom like Photoshop's Layers panel.
+        if(ImGui::BeginChild("##styles-list",{0,-h-gap},ImGuiChildFlags_None,ImGuiWindowFlags_AlwaysVerticalScrollbar)){
             int from=-1,to=-1;
             for(int pos=0;pos<int(overlayOrder.size());++pos){
                 const int id=overlayOrder[pos];
                 ImGui::PushID(id);
                 auto& row=overlayStack.at(id);
-                bool visible=row.at("enabled").get<bool>();
+                const bool visible=row.at("enabled").get<bool>();
                 const bool enabled=canEdit && stackReady();
                 ImGui::BeginDisabled(!enabled);
-                if(MenuControls::check("##visible",visible)){
-                    row["enabled"]=visible;dirty=released=true;
+                if(MenuControls::iconButton("##visible",visible?123:124,scale,true,h,false,
+                    visible?"点击隐藏此条渐变叠加":"点击显示此条渐变叠加")){
+                    row["enabled"]=!visible;dirty=released=true;
                 }
-                if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                    MenuControls::tip(visible?"隐藏此条叠加":"显示此条叠加",scale);
-                ImGui::SameLine();
+                ImGui::SameLine(0,gap);
                 const float w=std::max(h,ImGui::GetContentRegionAvail().x);
                 if(renameOverlay==id){
                     if(focusOverlayName)ImGui::SetKeyboardFocusHere();
@@ -1174,24 +1243,21 @@ struct GradientPanel {
                     focusOverlayName=false;
                 }else{
                     const auto label=overlayName(id);
-                    const auto shown=label.empty() || label=="Menu gradient"?"渐变叠加 "+std::to_string(pos+1):label;
+                    const auto shown=label.empty() || label=="Menu gradient"?"叠加 "+std::to_string(pos+1):label;
                     requireText(shown);
                     const ImVec2 at=ImGui::GetCursorScreenPos();
                     const bool selected=id==overlayIndex;
-                    if(selected)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
-                    const bool clicked=MenuControls::button("##row",scale,false,h,w);
+                    if(selected)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_Header));
+                    const bool clicked=MenuControls::button("##row",scale,true,h,w);
                     if(selected)ImGui::PopStyleColor();
                     if(ImGui::IsItemVisible()){
                         const auto& fill=selected?draft.at("fill"):overlayDrafts.at(id);
                         auto* draw=ImGui::GetWindowDrawList();
-                        const float side=h-2*gap;
-                        const auto& colors=fill.at("stops");
-                        const ImU32 a=swatch(colors.front(),ImGui::GetColorU32(ImGuiCol_Text));
-                        const ImU32 b=swatch(colors.back(),ImGui::GetColorU32(ImGuiCol_Text));
-                        draw->AddRectFilledMultiColor({at.x+gap,at.y+gap},{at.x+gap+side,at.y+h-gap},a,b,b,a);
+                        const float swW=22.f*scale,swPad=3.f*scale;
+                        drawOverlaySwatch(draw,fill,{at.x+swPad,at.y+swPad},{at.x+swPad+swW,at.y+h-swPad});
                         const auto measured=ImGui::CalcTextSize(shown.c_str());
                         const float right=at.x+w-gap;
-                        const ImVec2 start{at.x+h,at.y+(h-measured.y)*.5f};
+                        const ImVec2 start{at.x+swPad+swW+menuCompactGap*scale,at.y+(h-measured.y)*.5f};
                         if(!visible)ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
                         ImGui::RenderTextEllipsis(draw,start,{right,at.y+h},right,shown.c_str(),nullptr,&measured);
                         if(!visible)ImGui::PopStyleColor();
@@ -1207,7 +1273,7 @@ struct GradientPanel {
                         std::snprintf(overlayNameBuffer,sizeof(overlayNameBuffer),"%s",label.size()<sizeof(overlayNameBuffer)?label.c_str():"");
                     }
                     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                        MenuControls::tip(overlayNames.empty()?"单击编辑，拖动调整顺序":"双击改名，拖动调整顺序",scale);
+                        MenuControls::tip(overlayNames.empty()?"单击切换此条叠加 · 拖动调整叠放顺序":"单击切换 · 双击改名 · 拖动调整顺序",scale);
                     if(enabled && canReorder && overlayOrder.size()>1){
                         if(ImGui::BeginDragDropSource()){
                             ImGui::SetDragDropPayload("GRADIENT_STYLE",&pos,sizeof(pos));
@@ -1228,24 +1294,33 @@ struct GradientPanel {
             if(from>=0)dropOverlay(from,to);
         }
         ImGui::EndChild();
-        ImGui::BeginDisabled(!canEdit || renameOverlay>=0 || !stackReady() || overlays.size()>=32);
-        if(MenuControls::button("+##add-overlay",scale,false,h,h))resizeOverlay(true);
-        ImGui::EndDisabled();
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
-            MenuControls::tip(overlays.size()>=32?"最多 32 条渐变叠加":"新增渐变叠加，复制当前样式到下一条",scale);
-    }
-    void stackControls(){
+        const int pos=overlayPosition();
+        const bool listIdle=canEdit && renameOverlay<0 && stackReady();
+        const bool canAdd=listIdle && overlays.size()<32;
+        const bool canUp=listIdle && canReorder && overlays.size()>1 && pos>0;
+        const bool canDown=listIdle && canReorder && overlays.size()>1 && pos+1<int(overlays.size());
         const bool last=overlays.size()==1;
-        ImGui::BeginDisabled(last?!canClearOverlays():!stackReady());
-        if(MenuControls::button("删除",scale,true)){
-            if(last)ImGui::OpenPopup("##confirm-clear-overlays");
+        const bool canDel=canEdit && renameOverlay<0 && (last?canClearOverlays():stackReady());
+        const char* delTip=!last?"移除当前渐变叠加（应用后生效）":canClearOverlays()?
+            "清空全部渐变叠加并立即应用":creatingOverlay?"关闭编辑器可放弃新增":"保留最后一条，可点眼睛图标隐藏";
+        const float cellLogical=std::max(menuShortcutHeight,std::floor(ImGui::GetContentRegionAvail().x/(4.f*scale)));
+        bool askClear=false;
+        MenuControls::shortcutIconStrip<4>("##styles-toolbar",scale,[&](int i){
+            if(i==0)return MenuControls::ShortcutStripItem{"##add-overlay",125,nullptr,
+                overlays.size()>=32?"最多 32 条渐变叠加":"新增渐变叠加（复制当前样式）",false,canAdd};
+            if(i==1)return MenuControls::ShortcutStripItem{"##up-overlay",9,nullptr,"上移当前叠加",false,canUp};
+            if(i==2)return MenuControls::ShortcutStripItem{"##down-overlay",10,nullptr,"下移当前叠加",false,canDown};
+            return MenuControls::ShortcutStripItem{"##del-overlay",126,nullptr,delTip,false,canDel};
+        },[&](int i){
+            if(i==0)resizeOverlay(true);
+            else if(i==1)moveOverlay(-1);
+            else if(i==2)moveOverlay(1);
+            else if(last)askClear=true;
             else resizeOverlay(false);
-        }
-        ImGui::EndDisabled();
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
-            MenuControls::tip(!last?"从草稿移除当前叠加，应用后生效":canClearOverlays()?
-                "确认后删除全部渐变叠加并立即应用":creatingOverlay?"关闭编辑器可放弃新增":"保留最后一条，可将它隐藏",scale);
+        },cellLogical);
+        if(askClear)ImGui::OpenPopup("##confirm-clear-overlays");
         if(ImGui::BeginPopup("##confirm-clear-overlays")){
+            MenuControls::PanelStyle popup(scale,true);
             ImGui::BeginDisabled(!canClearOverlays());
             if(MenuControls::button("删除全部渐变叠加并应用",scale,true)){
                 ImGui::CloseCurrentPopup();
@@ -1256,14 +1331,9 @@ struct GradientPanel {
             if(MenuControls::button("取消",scale,true))ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
-        ImGui::SameLine();
+    }
+    void overlayBlendAndOpacity(bool canEdit){
         auto& row=overlayStack.at(overlayIndex);
-        const bool shown=row.at("enabled").get<bool>();
-        ImGui::BeginDisabled(!stackReady());
-        if(MenuControls::button(shown?"隐藏":"显示",scale,true)){
-            row["enabled"]=!shown;dirty=released=true;
-        }
-        ImGui::SameLine();
         static const char* const modes[]={"normal","dissolve","darken","multiply","colorBurn","linearBurn","darkerColor",
             "lighten","screen","colorDodge","linearDodge","lighterColor","overlay","softLight","hardLight","vividLight",
             "linearLight","pinLight","hardMix","difference","exclusion","subtract","divide","hue","saturation","color","luminosity"};
@@ -1272,16 +1342,34 @@ struct GradientPanel {
         static_assert(std::size(names)==std::size(modes));
         size_t selected=0;
         for(size_t i=0;i<std::size(modes);++i)if(row.at("mode")==modes[i])selected=i;
-        ImGui::SetNextItemWidth(std::max(fieldWidth*scale,ImGui::CalcTextSize("正片叠底").x+ImGui::GetFrameHeight()+2*ImGui::GetStyle().FramePadding.x));
+        ImGui::BeginDisabled(!canEdit || !stackReady());
+        const float modeW=std::max(70.f*scale,ImGui::CalcTextSize("正片叠底").x+ImGui::GetFrameHeight()+2*ImGui::GetStyle().FramePadding.x);
+        ImGui::SetNextItemWidth(modeW);
         if(MenuControls::choice("##overlay-mode",names,selected)){row["mode"]=modes[selected];dirty=released=true;}
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+            MenuControls::tip("当前渐变叠加的混合模式",scale);
         ImGui::EndDisabled();
-        ImGui::SameLine();
+        ImGui::SameLine(0,menuDenseGap*scale);
         double opacity=row.at("opacity").get<double>();
-        if(MenuControls::number("##overlay-opacity",opacity,fieldWidth*scale,0.25f,0,100,"%.2f%%")){
+        ImGui::BeginDisabled(!canEdit || !stackReady());
+        if(MenuControls::number("##overlay-opacity",opacity,62.f*scale,0.25f,0,100,"%.1f%%")){
             row["opacity"]=std::round(opacity*100)/100;dirty=true;
         }
         if(ImGui::IsItemDeactivatedAfterEdit())released=true;
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("当前叠加的不透明度，双击输入百分比",scale);
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+            MenuControls::tip("当前渐变叠加的整体不透明度，拖动或双击输入",scale);
+        ImGui::EndDisabled();
+    }
+    void interpolationChoice(const char* id,float width=54.f){
+        static const char* const methods[]={"classic","linear","perceptual"};
+        static const char* const names[]={"经典","线性","感知"};
+        size_t index=0;
+        auto& value=paint()["method"];
+        while(index+1<std::size(methods) && value!=methods[index])++index;
+        ImGui::SetNextItemWidth(std::max(width*scale,ImGui::CalcTextSize("感知").x+ImGui::GetFrameHeight()+2*ImGui::GetStyle().FramePadding.x));
+        if(MenuControls::choice(id,names,index)){value=methods[index];paintChanged();}
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip("渐变颜色插值方式：经典 / 线性 / 感知",scale);
     }
     void opacityValue(){
         selectionValue("不透明度",0,0,100,.2f,"%.2f%%",[](const Json& stop){return stop.at("opacity").get<double>();},
@@ -1323,7 +1411,7 @@ struct GradientPanel {
     }
 
     template<typename Read,typename Write>
-    void selectionValue(const char* label,int onlyLane,double low,double high,float step,const char* format,Read read,Write write,int first=0){
+    void selectionValue(const char* label,int onlyLane,double low,double high,float step,const char* format,Read read,Write write,int first=0,float maxWidth=fieldWidth){
         bool found=false,mixed=false;double value=0;
         for(int lane=0;lane<2;++lane)if(onlyLane<0 || lane==onlyLane)
             for(int i=first;i<int(track(lane).size());++i)if(selected(lane,i)){
@@ -1332,7 +1420,7 @@ struct GradientPanel {
         ImGui::PushID(label);
         if(label[0]!='#')MenuControls::fieldLabel(label,ImGui::CalcTextSize("起始角度").x+menuDenseGap*scale);
         ImGui::BeginDisabled(!found);
-        const float width=std::min(fieldWidth*scale,ImGui::GetContentRegionAvail().x);
+        const float width=std::min(maxWidth*scale,ImGui::GetContentRegionAvail().x);
         const std::string placeholder=(label[0]=='#'?std::string(label+2)+" ":std::string())+(!found?"—":"混合");
         if(MenuControls::number("##value",value,width,step,low,high,!found || mixed?placeholder.c_str():format)){
             for(int lane=0;lane<2;++lane)if(onlyLane<0 || lane==onlyLane)
@@ -1341,11 +1429,11 @@ struct GradientPanel {
         }
         ImGui::EndDisabled();ImGui::PopID();
     }
-    void optionValue(const char* label,const char* key,double low,double high,float step,const char* format){
+    void optionValue(const char* label,const char* key,double low,double high,float step,const char* format,float width=fieldWidth){
         auto& option=paint()["options"][key];double value=option;
         ImGui::PushID(label);
         if(label[0]!='#')MenuControls::fieldLabel(label,ImGui::CalcTextSize("起始角度").x+menuDenseGap*scale);
-        if(MenuControls::number("##value",value,fieldWidth*scale,step,low,high,format)){
+        if(MenuControls::number("##value",value,width*scale,step,low,high,format)){
             if(std::strcmp(key,"angle")==0)value=editedAngle(value);
             if(value!=option){option=value;paintChanged(false);}
         }
@@ -1360,13 +1448,20 @@ struct GradientPanel {
         ImGui::PopID();
     }
     void types(){
-        const char* styles[]={"linear","radial","angle","reflected","diamond"},*names[]={"线性","径向","角度","对称","菱形"};
+        static const char* const styles[]={"linear","radial","angle","reflected","diamond"};
+        static const char* const tips[]={"线性渐变","径向渐变","角度渐变","对称渐变","菱形渐变"};
+        static constexpr int icons[]={110,111,112,113,114};
         auto& type=paint()["options"]["style"];int index=0;
         while(index+1<IM_ARRAYSIZE(styles) && type!=styles[index])++index;
-        if(MenuControls::segments("##gradient-type",names,index,scale,true)){type=styles[index];paintChanged(false);}
+        if(MenuControls::shortcutIconStrip<5>("##gradient-type",scale,[&](int i){
+            return MenuControls::ShortcutStripItem{styles[i],icons[i],nullptr,tips[i],index==i,true};
+        },[&](int i){
+            if(index!=i){type=styles[i];paintChanged(false);}
+        },22.f)){}
     }
     void parameters(){
-        if(ImGui::BeginTable("##gradient-parameters",3,ImGuiTableFlags_NoSavedSettings|ImGuiTableFlags_SizingStretchSame)){
+        constexpr float paramW=64.f;
+        if(ImGui::BeginTable("##gradient-parameters",3,ImGuiTableFlags_NoSavedSettings|ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_NoHostExtendX)){
             ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
             const int lane=selection[activeLane]?activeLane:1-activeLane;
             int selectedIndex=0;while(selectedIndex<int(track(lane).size()) && !selected(lane,selectedIndex))++selectedIndex;
@@ -1374,36 +1469,36 @@ struct GradientPanel {
             double position=location*100./end;
             ImGui::BeginDisabled(!selection[lane]);
             MenuControls::fieldLabel("位置",ImGui::CalcTextSize("起始角度").x+menuDenseGap*scale);
-            if(MenuControls::number("##node-position",position,fieldWidth*scale,.1f,0,100,"%.1f%%")){
+            if(MenuControls::number("##node-position",position,paramW*scale,.1f,0,100,"%.1f%%")){
                 const Json base=paint();const int delta=shift(base,int(std::lround(position*end/100))-location);if(delta)moveBy(base,delta);
             }
             ImGui::EndDisabled();
             ImGui::TableSetColumnIndex(1);
-            selectionValue("中点",-1,0,100,.2f,"%.0f%%",[](const Json& stop){return stop.at("midpoint").get<double>();},[](Json& stop,double value){stop["midpoint"]=int(std::lround(value));},1);
-            ImGui::TableSetColumnIndex(2);
+            selectionValue("中点",-1,0,100,.2f,"%.0f%%",[](const Json& stop){return stop.at("midpoint").get<double>();},[](Json& stop,double value){stop["midpoint"]=int(std::lround(value));},1,paramW);
+            ImGui::SameLine(0,menuDenseGap*scale);
             ImGui::BeginDisabled(!hasCustomMidpoint());
-            if(MenuControls::button("重置中点",scale,true))resetMidpoints();
+            if(MenuControls::iconButton("##param-reset-mid",118,scale,true,0,false,
+                hasCustomMidpoint()?"将中点重置为 50%":"中点均为默认 50%"))resetMidpoints();
             ImGui::EndDisabled();
-            scaleResetButton();
+            ImGui::TableSetColumnIndex(2);
+            auto& smoothness=paint()["options"]["smoothness"];double smooth=smoothness.get<double>()*100/end;
+            MenuControls::fieldLabel("平滑度",ImGui::CalcTextSize("起始角度").x+menuDenseGap*scale);
+            if(MenuControls::number("##smoothness",smooth,paramW*scale,.25f,0,100,"%.0f%%")){
+                smoothness=int(std::lround(smooth*end/100));paintChanged();
+            }
             ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
             const char* methods[]={"classic","linear","perceptual"},*methodNames[]={"经典","线性","感知"};
             choice("插值",paint()["method"],methods,methodNames);
             const std::string type=paint()["options"]["style"];
             const bool radial=type=="radial",angular=type=="angle";
             ImGui::TableSetColumnIndex(1);
-            if(!radial){optionValue(angular?"起始角度":"方向","angle",-360,360,.01f,"%.2f°");ImGui::SameLine();direction();}
+            if(!radial){optionValue(angular?"起始角度":"方向","angle",-360,360,.01f,"%.2f°",paramW);ImGui::SameLine(0,menuDenseGap*scale);direction();}
             ImGui::TableSetColumnIndex(2);
-            if(!angular)scaleValue(radial?"半径缩放":"缩放");
+            if(!angular){scaleValue(radial?"半径缩放":"范围缩放",paramW);scaleResetButton();}
             ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
-            if(paint()["options"].contains("offset_x"))optionValue("中心 X","offset_x",-1000,1000,.25f,"%.1f%%");
+            if(paint()["options"].contains("offset_x"))optionValue("中心 X","offset_x",-1000,1000,.25f,"%.1f%%",paramW);
             ImGui::TableSetColumnIndex(1);
-            if(paint()["options"].contains("offset_y"))optionValue("中心 Y","offset_y",-1000,1000,.25f,"%.1f%%");
-            ImGui::TableSetColumnIndex(2);
-            auto& smoothness=paint()["options"]["smoothness"];double smooth=smoothness.get<double>()*100/end;
-            MenuControls::fieldLabel("平滑度",ImGui::CalcTextSize("起始角度").x+menuDenseGap*scale);
-            if(MenuControls::number("##smoothness",smooth,fieldWidth*scale,.25f,0,100,"%.0f%%")){
-                smoothness=int(std::lround(smooth*end/100));paintChanged();
-            }
+            if(paint()["options"].contains("offset_y"))optionValue("中心 Y","offset_y",-1000,1000,.25f,"%.1f%%",paramW);
             ImGui::EndTable();
         }
         const char* names[]={"反向","仿色","与图层对齐"},*keys[]={"reverse","dither","align"};
@@ -1413,15 +1508,15 @@ struct GradientPanel {
             for(size_t i=0;i<flags.size();++i)options[keys[i]]=flags[i];
             paintChanged();
         }
-        ImGui::SameLine();
+        ImGui::SameLine(0,menuPanelGap*scale);
         ImGui::BeginDisabled(!canDistributeStops());
         if(MenuControls::button("等距分布",scale,true))distributeStops();
-        ImGui::EndDisabled();ImGui::SameLine();
+        ImGui::EndDisabled();ImGui::SameLine(0,menuDenseGap*scale);
         if(MenuControls::button("反转色标",scale,true))reverseStops();
-        ImGui::SameLine();
+        ImGui::SameLine(0,menuDenseGap*scale);
         if(MenuControls::button("透明淡出",scale,true))fadeOpacity();
         if(canSwapChannels()){
-            ImGui::SameLine();
+            ImGui::SameLine(0,menuDenseGap*scale);
             if(MenuControls::button("互换填/描",scale,true))swapChannels();
         }
     }
@@ -1543,14 +1638,16 @@ struct GradientPanel {
         if(hexIndex!=index || hexChannel!=channel || ImGui::GetActiveID()!=id){
             std::snprintf(hexBuffer,sizeof(hexBuffer),"%s",value.c_str());hexIndex=index;hexChannel=channel;
         }
-        const float button=ImGui::CalcTextSize("复制").x+2*ImGui::GetStyle().FramePadding.x;
+        const float iconSide=menuShortcutHeight*scale;
         MenuControls::input("##gradient-hex","#RRGGBB",hexBuffer,sizeof(hexBuffer),MenuControls::Emphasis::Neutral,
-            std::max(1.f,width-2*(button+ImGui::GetStyle().ItemSpacing.x)));
+            std::max(1.f,width-2*(iconSide+spacing)));
         Json parsed;
         if(ImGui::IsItemEdited() && parseShapeHex(hexBuffer,parsed) && parsed!=rgb)applyRgb(parsed);
         if(ImGui::IsItemActive() && !parseShapeHex(hexBuffer,parsed))MenuControls::tip("输入六位十六进制颜色",scale);
-        ImGui::SameLine();if(MenuControls::button("复制##hex",scale,true))copyShapeHex(rgb);
-        ImGui::SameLine();if(MenuControls::button("粘贴##hex",scale,true)){
+        ImGui::SameLine(0,spacing);
+        if(MenuControls::iconButton("##copy-hex",16,scale,true,0,false,"复制当前色标 Hex 色值"))copyShapeHex(rgb);
+        ImGui::SameLine(0,spacing);
+        if(MenuControls::iconButton("##paste-hex",17,scale,true,0,false,"粘贴 Hex 色值到当前色标")){
             const char* text=ImGui::GetClipboardText();
             if(text && parseShapeHex(text,parsed))applyRgb(parsed);
             else showNotice("剪贴板需要六位十六进制颜色");
@@ -1699,12 +1796,19 @@ struct GradientPanel {
                 MenuTextStyle text(MenuTextRole::Secondary);
                 if(invitation=="convert"){
                     const auto pos=ImGui::GetCursorScreenPos();
-                    const float side=menuControlHeight*scale;
-                    MenuControls::surface(ImGui::GetWindowDrawList(),pos,{pos.x+side,pos.y+side},scale,false);
-                    const auto glyph=ImGui::CalcTextSize("+");
-                    ImGui::GetWindowDrawList()->AddText({pos.x+(side-glyph.x)*.5f,pos.y+(side-glyph.y)*.5f},ImGui::GetColorU32(ImGuiCol_Text),"+");
-                    plusBounds={LONG(pos.x-origin.x),LONG(pos.y-origin.y),LONG(pos.x-origin.x+side),LONG(pos.y-origin.y+side)};
-                    ImGui::SetCursorScreenPos({pos.x+side+menuPanelGap*scale,pos.y});
+                    const float h=menuControlHeight*scale;
+                    const char* addLabel="多重叠加";
+                    const float w=MenuControls::iconTextButtonWidth(addLabel,scale,false);
+                    auto* draw=ImGui::GetWindowDrawList();
+                    MenuControls::surface(draw,pos,{pos.x+w,pos.y+h},scale,false);
+                    MenuControls::outline(draw,pos,{pos.x+w,pos.y+h},scale);
+                    const float pad=menuControlTextInset*scale,glyph=figmaBasicIconSize*scale,gap=menuCompactGap*scale;
+                    const auto textSize=ImGui::CalcTextSize(addLabel);
+                    const auto ink=ImGui::GetColorU32(ImGuiCol_Text);
+                    MenuControls::drawControlIcon(draw,125,{pos.x+pad,pos.y+(h-glyph)*.5f},glyph,ink,ImGui::GetColorU32(ImGuiCol_Button));
+                    draw->AddText({pos.x+pad+glyph+gap,pos.y+(h-textSize.y)*.5f},ink,addLabel);
+                    plusBounds={LONG(pos.x-origin.x),LONG(pos.y-origin.y),LONG(pos.x-origin.x+w),LONG(pos.y-origin.y+h)};
+                    ImGui::SetCursorScreenPos({pos.x+w+menuPanelGap*scale,pos.y});
                 }
                 const char* label="移入编辑渐变";
                 MenuControls::countLabel(label,ImGui::CalcTextSize(label).x+2*menuPanelGap*scale,scale);
@@ -1730,7 +1834,7 @@ struct GradientPanel {
             const auto actions=ImGui::GetCursorScreenPos();
             ImGui::SetCursorScreenPos({closeX,header.y});
             if(MenuControls::iconButton("关闭并保留草稿",41,scale,true))finish(false);
-            ImGui::SetCursorScreenPos({closeX-2*menuPanelGap*scale-ImGui::CalcTextSize("应用").x-2*ImGui::GetStyle().FramePadding.x,header.y});
+            ImGui::SetCursorScreenPos({closeX-menuDenseGap*scale-ImGui::CalcTextSize("应用").x-2*ImGui::GetStyle().FramePadding.x,header.y});
             if(!naming && ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())finish(false);
             ImGui::BeginDisabled(!canEdit);
             const auto& keys=ImGui::GetIO();
@@ -1748,19 +1852,26 @@ struct GradientPanel {
             types();
             const auto timelineZoom=[&]{
                 char fit[16];std::snprintf(fit,sizeof(fit),"%.0f%%",end*100.f/span);
-                const char* zoomNames[]={"−",fit,"+"};int zoomAction=-1;
-                if(MenuControls::segments("##gradient-zoom",zoomNames,zoomAction,scale,true)){
-                    if(zoomAction==1){start=0;span=end;}
-                    else zoom(zoomAction==0?1.f/1.5f:1.5f,.5f);
-                }
+                MenuControls::shortcutIconStrip<3>("##gradient-zoom",scale,[&](int i){
+                    if(i==0)return MenuControls::ShortcutStripItem{"##zoom-out",75,nullptr,"缩小时间轴视图（不影响画布渐变范围）",false,span<end-.5f};
+                    if(i==1)return MenuControls::ShortcutStripItem{"##zoom-fit",-1,fit,"点击恢复时间轴全览 100%",false,true,36.f};
+                    return MenuControls::ShortcutStripItem{"##zoom-in",76,nullptr,"放大时间轴视图（便于精细调整色标）",false,span>minSpan+.5f};
+                },[&](int i){
+                    if(i==1){start=0;span=end;}
+                    else zoom(i==0?1.f/1.5f:1.5f,.5f);
+                });
             };
             const bool bothChannels=draft["fill"]["kind"]=="gradient" && draft["stroke"]["kind"]=="gradient";
             const auto channels=[&]{
-                const char* names[]={"填充","描边"};
-                if(MenuControls::segments("##gradient-channel",names,channel,scale,true)){selection={};anchorLane=primaryColor=-1;gesture=none;refreshBar=true;}
+                MenuControls::shortcutIconStrip<2>("##gradient-channel",scale,[&](int i){
+                    return MenuControls::ShortcutStripItem{i==0?"##ch-fill":"##ch-stroke",i==0?11:12,nullptr,
+                        i==0?"编辑填充渐变":"编辑描边渐变",channel==i,true};
+                },[&](int i){
+                    if(channel!=i){channel=i;selection={};anchorLane=primaryColor=-1;gesture=none;refreshBar=true;}
+                },22.f);
             };
-            if(bothChannels){ImGui::SameLine();channels();}
-            ImGui::SameLine();
+            if(bothChannels){ImGui::SameLine(0,menuPanelGap*scale);channels();}
+            ImGui::SameLine(0,menuPanelGap*scale);
             const char* displayModes[]={"时间轴","参数"};int mode=showParameters?1:0;
             if(MenuControls::segments("##gradient-display",displayModes,mode,scale,true))showParameters=mode==1;
             if(checkLayout && ImGui::GetItemRectMax().x+menuCompactGap*scale>=copyLeft)
@@ -1773,71 +1884,107 @@ struct GradientPanel {
                     ImGui::GetWindowDrawList()->AddCircleFilled({x+col*2*scale,y+row*3*scale},scale,ImGui::GetColorU32(ImGuiCol_TextDisabled));
             }
             if(!showParameters){
-                ImGui::BeginDisabled(!hasCustomMidpoint());
-                if(MenuControls::button("重置中点",scale,true))resetMidpoints();
-                ImGui::EndDisabled();
                 const auto& style=paint().at("options").at("style");
                 const bool hasAngle=style!="radial",hasScale=style!="angle";
-                const float gap=ImGui::GetStyle().ItemSpacing.x;
-                const float labelWidth=ImGui::CalcTextSize("缩放").x+menuDenseGap*scale;
-                const float angleX=hasAngle?closeX-fieldWidth*scale-gap:closeX+side;
-                const float controlsX=hasScale?angleX-fieldWidth*scale-labelWidth-(hasAngle?menuPanelGap*scale:0):angleX;
-                // Keep both numeric fields accessible beside the compact stack actions.
+                const float dense=menuDenseGap*scale,panelGap=menuPanelGap*scale;
+                const float numW=68.f;
+                const float labelWidth=ImGui::CalcTextSize("范围").x+dense;
+                const float rightEdge=closeX+side;
+                const float angleGroupW=hasAngle?(side+dense+numW*scale):0.f;
+                const float scaleGroupW=hasScale?(labelWidth+numW*scale+dense+side):0.f;
+                const float controlsX=rightEdge-angleGroupW-(hasAngle && hasScale?panelGap:0.f)-scaleGroupW;
                 const bool stacked=overlays.size()>1 || !overlayStack.empty();
-                if(!stacked || size.x>=(minWidth+fieldWidth)*scale)scaleResetButton();
-                if(stacked){
-                    ImGui::SameLine();
-                    ImGui::BeginDisabled(!canEdit || !stackReady() || overlays.size()==1);
-                    const auto label=(creatingOverlay?"新叠加 ":"叠加 ")+std::to_string(overlayPosition()+1)+"/"+std::to_string(overlays.size());
-                    const int previous=overlayStack.empty()?overlayIndex:overlayPosition();
-                    if(MenuControls::button(label.c_str(),scale,true) && selectNextOverlay()){
-                        std::cout<<Json{{"type","gradient.slot"},{"previous",previous},{"index",overlayStack.empty()?overlayIndex:overlayPosition()}}.dump()<<std::endl;
+                const auto quickTools=[&](bool full){
+                    auto& opts=paint()["options"];
+                    const bool rev=opts.value("reverse",false);
+                    if(full){
+                        MenuControls::shortcutIconStrip<4>("##gradient-quick",scale,[&](int i){
+                            if(i==0)return MenuControls::ShortcutStripItem{"##q-rev",115,nullptr,rev?"已启用反向渐变（点击关闭）":"反向渐变方向",rev,true};
+                            if(i==1)return MenuControls::ShortcutStripItem{"##q-dist",116,nullptr,canDistributeStops()?"等距分布色标":"等距分布（至少需要 3 个节点）",false,canDistributeStops()};
+                            if(i==2)return MenuControls::ShortcutStripItem{"##q-fade",117,nullptr,"切换透明淡出（100% → 0%）",false,true};
+                            return MenuControls::ShortcutStripItem{"##q-mid",118,nullptr,hasCustomMidpoint()?"重置中点为 50%":"中点均为默认 50%",false,hasCustomMidpoint()};
+                        },[&](int i){
+                            if(i==0){opts["reverse"]=!rev;paintChanged();}
+                            else if(i==1)distributeStops();
+                            else if(i==2)fadeOpacity();
+                            else resetMidpoints();
+                        });
+                    }else{
+                        MenuControls::shortcutIconStrip<2>("##gradient-quick-min",scale,[&](int i){
+                            if(i==0)return MenuControls::ShortcutStripItem{"##q-rev",115,nullptr,rev?"已启用反向渐变（点击关闭）":"反向渐变方向",rev,true};
+                            return MenuControls::ShortcutStripItem{"##q-mid",118,nullptr,hasCustomMidpoint()?"重置中点为 50%":"中点均为默认 50%",false,hasCustomMidpoint()};
+                        },[&](int i){
+                            if(i==0){opts["reverse"]=!rev;paintChanged();}
+                            else resetMidpoints();
+                        });
                     }
-                    ImGui::EndDisabled();
-                    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
-                        MenuControls::tip(multiEdit?"切换渐变叠加，应用时一起保存各条修改":"点击切换可编辑的渐变叠加，修改后请先应用或还原",scale);
-                    if(!styles && !overlayStack.empty()){
-                        ImGui::SameLine();
-                        if(MenuControls::button("列表",scale,true))ImGui::OpenPopup("##styles-compact");
-                        ImGui::SetNextWindowSize({stylesWidth*scale,size.y});
-                        if(ImGui::BeginPopup("##styles-compact")){
-                            styleRows(canEdit);
-                            ImGui::EndPopup();
-                        }
-                    }
-                    if(canReorder && overlays.size()>1)for(int step:{-1,1}){
-                        ImGui::SameLine();
-                        const int dest=overlayPosition()+step;
-                        ImGui::BeginDisabled(!canEdit || !stackReady() || dest<0 || dest>=int(overlays.size()));
-                        if(MenuControls::button(step<0?"上移":"下移",scale,true))moveOverlay(step);
-                        ImGui::EndDisabled();
-                    }
-                    if(!overlayStack.empty()){
-                        ImGui::SameLine();
-                        const float room=controlsX-menuPanelGap*scale-ImGui::GetCursorScreenPos().x;
-                        if(room>=scale*(fieldWidth*3+menuControlHeight*6))stackControls();
-                        else{
-                            if(MenuControls::button("样式",scale,true))ImGui::OpenPopup("##overlay-actions");
-                            if(ImGui::BeginPopup("##overlay-actions")){
-                                stackControls();
+                };
+                if(!stacked){
+                    quickTools(true);
+                    ImGui::SameLine(0,panelGap);
+                    interpolationChoice("##timeline-method");
+                }else{
+                    bool placedLeft=false;
+                    if(!styles){
+                        const std::string slotLabel=std::to_string(overlayPosition()+1)+"/"+std::to_string(overlays.size());
+                        if(!overlayStack.empty()){
+                            if(MenuControls::iconTextButton((slotLabel+"##styles-toggle").c_str(),127,scale,true,
+                                ImGui::IsPopupOpen("##styles-compact"),"展开渐变叠加列表（显隐 / 新增 / 排序 / 删除）"))
+                                ImGui::OpenPopup("##styles-compact");
+                            ImGui::SetNextWindowSize({stylesWidth*scale,size.y});
+                            if(ImGui::BeginPopup("##styles-compact")){
+                                styleRows(canEdit);
                                 ImGui::EndPopup();
                             }
+                        }else{
+                            ImGui::BeginDisabled(!canEdit || !stackReady() || overlays.size()==1);
+                            const int previous=overlayIndex;
+                            if(MenuControls::iconTextButton((slotLabel+"##styles-next").c_str(),127,scale,true,false,
+                                multiEdit?"点击切换渐变叠加，应用时一起保存各条修改":"点击切换可编辑的渐变叠加") && selectNextOverlay()){
+                                std::cout<<Json{{"type","gradient.slot"},{"previous",previous},{"index",overlayIndex}}.dump()<<std::endl;
+                            }
+                            ImGui::EndDisabled();
+                            if(canReorder && overlays.size()>1){
+                                ImGui::SameLine(0,dense);
+                                const int pos=overlayPosition();
+                                MenuControls::shortcutIconStrip<2>("##legacy-order",scale,[&](int i){
+                                    const int dest=pos+(i==0?-1:1);
+                                    return MenuControls::ShortcutStripItem{i==0?"##up":"##down",i==0?9:10,nullptr,
+                                        i==0?"上移当前叠加":"下移当前叠加",false,canEdit && stackReady() && dest>=0 && dest<int(overlays.size())};
+                                },[&](int i){moveOverlay(i==0?-1:1);});
+                            }
                         }
+                        placedLeft=true;
+                    }
+                    if(!overlayStack.empty()){
+                        if(placedLeft)ImGui::SameLine(0,dense);
+                        overlayBlendAndOpacity(canEdit);
+                        placedLeft=true;
+                    }
+                    if(placedLeft)ImGui::SameLine(0,panelGap);
+                    const float leftRoom=controlsX-panelGap-ImGui::GetCursorScreenPos().x;
+                    const bool fullTools=leftRoom>=4*side;
+                    quickTools(fullTools);
+                    const float methodW=std::max(54.f*scale,ImGui::CalcTextSize("感知").x+ImGui::GetFrameHeight()+2*ImGui::GetStyle().FramePadding.x);
+                    if(fullTools && leftRoom>=4*side+panelGap+methodW){
+                        ImGui::SameLine(0,panelGap);
+                        interpolationChoice("##timeline-method");
                     }
                 }
-                if(checkLayout && ImGui::GetItemRectMax().x+menuPanelGap*scale>controlsX)
+                if(checkLayout && ImGui::GetItemRectMax().x+panelGap>controlsX+1.f)
                     throw std::runtime_error("Gradient stop actions overlap the scale or angle controls");
-                ImGui::SameLine(0,std::max(menuPanelGap*scale,controlsX-ImGui::GetItemRectMax().x));
+                ImGui::SameLine(0,std::max(panelGap,controlsX-ImGui::GetItemRectMax().x));
                 if(hasScale){
-                    MenuControls::fieldLabel("缩放",labelWidth);
-                    scaleValue("##timeline-scale");
-                    if(hasAngle)ImGui::SameLine(0,menuPanelGap*scale);
+                    MenuControls::fieldLabel("范围",labelWidth);
+                    scaleValue("##timeline-scale",numW);
+                    scaleResetButton();
+                    if(hasAngle)ImGui::SameLine(0,panelGap);
                 }
                 if(hasAngle){
-                    direction();ImGui::SameLine();
-                    optionValue("##timeline-angle","angle",-360,360,.01f,"%.2f°");
+                    direction();ImGui::SameLine(0,dense);
+                    optionValue("##timeline-angle","angle",-360,360,.01f,"%.2f°",numW);
                     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                        MenuControls::tip("双击输入角度，按 Enter 确认",scale);
+                        MenuControls::tip("拖动或双击输入角度，按 Enter 确认",scale);
                 }
                 if(checkLayout && ImGui::GetItemRectMax().x>closeX+side+1.f)
                     throw std::runtime_error("Gradient dock toolbar overlaps its close button");
@@ -1872,21 +2019,25 @@ struct GradientPanel {
             // Keep the action row stationary even with fewer than two rows of presets.
             const float footerY=at.y+size.y-ImGui::GetStyle().WindowPadding.y-menuShortcutHeight*scale;
             ImGui::SetCursorScreenPos({header.x,std::max(ImGui::GetCursorScreenPos().y,footerY)});
-            ImGui::BeginDisabled(!canEdit || draft==baseDraft);
-            if(MenuControls::button("还原初始",scale,true))resetDraft();ImGui::EndDisabled();
-            ImGui::SameLine();ImGui::BeginDisabled(!canEdit || !live);
-            MenuControls::button("对比原图",scale,true);
-            if(ImGui::IsItemActivated())compare(true);
-            if(ImGui::IsItemDeactivated())compare(false);
-            ImGui::EndDisabled();
+            bool footerStarted=false;
             if(!showParameters){
-                ImGui::SameLine(0,2*menuPanelGap*scale);
                 ImGui::BeginDisabled(!canEdit);
                 timelineZoom();
                 ImGui::EndDisabled();
                 if(checkLayout && ImGui::GetItemRectMax().x+2*menuPanelGap*scale>=closeX)
                     throw std::runtime_error("Gradient timeline zoom exceeds footer");
+                footerStarted=true;
             }
+            if(footerStarted)ImGui::SameLine(0,menuPanelGap*scale);
+            ImGui::BeginDisabled(!canEdit || !live);
+            MenuControls::iconTextButton("对比##compare",120,scale,true,comparing,"按住或按 \\ 对比原图");
+            if(ImGui::IsItemActivated())compare(true);
+            if(ImGui::IsItemDeactivated())compare(false);
+            ImGui::EndDisabled();
+            ImGui::SameLine(0,menuDenseGap*scale);
+            ImGui::BeginDisabled(!canEdit || draft==baseDraft);
+            if(MenuControls::iconTextButton("还原##reset",121,scale,true,false,"还原到打开时的初始状态"))resetDraft();
+            ImGui::EndDisabled();
             const auto hint=phase=="error"?message.c_str():fitArmed?"拖线拟合渐变 · Esc 取消":
                 GradientNavigation::sampling(window)?"点击画布取色 · Esc 取消":
                 viewBlocked?"等待 Photoshop 更新画布位置":GetTickCount64()<noticeUntil?noticeText.c_str():

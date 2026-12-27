@@ -20,7 +20,7 @@ from .tasks import TaskCancelled
 from .plugins import version
 from .paths import file_stamp
 from .process_integrity import photoshop_identity
-from .plugin_data_watcher import PluginDataWatcher
+from .plugin_data_watcher import PluginDataWatcher, group_receipt_thread
 from .layer_context import unavailable,validate,fresh
 from .uxp_recovery import CLIPBOARD_ACTIONS,PendingUxp,captured_target,checked_clipboard_reply
 from . import gradient_map_diagnostic
@@ -30,7 +30,7 @@ DIRECT_CLIPBOARD_VERSION = (0, 3, 212)
 TAB_CHROME_VERSION = (0, 3, 272)
 SMART_PASTE = 'clipboard.smartPaste'
 READ_ONLY_PAINT_COPY = frozenset(('shape.copyFill','shape.copyStroke','shape.copyStrokeColor','shape.copyPaint'))
-DIRECT_CAPS=frozenset(('selectAbove','selectBelow','extendAbove','extendBelow','copyStyle','pasteStyle'))
+DIRECT_CAPS=frozenset(('selectAbove','selectBelow','extendAbove','extendBelow','copyStyle','pasteStyle','collapseGroups'))
 
 def read_heartbeat(folder):
     """Read current metadata through UXP's brief in-place overwrite window.
@@ -61,7 +61,7 @@ def publish_request(temporary, destination):
         while True:
             try:
                 os.replace(temporary,destination)
-                return
+                break
             except PermissionError as error:
                 if getattr(error,'winerror',None) not in (5,32) or time.monotonic()>=deadline:raise
                 # UXP may still hold a read handle without Windows delete-share.
@@ -69,6 +69,13 @@ def publish_request(temporary, destination):
     except OSError:
         if temporary.exists():temporary.unlink()
         raise
+    # Advisory only. A lost/coalesced wake is covered by the plugin's slow
+    # scan. Do not report publication failure once the rename has succeeded.
+    if destination.name in ('menu-context-request.json','input-tool-request.json','layer-search-request.json'):
+        try:
+            (destination.parent/'observer-wake.txt').write_text(secrets.token_hex(8),'ascii')
+        except OSError:
+            pass
 
 def _menu_shape_view(caps, paint):
     # The 266 executor can redraw single-layer RGB solids and vector masks
@@ -185,7 +192,8 @@ def loaded_gradient_view(owner):
                 path = Path(win32process.GetModuleFileNameEx(handle, module))
                 if path.name.lower() != name.lower() or not path.samefile(expected):
                     continue
-                if digest(name, expected.read_bytes()) != REVISIONS[name][-1] or photoshop_identity(pid) != identity:
+                accepted = REVISIONS[name][-2:]
+                if digest(name, expected.read_bytes()) not in accepted or photoshop_identity(pid) != identity:
                     return False
                 _gradient_module_hint = identity, module
                 return True
@@ -194,6 +202,26 @@ def loaded_gradient_view(owner):
             handle.Close()
     except (OSError, RuntimeError, ValueError, WinError):
         return False
+
+
+def notify_sdk(heartbeat, signal):
+    """Post a wake hint only. The authenticated request is still in PluginData."""
+    if (os.name != 'nt' or heartbeat.get('photoshop_version') != '24.0.1'
+            or signal not in ('!', '?') or os.environ.get('PX_MENU_DISABLE_SDK_WAKE') == '1'):
+        return False
+    challenge = heartbeat.get('sdk_wake')
+    if type(challenge) is not int or not 0 < challenge <= 0x7fffffff:
+        return False
+    import win32gui, win32process
+    # HWND_MESSAGE limits discovery to the private message-only window.
+    hwnd = win32gui.FindWindowEx(-3, 0, '151500px.SDK.Wake.v1', None)
+    if not hwnd or win32gui.GetClassName(hwnd) != '151500px.SDK.Wake.v1':
+        return False
+    pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+    if not photoshop_identity(pid):
+        return False
+    win32gui.PostMessage(hwnd, 0x8000 + 0x541, 1 if signal == '!' else 2, challenge)
+    return True
 
 
 def single_photoshop_identity():
@@ -212,7 +240,28 @@ def live_plugin(heartbeat):
     return True
 
 
+class _NoLivePlugin(RuntimeError):
+    """Discovery returned no live heartbeat, distinct from an ambiguous host."""
+
+
+class _PluginSessionChanged(RuntimeError):
+    """The active session is known to differ from the original binding."""
+
+
 class UxpTransport:
+    wake_plugin = None
+
+    def notify_plugin(self, heartbeat, signal):
+        # Publication is already committed. A missing socket or a closed
+        # event loop must never clear the journal or retry the operation.
+        try:
+            if not heartbeat.get('wake_channel') and notify_sdk(heartbeat, signal):
+                return
+            if self.wake_plugin:
+                self.wake_plugin(heartbeat.get('wake_channel'), signal)
+        except Exception:
+            logging.debug('UXP wake unavailable, using file polling', exc_info=True)
+
     def __init__(self, config):
         from .layer_labels import LabelPalette
         self.label_palette = LabelPalette()
@@ -240,9 +289,9 @@ class UxpTransport:
     def _plugin_folders(self):
         return self.storage.glob('*/External/com.15100px.menu.offline-probe/PluginData')
 
-    def _discover(self):
+    def _discover(self, folders=None):
         candidates=[]
-        for folder in self._plugin_folders():
+        for folder in self._plugin_folders() if folders is None else folders:
             try:
                 heartbeat=read_heartbeat(folder)
                 if live_plugin(heartbeat):candidates.append((folder,heartbeat))
@@ -250,7 +299,7 @@ class UxpTransport:
         if len(candidates)>1:
             raise RuntimeError('检测到多个 Photoshop UXP 实例，请仅保留一个实例运行')
         if not candidates:
-            raise RuntimeError('UXP 未就绪，请确认 Photoshop 已启动且已加载本项目插件')
+            raise _NoLivePlugin('UXP 未就绪，请确认 Photoshop 已启动且已加载本项目插件')
         return candidates[0]
 
     def observe(self):
@@ -286,12 +335,24 @@ class UxpTransport:
             # Check all UXP locations on every request. Only a unique path and
             # the exact original process can use the single under-lease read.
             # Extra locations (including older installs) require full discovery.
-            if (cached and tuple(self._plugin_folders())==(cached[1],)
+            folders=tuple(self._plugin_folders()) if cached else None
+            if (cached and folders==(cached[1],)
                     and cached[1].is_dir() and photoshop_identity(cached[0][0])==cached[0]):
                 return cached[1],None,cached[2]
             self._publication_cache=None
             host=single_photoshop_identity()
-            folder,heartbeat=self._discover()
+            try:
+                folder,heartbeat=self._discover(folders)
+            except _NoLivePlugin:
+                # A heartbeat can be between file updates, or ahead of a
+                # coarse Windows timer tick. Recheck only a previously bound
+                # live process, before creating any command or journal.
+                if not cached or host!=cached[0] or cached[1] not in folders:raise
+                time.sleep(.004)
+                folder,heartbeat=self._discover()
+                if single_photoshop_identity()!=host:
+                    raise RuntimeError('Photoshop 进程已改变；未发布请求')
+                logging.info('UXP publication preflight refreshed after a missing heartbeat')
             session=heartbeat.get('session','')
             if cached and cached[0]==host and cached[1:]!=(folder,session):
                 raise RuntimeError('Photoshop UXP 会话未就绪或已改变；未发布请求')
@@ -301,28 +362,50 @@ class UxpTransport:
             return folder,heartbeat,None
 
     def _publication_heartbeat(self, folder, session):
+        changed=False
         try:
             heartbeat=read_heartbeat(folder)
-            if live_plugin(heartbeat) and (session is None or heartbeat.get('session')==session):
-                return heartbeat
+            if live_plugin(heartbeat):
+                if session is None or heartbeat.get('session')==session:return heartbeat
+                changed=True
         except (OSError,TypeError,ValueError):
             pass
         with self._publication_lock:
             if self._publication_cache and self._publication_cache[1:]==(folder,session):
                 self._publication_cache=None
+        if changed:raise _PluginSessionChanged('Photoshop UXP 会话已改变；未发布请求')
         raise RuntimeError('Photoshop UXP 会话未就绪或已改变；未发布请求')
 
     def menu_binding(self):
         folder,heartbeat,session=self._publication()
-        return folder,heartbeat if heartbeat is not None else self._publication_heartbeat(folder,session)
+        if heartbeat is not None:
+            return folder,heartbeat
+        try:
+            return folder,self._publication_heartbeat(folder,session)
+        except _PluginSessionChanged:
+            raise
+        except RuntimeError:
+            # Cached session/folder may have gone stale after idle or plugin reload; rediscover once.
+            current,heartbeat,binding=self._publication()
+            if heartbeat is None:heartbeat=self._publication_heartbeat(current,binding)
+            if current==folder and session is not None and heartbeat.get('session')!=session:
+                raise _PluginSessionChanged('Photoshop UXP 会话已改变；未发布请求')
+            return current,heartbeat
 
     def call(self, operation, preview=None, native_preview=None, *, read_trace=None, timeout=None, expected_session=None, before_publish=None, **payload):
         import msvcrt
+        trace_group=payload.get('command')=='collapseGroups'
+        if trace_group:entered=time.perf_counter()
         if self.pending.value or self.pending.error:raise RuntimeError('上一项 UXP 结果待核对，未提交新请求')
         token=self.token()
         folder,heartbeat,cached_session=self._publication()
         with (folder/'transport.lock').open('a+b') as lease, ExitStack() as resources:
-            lease.seek(0);lease.write(b'0');lease.flush();lease.seek(0)
+            # a+b appends even after seek(0). Initialize an empty lock only
+            # once and always lock the same first byte.
+            if not lease.tell():
+                lease.write(b'0')
+                lease.flush()
+            lease.seek(0)
             try:msvcrt.locking(lease.fileno(),msvcrt.LK_NBLCK,1)
             except OSError:raise RuntimeError('UXP 正在执行其他请求，未排队') from None
             try:
@@ -344,6 +427,8 @@ class UxpTransport:
                     raise RuntimeError('画布表格需要加载 UXP 0.3.161')
                 if (payload.get('new_text') or payload.get('text',{}).get('new_text')) and version(heartbeat.get('probe_version'))<(0,3,163):
                     raise RuntimeError('画布新建文字需要加载 UXP 0.3.163')
+                if (payload.get('dimension_inspect') or payload.get('dimension_canvas') or payload.get('command')=='dimension.apply') and version(heartbeat.get('probe_version'))<(0,3,285):
+                    raise RuntimeError('尺寸标注需要更新并重新加载 UXP 0.3.285')
                 if (payload.get('text_inspect') or payload.get('command')=='text.replace') and version(heartbeat.get('probe_version'))<(0,3,58):
                     raise RuntimeError('文本工具需要正常重启PS加载UXP0.3.58')
                 if payload.get('command')=='text.split' and version(heartbeat.get('probe_version'))<(0,3,59):
@@ -441,6 +526,10 @@ class UxpTransport:
                     raise RuntimeError('请更新并重新加载 UXP 0.3.18，以支持转换智能对象；未提交操作')
                 if payload.get('command')=='convertSmartObjectsIndividually' and version(heartbeat.get('probe_version'))<(0,3,65):
                     raise RuntimeError('逐层转换需要更新并重启PS加载UXP0.3.65；未提交操作')
+                if payload.get('command')=='collapseGroups' and payload.get('capture_current') and version(heartbeat.get('probe_version'))<(0,3,288):
+                    raise RuntimeError('折叠和展开组并恢复选层需要更新并重新加载 UXP 0.3.288')
+                if payload.get('command')=='collapseGroups' and version(heartbeat.get('probe_version'))<(0,3,286):
+                    raise RuntimeError('折叠所在组需要更新并重新加载 UXP 0.3.286')
                 if payload.get('command')=='renameLayer' and version(heartbeat.get('probe_version'))<(0,3,215):
                     raise RuntimeError('重命名图层需要更新并重启PS加载UXP0.3.215；未提交操作')
                 if payload.get('command') in PAINT_CLIPBOARD and version(heartbeat.get('probe_version'))<(0,3,154):
@@ -537,13 +626,15 @@ class UxpTransport:
                 text_request=folder/('text-read-'+identity+'-request.json') if text_read else None
                 if text_read:request['text_read_receipt']=True
                 external_text=(payload.get('command') in ('text.proof','text.replace') and version(heartbeat.get('probe_version'))>=(0,3,121) or
-                               payload.get('command')=='text.split' and version(heartbeat.get('probe_version'))>=(0,3,157))
-                if external_text and len(json.dumps(request).encode())>4000:
+                               payload.get('command')=='text.split' and version(heartbeat.get('probe_version'))>=(0,3,157) or
+                               payload.get('command')=='dimension.apply' and version(heartbeat.get('probe_version'))>=(0,3,285))
+                if external_text and (payload.get('command')=='dimension.apply' or len(json.dumps(request).encode())>4000):
                     request['external_text']=True
                 input_path=None
                 if text_object or request.get('external_text'):
                     from .settings import atomic_json
-                    params=request.pop('text');request['text']={'revision':params['revision']}
+                    payload_key='dimension' if payload.get('command')=='dimension.apply' else 'text'
+                    params=request.pop(payload_key);request[payload_key]={'revision':params['revision']}
                     data={**{k:request[k] for k in ('id','session','operation','token')},'params':params}
                     if len(json.dumps(data,ensure_ascii=False).encode('utf-8'))>2097152:raise ValueError('文字对象参数超出上限')
                     input_path=folder/('text-object-input-'+identity+'.json')
@@ -558,6 +649,7 @@ class UxpTransport:
                 if task_deadline is not None and time.monotonic() >= task_deadline:
                     raise RuntimeError('Photoshop 等待已过期，未提交请求')
                 if before_publish:before_publish()
+                if trace_group:prepared=time.perf_counter()
                 if modifying:
                     task=None
                     if self.task_history is not None:
@@ -565,6 +657,7 @@ class UxpTransport:
                         task=self.task_history.get(self.task_id)
                     self.pending.begin(request,folder,self.task_id,task=task,
                         require_effect_exit=request.get('command')=='gradient.effect' and version(heartbeat.get('probe_version'))>=(0,3,261))
+                if trace_group:journaled=time.perf_counter()
                 native_exit={'returned':False}
                 if preview is not None:
                     def execution_check():
@@ -572,7 +665,6 @@ class UxpTransport:
                         return bool(current and all(current.get(k)==request[k] for k in ('id','session','operation'))
                                     and self.pending.execution_has_exited(native_exit['returned']))
                     preview.execution_check=execution_check
-                changes=resources.enter_context(PluginDataWatcher(folder))
                 try:
                     if modifying and before_publish:before_publish()
                     if map_diagnostic:
@@ -588,6 +680,9 @@ class UxpTransport:
                         atomic_json(text_request,request)
                     temporary.write_text(encoded,'utf-8')
                     if modifying and self.task_history is not None:self.task_history.check_persistence()
+                    # Arm after staging to avoid consuming our own temporary
+                    # file events, but before a reply can possibly arrive.
+                    changes=resources.enter_context(PluginDataWatcher(folder))
                     publish_request(temporary,folder/'probe-request.json')
                 except Exception:
                     if modifying:self.pending.clear()
@@ -595,6 +690,12 @@ class UxpTransport:
                     if input_path is not None:input_path.unlink(missing_ok=True)
                     if text_request is not None:text_request.unlink(missing_ok=True)
                     raise
+                if trace_group:
+                    published=time.perf_counter()
+                    signals=timeouts=0
+                    max_wait=max_read=0.
+                    scheduled=resources.enter_context(group_receipt_thread()) if payload.get('capture_current') is True else False
+                self.notify_plugin(heartbeat,'!')
                 interactive=operation=='set_label' and (payload.get('command') in ('editStyle','renameLayer','shape.preview','shape.legacy.preview') or payload.get('command')=='layer.frame' and payload.get('frame_preview') is True)
                 started=time.monotonic()
                 response_timeout=self.response_timeout if timeout is None else min(timeout,self.response_timeout)
@@ -610,7 +711,9 @@ class UxpTransport:
                     monitor=self.native_diagnostics=NativeDiagnostics(identity,worker)
                 while deadline is None or time.monotonic()<deadline:
                     try:
+                        if trace_group:reading=time.perf_counter()
                         response=self.pending.read_result(allow_unknown=True) if modifying else json.loads(response_path.read_text('utf-8-sig'))
+                        if trace_group:max_read=max(max_read,time.perf_counter()-reading)
                         if response is not None and response.get('id')==identity and (native_wait is None or native_wait.done()):
                             if smart_copy and (response.get('schema')!=1 or
                                     any(response.get(key)!=request[key] for key in ('session','operation'))):
@@ -633,6 +736,10 @@ class UxpTransport:
                                 if response.get('phase')=='failed' and all(response.get(k)==request[k] for k in ('id','session','operation')):
                                     raise UxpRequestFailed(response.get('error','UXP failed'))
                                 raise RuntimeError(response.get('error','UXP failed'))
+                            if trace_group:
+                                logging.info('Group IPC id=%s preflight_ms=%.2f journal_ms=%.2f publish_ms=%.2f receipt_ms=%.2f signals=%d timeouts=%d scheduled=%d max_wait_ms=%.2f max_read_ms=%.2f',
+                                    identity,(prepared-entered)*1000,(journaled-prepared)*1000,(published-journaled)*1000,
+                                    (time.perf_counter()-published)*1000,signals,timeouts,scheduled,max_wait*1000,max_read*1000)
                             return response
                     except (FileNotFoundError,PermissionError,json.JSONDecodeError):pass
                     if legacy and not native_started:
@@ -700,8 +807,16 @@ class UxpTransport:
                             current=json.loads((folder/'probe-last.json').read_text('utf-8-sig'))
                             if current.get('session')!=request['session']:raise UxpResultUnknown('PS会话已改变，'+operation_name+'结果待核对；不重发')
                         except (OSError,ValueError):pass
-                    remaining=.025 if deadline is None else max(0,deadline-time.monotonic())
-                    changes.wait(min(.025,remaining))
+                    # Only the direct group path has no preview/terminal work
+                    # between notices. Failed Win32 watches fall back to 25 ms.
+                    interval=.064 if trace_group and changes.notifications_active else .025
+                    remaining=interval if deadline is None else max(0,deadline-time.monotonic())
+                    if trace_group:waiting=time.perf_counter()
+                    signalled=changes.wait(min(interval,remaining))
+                    if trace_group:
+                        max_wait=max(max_wait,time.perf_counter()-waiting)
+                        if signalled:signals+=1
+                        else:timeouts+=1
                 if text_read:
                     from .settings import atomic_json
                     atomic_json(folder/('text-read-'+identity+'-unknown.json'),{
@@ -994,6 +1109,7 @@ class UxpBridge(PhotoshopBridge):
             # only publication of this same, not-yet-accepted request; no new
             # ID, request replay, longer expiry or keyboard-hook wait.
             publish_request(temporary,folder/'menu-context-request.json')
+            if isinstance(self.transport,UxpTransport):self.transport.notify_plugin(heartbeat,'?')
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
@@ -1164,13 +1280,13 @@ class UxpBridge(PhotoshopBridge):
             return json.dumps({**response['result'],**({'captured_target':bound} if direct else {})})
         finally:self._uxp_worker_active=False
 
-    def _prepare_direct_caps(self, *, clipboard_session=None):
+    def _prepare_direct_caps(self, *, routing_session=None):
         if self.focus_guard:self.focus_guard()
-        # Smart paste already has its routing session. The transport checks
+        # Smart paste and direct group actions can have a routing session. The transport checks
         # the current host, session and minimum protocol under its lease before
         # creating PendingUxp; capture only supplies a placeholder for that bind.
-        if clipboard_session is not None:
-            session=clipboard_session
+        if routing_session is not None:
+            session=routing_session
         else:
             _,heartbeat=self.transport.menu_binding() if isinstance(self.transport,UxpTransport) else self._observe_transport()
             if version(heartbeat.get('probe_version'))<(0,3,34):return self._capture_target()
@@ -1207,8 +1323,23 @@ class UxpBridge(PhotoshopBridge):
         self._captured_app=target['session']
         return {**self._captured_target,'instance_binding':target['session']}
 
+    def _bind_collapse_target(self,frozen):
+        # A multi-selection snapshot has no active ID. Capture it once and
+        # require the original menu selection, including its group targets.
+        ids=frozen['layer_ids']
+        if len(ids)==1:
+            target=self._bind_menu_target({**frozen,'active_layer_id':ids[0]})
+        else:
+            target=self._capture_target()
+            if any(target.get(k)!=frozen[k] for k in ('session','document_id','layer_ids')):
+                raise TaskCancelled('所选图层已改变，请重新打开菜单')
+        self._captured_target['collapse_group_ids']=list(frozen['collapse_group_ids'])
+        return {**target,'collapse_group_ids':self._captured_target['collapse_group_ids']}
+
     async def execute(self, action, before_dispatch=None, enqueue=False, frozen_target=None, capture_current=False, tool_style=None, inspect_tool=False, style_source=None, prepare_tool=False, cancel_tool=False):
         if action=='document.recent':raise ValueError('请从首页最近预设列表选择尺寸')
+        if action=='collapseGroups' and not capture_current and (not frozen_target or not frozen_target.get('collapse_group_ids')):
+            raise ValueError('折叠所在组需要已确认的图层菜单目标')
         if self.execution_guard:self.execution_guard()
         if prepare_tool and not inspect_tool:raise ValueError('形状预选需要读取当前样式')
         if tool_style is not None or inspect_tool or cancel_tool:
@@ -1234,6 +1365,9 @@ class UxpBridge(PhotoshopBridge):
             # session/document/active selection inside its modal before writes;
             # another capture IPC would only rediscover the same identity.
             frozen={**frozen_target,'layer_ids':list(frozen_target.get('layer_ids',[]))}
+            if action=='collapseGroups':
+                frozen['collapse_group_ids']=list(frozen['collapse_group_ids'])
+                return await self._execute_task(action,before_dispatch,capture=lambda:self._bind_collapse_target(frozen))
             if action in SHAPE_TOOLS:
                 return await self._execute_task(action,before_dispatch,capture=lambda:self._bind_menu_target(frozen,canvas_tool=True))
             if action in DOCUMENT_CREATIONS and frozen_target.get('layer_ids')==[]:
@@ -1241,7 +1375,12 @@ class UxpBridge(PhotoshopBridge):
             binder=self._bind_batch_mask_target if (action in ('shape.pastePaint','pasteStyle') or action in PAINT_CLIPBOARD and action.startswith('shape.paste')) and len(frozen['layer_ids'])>1 else self._bind_menu_target
             return await self._execute_task(action,before_dispatch,capture=lambda:binder(frozen))
         if capture_current and action in DIRECT_CAPS:
-            return await self._execute_task(action,before_dispatch,capture=self._prepare_direct_caps,result_target=self._direct_caps_result_target)
+            capture=self._prepare_direct_caps
+            if action=='collapseGroups':
+                route=self._recent_protocol()
+                if route and route[0]>=(0,3,288):
+                    capture=lambda:self._prepare_direct_caps(routing_session=route[1])
+            return await self._execute_task(action,before_dispatch,capture=capture,result_target=self._direct_caps_result_target)
         return await super().execute(action,before_dispatch,enqueue=False)
 
     async def _execute_fixed_copy(self, action, session, frozen_target, before_dispatch):
@@ -1271,12 +1410,16 @@ class UxpBridge(PhotoshopBridge):
             if reader is not None and not reader.done():reader.add_done_callback(release)
             else:release()
 
-    def clipboard_protocol(self):
+    def _recent_protocol(self):
         # This hint chooses a route only. The live transport still checks the
         # matching session and protocol immediately before publishing anything.
         hint=getattr(self,'_clipboard_protocol_hint',None)
         if hint and 0<=time.monotonic()-hint[0]<.4 and hint[2]:
             return hint[1],hint[2]
+
+    def clipboard_protocol(self):
+        route=self._recent_protocol()
+        if route:return route
         try:
             _, heartbeat = self._observe_transport()
             return version(heartbeat.get('probe_version')), heartbeat.get('session')
@@ -1313,7 +1456,7 @@ class UxpBridge(PhotoshopBridge):
         if self.execution_guard:self.execution_guard()
         if not isinstance(session,str) or not session:raise TaskCancelled('剪贴板会话不可用，未提交粘贴')
         return await self._execute_task('pasteStyle', before_dispatch,
-            capture=lambda:self._prepare_direct_caps(clipboard_session=session),
+            capture=lambda:self._prepare_direct_caps(routing_session=session),
             execute=lambda _:self._execute(SMART_PASTE, before_publish=before_publish),
             result_target=self._direct_caps_result_target)
 
@@ -1470,6 +1613,21 @@ class UxpBridge(PhotoshopBridge):
         except BaseException:
             if proof_frame:proof_frame[0].close()
             raise
+
+    async def execute_dimension(self,target,params,before_dispatch=None):
+        if self.execution_guard:self.execution_guard()
+        def write(_action):
+            if self.focus_guard:self.focus_guard()
+            self.transport.task_id=self._active_task_id;self._uxp_worker_active=True
+            try:
+                response=self.transport.call('set_label',command='dimension.apply',target=self._captured_target,dimension=params)
+                value=validate(response.get('layer_context'),self._captured_app)
+                self.layer_context=value if fresh(value) else unavailable()
+                return json.dumps(response['result'])
+            finally:self._uxp_worker_active=False
+        allow_empty=not target.get('layer_ids')
+        return await self._execute_task('dimension.apply',before_dispatch,
+            capture=lambda:self._bind_menu_target(target,multi_layers=len(target.get('layer_ids',[]))>1,creation=allow_empty),execute=write)
 
     async def execute_text_object(self,target,params,before_dispatch=None,proof_scale=None,proof_history=None,proof_isolated=False,*,in_place_fixture=None,_fixture_guard=None,_migrate_legacy=False,_published_list_control=None,_require_native_list=False,progress=None,table_layout=None):
         from .text_tools import replace_parameters,split_parameters

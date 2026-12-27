@@ -206,6 +206,46 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.bridge.busy)
         return self.bridge.tasks.snapshot()['items'][0]['id']
 
+    async def test_shortcut_group_toggle_requires_new_plugin_and_keeps_source_receipt(self):
+        heartbeat=self.folder/'probe-last.json'
+        meta=json.loads(heartbeat.read_text('utf-8'))
+        heartbeat.write_text(json.dumps(dict(meta,probe_version='0.3.287')))
+        with patch('backend.uxp_bridge.publish_request') as publish:
+            with self.assertRaisesRegex(RuntimeError,'0.3.288'):
+                await self.bridge.execute('collapseGroups',capture_current=True)
+            publish.assert_not_called()
+        heartbeat.write_text(json.dumps(dict(meta,probe_version='0.3.288')))
+        target=dict(session='one',document_id=1,layer_ids=[2],active_layer_id=2)
+        def complete(temporary,destination):
+            publish_request(temporary,destination)
+            self.receipt(captured_target=target,result=dict(command='collapseGroups',verified=True,
+                count=1,group_ids=[5],expanded=False,selected_groups=True))
+        with patch('backend.uxp_bridge.publish_request',side_effect=complete) as publish:
+            done=await self.bridge.execute('collapseGroups',capture_current=True)
+            self.assertIn('折叠并选中',done['message'])
+            self.assertEqual(done['target']['layer_ids'],[2])
+            self.assertFalse((await self.bridge.reconcile_result())['active'])
+            self.assertEqual(publish.call_count,1)
+        self.assertEqual(self.bridge._result_message('collapseGroups','{"expanded":true,"count":2}'),'已展开 2 个图层组')
+        self.assertEqual(self.bridge._result_message('collapseGroups','{"expanded":true,"count":2,"restored_layers":4}'),
+                         '已展开 2 个图层组，恢复选中 4 个图层')
+
+    async def test_menu_collapse_preserves_group_identity_after_success(self):
+        heartbeat=self.folder/'probe-last.json'
+        meta=json.loads(heartbeat.read_text('utf-8'))
+        heartbeat.write_text(json.dumps(dict(meta,probe_version='0.3.286')))
+        target=dict(session='one',document_id=1,layer_ids=[2],active_layer_id=2,collapse_group_ids=[5])
+        def complete(temporary,destination):
+            publish_request(temporary,destination)
+            self.receipt(result=dict(command='collapseGroups',verified=True,count=1,group_ids=[5]))
+        with patch('backend.uxp_bridge.publish_request',side_effect=complete) as publish:
+            await self.bridge.execute('collapseGroups',frozen_target=target)
+            self.assertFalse((await self.bridge.reconcile_result())['active'])
+            self.assertFalse(self.bridge.busy)
+            self.assertFalse(self.bridge.transport.pending.path.exists())
+            self.assertEqual(publish.call_count,1)
+        self.assertEqual(self.bridge.tasks.snapshot()['items'][0]['target']['collapse_group_ids'],[5])
+
     async def test_empty_creation_journal_requires_matching_command_and_document(self):
         target={'session':'one','document_id':12,'active_layer_id':None,'layer_ids':[]}
         heartbeat=self.folder/'probe-last.json'

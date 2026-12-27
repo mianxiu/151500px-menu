@@ -627,7 +627,7 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             rightCancelOwned=true;frameDirty=true;
             return 0;
         }
-        const bool draftMenu=local && menuTools.ownsDraftContext(point);
+        const bool draftMenu=(local && menuTools.ownsDraftContext(point)) || (menuTools.active && menuTools.standaloneDimension);
         if(!draftMenu){
             rightCancelOwned=true;
             // A later Caps release must not commit during asynchronous cancellation.
@@ -681,6 +681,8 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                     at={static_cast<LONG>(x),static_cast<LONG>(y)};
                 }
                 applyMenuOpenFlags(flags,static_cast<LPARAM>(epoch));
+                menuOpenedAt=GetTickCount64();
+                menuSyncPhase.clear();menuSyncMessage.clear();menuSyncRetryable=false;menuSyncRetryBounds={};
                 if(origin!=value.end())holdOrigin=at;
                 if(!clipboard){
                     try{shapeEditor.prepare(value.at("shape"));expandCurrentShapeFill();}
@@ -703,8 +705,9 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 if(resume || (!hoverReturn && !busyWake && (shapeEditor.dirty || holdFinished || busyFeedback)))return FALSE;
                 const auto flags=value.value("flags",uint64_t(0));
                 layerAware=true;layerMask=(flags>>8)&15;layerKind=(flags>>12)&15;
+                menuSyncPhase.clear();menuSyncMessage.clear();menuSyncRetryable=false;menuSyncRetryBounds={};
                 layerBackground=(flags&(1u<<16))!=0;layerCount=(flags>>17)&255;emptyCanvasSelection=(flags&(1ull<<27))!=0;
-                layerLocked=(flags&(1u<<25))!=0;layerCrossParents=(flags&(1u<<26))!=0;quickMask=(flags>>32)&127;
+                layerLocked=(flags&(1u<<25))!=0;layerCrossParents=(flags&(1u<<26))!=0;quickMask=(flags>>32)&255;
                 textSourceLayer=(flags&(1ull<<58))!=0;
                 tableSourceLayer=textSourceLayer && (flags&(1ull<<60))!=0;
                 shapeEditor.prepare(value.at("shape"));hoverTip.reset();tipVisual.reset();renderedHit=pendingHit=-1;pieReady=false;

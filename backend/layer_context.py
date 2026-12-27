@@ -38,6 +38,10 @@ def validate(value,session,now_ms=None):
                               or type(value.get('selection_count')) is not int):
         return unavailable()
     result={**value,'label':LABELS[kind]}
+    groups=result.pop('collapse_group_ids',None)
+    if (kind not in ('none','unknown') and isinstance(groups,list) and 0<len(groups)<=len(ids)
+            and all(type(i) is int and i>0 for i in groups) and groups==sorted(set(groups))):
+        result['collapse_group_ids']=list(groups)
     style=result.pop('style_paint',None)
     invitation=result.pop('gradient_invitation',None)
     if (len(ids)==1 and not value.get('locked') and not value.get('background') and
@@ -86,7 +90,8 @@ def flags(value):
             (int(bool(value.get('locked')))<<25) |
             (int(value.get('same_parent') is False)<<26) |
             (int(empty_canvas_target(value) is not None)<<27) |
-            (value.get('quick_mask',0)<<32) | (int(value.get('text_source') is True)<<58) |
+            (value.get('quick_mask',0)<<32) | (int(bool(value.get('collapse_group_ids')))<<39) |
+            (int(value.get('text_source') is True)<<58) |
             (int(value.get('table_source') is True)<<60))
 
 def require_menu_target(value,name,target):
@@ -112,6 +117,8 @@ def require_menu_target(value,name,target):
             raise TaskCancelled('画布或图层选择已改变，请重新打开菜单')
         return
     if name in CAPS_ACTIONS or name in SHAPE_TOOLS:
+        if name=='collapseGroups' and (not value or not value.get('collapse_group_ids')):
+            raise TaskCancelled('请选择图层组或组内的图层')
         if name=='convertSmartObjectsIndividually' and (not value or value.get('locked') or value.get('background')):
             raise TaskCancelled('请先解锁要逐层转换的图层')
         if name in ('moveDocumentTop','moveDocumentBottom') and (not value or value.get('locked') or value.get('background') or value.get('same_parent') is False):raise TaskCancelled('请先解锁并选择同一父组内的图层')

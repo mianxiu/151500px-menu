@@ -981,7 +981,9 @@ inline void MenuToolsPanel::drawCanvasBackground(ImDrawList& draw,const std::arr
 inline void MenuToolsPanel::requestCanvas(){
     if(pending || revision.empty() || canvasState==CanvasState::stale)return;
     canvasState=CanvasState::waiting;canvasMessage.clear();
-    submit("text.canvas",Json{{"revision",revision},{"background",!standaloneTable && !newText && !multiText}});
+    Json args{{"revision",revision},{"background",!standaloneTable && !standaloneDimension && !newText && !multiText}};
+    if(standaloneDimension && dimensionEditingGroupId>0)args["exclude_group_id"]=dimensionEditingGroupId;
+    submit("text.canvas",std::move(args));
 }
 
 inline bool MenuToolsPanel::draftInCanvas()const{
@@ -997,7 +999,9 @@ inline bool MenuToolsPanel::hasParagraphMetrics()const{
 }
 
 inline bool MenuToolsPanel::ownsDraftContext(POINT screen)const{
-    if(!active || !ready || mode!="typeset" || composingText())return false;
+    if(!active || mode!="typeset")return false;
+    if(standaloneDimension)return true;
+    if(!ready || composingText())return false;
     const ImVec2 point{float(screen.x),float(screen.y)};
     return std::any_of(draftContextAreas.begin(),draftContextAreas.end(),
         [&](const ImRect& area){return area.Contains(point);});

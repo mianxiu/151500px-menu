@@ -2,10 +2,25 @@
 import json,tempfile,time,unittest
 from pathlib import Path
 from unittest.mock import patch
-from backend.uxp_bridge import UxpTransport,UxpBridge
+from backend.uxp_bridge import UxpTransport,UxpBridge,publish_request
 from backend.layer_context import validate
 
 class ObservationCacheTests(unittest.TestCase):
+    def test_observer_wake_is_only_a_hint_after_publication(self):
+        token=self.folder/'observer-wake.txt'
+        for name in ('menu-context-request.json','input-tool-request.json','layer-search-request.json'):
+            temp=self.folder/'request.tmp'
+            temp.write_text('request')
+            previous=token.read_text() if token.exists() else ''
+            publish_request(temp,self.folder/name)
+            self.assertNotEqual(previous,token.read_text())
+            self.assertEqual(len(token.read_text()),16)
+        temp.write_text('fresh')
+        with patch.object(Path,'write_text',side_effect=PermissionError):
+            publish_request(temp,self.folder/name)
+        self.assertEqual((self.folder/name).read_text(),'fresh')
+        self.assertFalse(temp.exists())
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
         self.transport=UxpTransport(self.root/'config.json');self.transport.storage=self.root/'PHSP'
@@ -53,6 +68,59 @@ class ObservationCacheTests(unittest.TestCase):
             self.host('24',session='1796649891400-b')
             with self.assertRaisesRegex(RuntimeError,'会话'):self.transport.menu_binding()
             self.assertEqual(self.transport.menu_binding()[1]['session'],'1796649891400-b')
+
+    def test_heartbeat_gap_cannot_rebind_a_new_session_in_the_same_folder(self):
+        session='1796649891361-a'
+        self.host('24',session=session)
+        with patch('backend.uxp_bridge.single_photoshop_identity',return_value=(31,1796649800000)), \
+             patch('backend.uxp_bridge.photoshop_identity',return_value=(31,1796649800000)):
+            self.transport.menu_binding()
+            fresh={'session':'1796649891400-b','probe_version':'0.3.48','plugin_time_ms':time.time()*1000}
+            with patch('backend.uxp_bridge.read_heartbeat',side_effect=[FileNotFoundError(),fresh]):
+                with self.assertRaisesRegex(RuntimeError,'会话'):self.transport.menu_binding()
+            self.assertIsNone(self.transport.pending.value)
+            self.assertFalse((self.folder/'probe-request.json').exists())
+
+    def test_multi_install_heartbeat_gap_has_one_read_only_recheck(self):
+        session='1796649891361-a'
+        self.host('24',session=session)
+        self.host('25',age=60000)
+        with patch('backend.uxp_bridge.single_photoshop_identity',return_value=(31,1796649800000)), \
+             patch.object(self.transport,'_plugin_folders',wraps=self.transport._plugin_folders) as scans, \
+             patch('backend.uxp_bridge.time.sleep') as pause:
+            self.transport.menu_binding()
+            self.transport.menu_binding()
+            self.assertEqual(scans.call_count,2)
+            pause.assert_not_called()
+            (self.folder/'probe-last.json').unlink()
+            pause.side_effect=lambda _:self.host('24',session=session)
+            self.assertEqual(self.transport.menu_binding()[1]['session'],session)
+            pause.assert_called_once_with(.004)
+            self.assertEqual(scans.call_count,4)
+            self.assertIsNone(self.transport.pending.value)
+            self.assertFalse((self.folder/'probe-request.json').exists())
+
+    def test_multi_install_recheck_rejects_changed_or_unavailable_target(self):
+        session='1796649891361-a'
+        for failure in ('missing','expired','future','session','process','multiple'):
+            with self.subTest(failure=failure), \
+                 patch('backend.uxp_bridge.single_photoshop_identity',return_value=(31,1796649800000)) as pid, \
+                 patch('backend.uxp_bridge.time.sleep') as pause:
+                self.host('24',session=session)
+                self.host('25',age=60000)
+                self.transport.menu_binding()
+                (self.folder/'probe-last.json').unlink()
+                def change(_):
+                    if failure=='missing':return
+                    self.host('24',session='1796649891400-b' if failure=='session' else session,
+                              age={'expired':60000,'future':-60000}.get(failure,0))
+                    if failure=='process':pid.return_value=(31,1796649800001)
+                    if failure=='multiple':self.host('25')
+                pause.side_effect=change
+                with self.assertRaises(RuntimeError):self.transport.menu_binding()
+                pause.assert_called_once_with(.004)
+                self.assertIsNone(self.transport.pending.value)
+                self.assertFalse((self.folder/'probe-request.json').exists())
 
     def test_pid_reuse_or_access_denied_forces_discovery(self):
         self.host('24',session='1796649891361-a')
