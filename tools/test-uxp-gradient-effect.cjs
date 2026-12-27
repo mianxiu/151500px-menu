@@ -20,6 +20,11 @@ for(const key of ['innerShadowMulti','dropShadowMulti']){
     assert.equal(effectPayload({[key]:list})[key],list);
   }
 }
+for(const key of ['solidFillMulti','frameFXMulti']){
+  const slot={enabled:false,present:false};
+  assert.equal(effectPayload({[key]:[slot]})[key],undefined);
+  assert.equal(effectPayload({[key]:[{enabled:false,present:true}]})[key].length,1);
+}
 
 function fixture(historyIds=[88,89,90]) {
   const anchor={id:9,name:'Paint',isBackgroundLayer:false},sibling={id:10};
@@ -836,7 +841,7 @@ async function main() {
   {
     const noRedraw=fixture();
     assert.equal((await noRedraw.labels.observeEffectGradient(noRedraw.target,true)).live_preview,undefined);
-    for(const mode of ['cancel','commit']){
+    for(const multiple of [false,true])for(const mode of ['cancel','commit']){
       const f=fixture();
       const redraws=[];
       f.ps.core.redrawDocument=async opts=>{redraws.push(opts.documentID);f.events.push('redraw');};
@@ -852,13 +857,18 @@ async function main() {
       const basePaint={revision:freshObs.revision,fill:freshObs.gradient,stroke};
       const frame1=edit(freshObs);frame1.options.angle=63;
       const frame2=edit(freshObs);frame2.options.angle=125;
+      const base=freshObs.stack[0];
+      const stack=(gradient,opacity)=>multiple?
+        [{...base,gradient,opacity,mode:'linearBurn'},base,base,{...base,gradient:frame1},base]:
+        [{...base,gradient}];
+      f.flags.roundOverlayOpacity=multiple;
       const packets=[
         {id:'p1',session:'test',token:'tok',seq:1,phase:'preview',lease_until_ms:Date.now()+4000,
-          paint:{revision:freshObs.revision,fill:frame1,stroke,effect_stack:[{...freshObs.stack[0],gradient:frame1}]}},
+          paint:{revision:freshObs.revision,fill:frame1,stroke,effect_stack:stack(frame1,92)}},
         mode==='cancel'
           ? {id:'p1',session:'test',token:'tok',seq:2,phase:'cancel',lease_until_ms:Date.now()+4000,paint:basePaint}
           : {id:'p1',session:'test',token:'tok',seq:2,phase:'commit',lease_until_ms:Date.now()+4000,
-              paint:{revision:freshObs.revision,fill:frame2,stroke,effect_stack:[{...freshObs.stack[0],gradient:frame2}]}}
+              paint:{revision:freshObs.revision,fill:frame2,stroke,effect_stack:stack(frame2,93)}}
       ];
       let idx=0;
       const receipts=[];
@@ -882,11 +892,69 @@ async function main() {
         assert.equal(outcome.cancelled,true);
         assert.equal(outcome.rollback_verified,true);
         assert.deepEqual(f.native(),initial);
+      }else if(multiple){
+        const list=f.native().layerEffects.gradientFillMulti;
+        assert.equal(list.length,5);
+        assert.equal(list[0].opacity._value,93);
+        assert.equal(list[0].mode._value,'linearBurn');
+        assert.equal(list[0].angle._value,125);
+        assert.equal(list[3].angle._value,63);
+        for(const i of [1,2,4])assert.deepEqual(list[i],initial.layerEffects.gradientFill);
+        assert.deepEqual(f.native().layerEffects.dropShadow,initial.layerEffects.dropShadow);
       }else{
         assert.equal(outcome.count,1);
         assert.equal(f.native().layerEffects.gradientFill.angle._value,125);
       }
     }
+  }
+  // PS 23.x / 24.0.x large canvas (3200x2000 @ 33.3% zoom) pure UXP zoom-pulse live preview without .8li filter.
+  {
+    const f=fixture();
+    f.doc.width=3200;f.doc.height=2000;
+    const origBatchPlay=f.ps.action.batchPlay.bind(f.ps.action);
+    let currentZoom=1/3;
+    const matrix=[2.999062792877226,0,0,2.998500749625187,-701.78,-386.8];
+    f.ps.action.batchPlay=async(descriptors,opts={})=>{
+      const hasZoom=descriptors.some(d=>d._obj==='get' && d._target?.[0]?._property==='zoom');
+      if(!hasZoom)return origBatchPlay(descriptors,opts);
+      const out=[];
+      for(const d of descriptors){
+        if(d._obj==='set' && d._target?.[0]?._property==='zoom'){
+          currentZoom=d.to.zoom._value;out.push({});
+        }else if(d._obj==='get' && d._target?.[0]?._property==='viewTransform'){
+          out.push({viewTransform:matrix});
+        }else if(d._obj==='get' && d._target?.[0]?._property==='zoom'){
+          out.push({zoom:unit('percentUnit',currentZoom)});
+        }else if(d._obj==='set' && d._target?.[0]?._property==='layerEffects'){
+          out.push(...await origBatchPlay([d],opts));
+        }else{
+          throw Error('Unexpected descriptor in pure pulse mode: '+JSON.stringify(d));
+        }
+      }
+      return out;
+    };
+    const labels=createLabels(f.ps,'test',{legacyPreview:true,nativeGradientView:true});
+    const obs=await labels.observeEffectGradient(f.target,true);
+    const stroke={kind:'solid',enabled:false,width:0,rgb:[0,0,0]};
+    const basePaint={revision:obs.revision,fill:obs.gradient,stroke};
+    const frame1=edit(obs);frame1.options.angle=52.5;
+    const packets=[
+      {id:'p-big',session:'test',token:'tok',seq:1,phase:'preview',lease_until_ms:Date.now()+4000,
+        paint:{revision:obs.revision,fill:frame1,stroke,effect_stack:[{...obs.stack[0],gradient:frame1}]}},
+      {id:'p-big',session:'test',token:'tok',seq:2,phase:'cancel',lease_until_ms:Date.now()+4000,paint:basePaint}
+    ];
+    let idx=0;const receipts=[];
+    const io={gradientView:true,gradientViewPulse:true,gradientViewExtended:true,
+      read:async()=>packets[Math.min(idx++,packets.length-1)],
+      applied:async v=>{receipts.push(v);}};
+    const outcome=await labels.setLabel({command:'shape.preview',id:'p-big',session:'test',token:'tok',
+      target:f.target,expires_at_ms:Date.now()+5000,paint:basePaint,effect_index:0,effect_stack_v1:true,
+      gradient_view_v1:true,gradient_view_pulse_v1:true,gradient_view_extended_v1:true},io);
+    assert.equal(outcome.verified,true);
+    assert.equal(outcome.rollback_verified,true);
+    assert.equal(receipts.length,1);
+    assert.equal(receipts[0].redraw_method,'uxp.zoomPulse');
+    assert.ok(Math.abs(currentZoom-1/3)<1e-6);
   }
   console.log('UXP gradient overlay fixed target, protected style, single history and rollback passed');
 }

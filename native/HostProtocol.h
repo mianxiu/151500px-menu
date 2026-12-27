@@ -76,6 +76,7 @@ static void acceptGradientWindowEvent(const Json& event,const std::string& type)
             }
         }
         gradientPanel.open(event);
+        gradientCanvasDegraded=false;
         gradientFocusRecovery={};
         if(gradientOwner.hwnd && !SetPropW(window,GradientNavigation::ownerProperty,gradientOwner.hwnd)){
             if(map)mapOpenFailed("owner property");
@@ -220,6 +221,7 @@ static void acceptGradientWindowEvent(const Json& event,const std::string& type)
                 }
             }
             gradientPanel.overlay=true;
+            gradientCanvasDegraded=false;
             if(!SetPropW(window,GradientNavigation::imageProperty,updated.image)){
                 cancelGradientEditor();return;
             }
@@ -239,9 +241,42 @@ static void acceptGradientWindowEvent(const Json& event,const std::string& type)
                 gradientPanel.message="等待 Photoshop 更新画布位置";
             }else if(gradientPanel.overlay){
                 gradientRefreshAt=0;
-                gradientPanel.message="画布位置暂不可用，请操作画布重试或按 Esc 退出";
+                gradientCanvasDegraded=true;
+                gradientViewDirty=false;
+                gradientPanel.message="画布控制柄暂不可用，可直接在下方编辑渐变";
             }else{
-                failGradientOverlay(event.value("message",std::string("当前画布窗口无法安全对齐")));
+                // Fall back to bottom panel-only editing anchored to Photoshop's
+                // main window instead of aborting the whole gradient editor.
+                RECT ownerBounds{},current{};
+                const bool haveOwner=gradientOwner.hwnd && GetWindowRect(gradientOwner.hwnd,&ownerBounds) &&
+                    GetWindowRect(window,&current);
+                bool dockedFallback=false;
+                if(haveOwner){
+                    const UINT dpi=std::lround(96*ImGui_ImplWin32_GetDpiScaleForHwnd(gradientOwner.hwnd));
+                    const auto work=gradientWorkArea(ownerBounds);
+                    auto next=GradientPanel::dockBounds(ownerBounds,dpi,work,!gradientPanel.overlayStack.empty());
+                    if(gradientDockMoved)positionGradientDock(next,{current.left,current.top},work);
+                    if(next.left>=work.left && next.top>=work.top && next.right<=work.right && next.bottom<=work.bottom){
+                        gradientLoadingEpoch=0;
+                        gradientCanvasDegraded=true;
+                        gradientViewDirty=false;
+                        gradientGeometryCheck=false;
+                        gradientDockRegion=-1;
+                        const bool resize=current.right-current.left!=next.right-next.left || current.bottom-current.top!=next.bottom-next.top;
+                        if(resize){gradientFramePresented=false;setOpacity(0.f);}
+                        if(updateGradientDockRegion(false) &&
+                            SetWindowPos(window,HWND_TOP,next.left,next.top,next.right-next.left,next.bottom-next.top,
+                                SWP_NOACTIVATE|(resize?0:SWP_NOSIZE))){
+                            gradientPanel.overlay=true;
+                            gradientCanvas.hide();
+                            gradientPanel.message="画布控制柄暂不可用，可直接在下方编辑渐变";
+                            dockedFallback=true;
+                        }
+                    }
+                }
+                if(!dockedFallback){
+                    failGradientOverlay(event.value("message",std::string("当前画布窗口无法安全对齐")));
+                }
             }
         }
     }

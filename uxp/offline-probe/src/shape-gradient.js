@@ -1,7 +1,7 @@
 const {implicitShapeStroke,readLayerEffects,effectPayload}=require('./core.js');
 const {nativeSelectionProperty}=require('./layer-context.js');
 
-function createShapePaint(ps,session,capture,selectionContext,legacyPreview=false) {
+function createShapePaint(ps,session,capture,selectionContext,legacyPreview=false,hostVersion) {
   const batchMasks=createBatchMasks(ps,session,capture,selectionContext,legacyPreview);
   let cache=null,serial=0,catalog=[],catalogAt=0,catalogInfo={};
   const revisionByKey=new Map();
@@ -211,27 +211,46 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         old.transparency || [0,4096].map(location=>({_obj:'transferSpec',opacity:{_unit:'percentUnit',_value:100},location,midpoint:50}))};
     return next;
   }
-  function samePaint(actual,wanted) {
-    if(!actual || actual.kind!==wanted.kind || actual.enabled!==wanted.enabled)return false;
+  function paintMismatch(actual,wanted) {
+    if(!actual)return 'missing';
+    if(actual.kind!==wanted.kind)return 'kind:'+actual.kind+'!='+wanted.kind;
+    if(actual.enabled!==wanted.enabled)return 'enabled:'+actual.enabled+'!='+wanted.enabled;
     const close=(a,b)=>a.length===b.length && a.every((v,i)=>Math.abs(v-b[i])<=1);
     const sameColor=(a,b)=>a.native || b.native?a.native?.model===b.native?.model && !!a.native && !!b.native && a.native.values.length===b.native.values.length && a.native.values.every((v,i)=>Math.abs(v-b.native.values[i])<=.01):close(a.rgb,b.rgb);
-    if(actual.kind==='solid')return sameColor(actual,wanted);
-    if(actual.kind==='pattern')return actual.name===wanted.name;
-    if(wanted.options && (!actual.options || Object.entries(wanted.options).some(([k,v])=>{
-      const read=actual.options[k];
-      if(typeof v!=='number')return read!==v;
-      if(typeof read!=='number' || !Number.isFinite(read))return true;
-      const distance=Math.abs(read-v);
-      if(k==='angle')return Math.min(distance%360,360-distance%360)>.0001;
-      return distance>.01;
-    })))return false;
-    if(wanted.opacity_stops && (!actual.opacity_stops || actual.opacity_stops.length!==wanted.opacity_stops.length || actual.opacity_stops.some((s,i)=>{
-      const other=wanted.opacity_stops[i],quantized=Math.round(other.opacity*255/100)*100/255;
-      return s.location!==other.location || Math.min(Math.abs(s.opacity-other.opacity),Math.abs(s.opacity-quantized))>.01 || s.midpoint!==(other.midpoint ?? 50);
-    })))return false;
-    return (wanted.method===undefined || actual.method===wanted.method) && actual.stops.length===wanted.stops.length && actual.stops.every((s,i)=>{
-      const other=wanted.stops[i];return s.location===other.location && sameColor(s,other) && (other.midpoint===undefined || s.midpoint===other.midpoint) && (other.source===undefined || s.source===other.source);
-    });
+    if(actual.kind==='solid')return sameColor(actual,wanted)?'':'solid.color';
+    if(actual.kind==='pattern')return actual.name===wanted.name?'':'pattern.name';
+    if(wanted.options){
+      if(!actual.options)return 'options.missing';
+      for(const [k,v] of Object.entries(wanted.options)){
+        const read=actual.options[k];
+        if(typeof v!=='number'){if(read!==v)return 'options.'+k+':'+read+'!='+v;}
+        else if(typeof read!=='number' || !Number.isFinite(read))return 'options.'+k+':invalid';
+        else {
+          const distance=Math.abs(read-v);
+          if(k==='angle'?Math.min(distance%360,360-distance%360)>.0001:distance>.01)
+            return 'options.'+k+':'+read+'!='+v;
+        }
+      }
+    }
+    if(wanted.opacity_stops){
+      if(!actual.opacity_stops || actual.opacity_stops.length!==wanted.opacity_stops.length)return 'opacity_stops.length';
+      for(let i=0;i<actual.opacity_stops.length;i++){
+        const s=actual.opacity_stops[i],other=wanted.opacity_stops[i],quantized=Math.round(other.opacity*255/100)*100/255;
+        if(s.location!==other.location || Math.min(Math.abs(s.opacity-other.opacity),Math.abs(s.opacity-quantized))>.01 || s.midpoint!==(other.midpoint ?? 50))
+          return 'opacity_stops['+i+']';
+      }
+    }
+    if(wanted.method!==undefined && actual.method!==wanted.method)return 'method:'+actual.method+'!='+wanted.method;
+    if(actual.stops.length!==wanted.stops.length)return 'stops.length';
+    for(let i=0;i<actual.stops.length;i++){
+      const s=actual.stops[i],other=wanted.stops[i];
+      if(s.location!==other.location || !sameColor(s,other) || (other.midpoint!==undefined && s.midpoint!==other.midpoint) || (other.source!==undefined && s.source!==other.source))
+        return 'stops['+i+']';
+    }
+    return '';
+  }
+  function samePaint(actual,wanted) {
+    return !paintMismatch(actual,wanted);
   }
   // Gradient Overlay owns its own gradient inside layerEffects. Only the
   // editable paint fields cross the editor boundary, never the style object.
@@ -319,7 +338,8 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     if(effect?._obj!=='gradientFill')return reject('gradient_fill_class');
     if(effect.enabled!==true || effect.present===false)return reject('gradient_fill_inactive');
     if(effect.gradient?._obj!=='gradientClassEvent')return reject('gradient_class');
-    if(effect.gradient.gradientForm?._value!=='customStops')return reject('gradient_form');
+    const form=effect.gradient.gradientForm?._value;
+    if(form!==undefined && form!=='customStops')return reject('gradient_form');
     let stage='units';
     try {
       if(!hasUnit(effect.angle,'angleUnit'))return reject('angle_unit');
@@ -562,6 +582,9 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
            slot.transferSpec?.name==='Linear' && slot.transferSpec._obj==='shapeCurveType' &&
            Object.keys(slot.transferSpec).length===2)delete view[multi];
       }
+    }
+    for(const multi of ['solidFillMulti','frameFXMulti']){
+      if(placeholder(view[multi]))delete view[multi];
     }
     return valueKey(view);
   }
@@ -960,8 +983,10 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
   async function applyEffect(request,reportWriteMismatch,io=null) {
     const preview=request.command==='shape.preview',expected=request.target;
     const redrawMode=preview && !request.gradient_view_v1 && typeof ps.core.redrawDocument==='function';
+    const pulseMode=preview && request.gradient_view_v1===true && request.gradient_view_pulse_v1===true &&
+      legacyPreview && io?.gradientViewPulse===true && typeof ps.core.redrawDocument!=='function';
     if(preview && (request.paint.mask || !io ||
-       (!redrawMode && (!legacyPreview || !io?.gradientView || request.gradient_view_v1!==true ||
+       (!redrawMode && !pulseMode && (!legacyPreview || !io?.gradientView || request.gradient_view_v1!==true ||
         typeof ps.core.redrawDocument==='function'))))throw Error('叠加渐变预览能力未确认');
     const value=preview?{revision:request.paint.revision,gradient:request.paint.fill,index:request.effect_index}:request.effect_gradient;
     const index=value?.index===undefined?0:value.index;
@@ -984,7 +1009,10 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         cached.signature!==before.signature || cached.target!==valueKey(expected))throw Error('叠加渐变已改变，请重新打开编辑器');
       if(!current())throw Error('叠加渐变请求已取消或过期');
       const identity={documentID:expected.document_id,layerID:expected.active_layer_id};
-      const refreshView=preview && !redrawMode?gradientView(identity):null;
+      const refreshView=preview && !redrawMode?gradientView(identity,{
+        useFilter:!pulseMode,
+        extendedEnvelope:request.gradient_view_extended_v1===true && io?.gradientViewExtended===true
+      }):null;
       if(refreshView)await refreshView();
       const beforePath=effectHistoryPath(before.doc);
       if(beforePath.active!==before.history)throw Error('叠加渐变历史已改变，请重新打开编辑器');
@@ -1063,7 +1091,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           if(refreshView)receipt=await refreshView(write,nav);
           else {
             const commands=Array.isArray(write)?write:[write];
-            const replies=await ps.action.batchPlay(commands,{});
+            const replies=await ps.action.batchPlay(commands,preview?{immediateRedraw:true}:{});
             if(replies?.length!==commands.length)throw Error('Photoshop 未确认叠加渐变写入');
             for(const reply of replies)if(!reply || reply._obj==='error')
               throw Error(reply?.message || 'Photoshop 未确认叠加渐变写入');
@@ -1185,10 +1213,11 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
   }
   // The synchronous Actions descriptor is the receipt, not a queue acknowledgement.
   // A failed call unwinds the same modal transaction. Never replay a paint.
-  function gradientView(identity) {
+  function gradientView(identity,{useFilter=true,extendedEnvelope=false}={}) {
     // PS 24.0.1: authenticate this exact native module/target once. Re-entering
     // the plugin on every frame makes Photoshop drain its event queue twice.
     const token=1+Math.floor(Math.random()*1000000000);
+    const minZoom=extendedEnvelope?.005:.5,maxZoom=extendedEnvelope?128:4;
     const get=k=>({_obj:'get',_target:[{_property:k},{_ref:'document',_id:identity.documentID}]});
     const set=(k,to)=>({_obj:'set',_target:[{_ref:'property',_property:k},
       {_ref:'document',_enum:'ordinal',_value:'targetEnum'}],to,_options:{dialogOptions:'dontDisplay'}});
@@ -1254,11 +1283,13 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     // after a native rotation. Check each pulse AND cap total displacement
     // from the last gesture at one quarter of a logical display pixel.
     function unchangedView(m){
-      if(m.slice(0,4).some((n,i)=>Math.abs(n-baseline[i])>1e-6))return false;
+      const linTol=extendedEnvelope?1e-4:1e-6;
+      if(m.slice(0,4).some((n,i)=>Math.abs(n-baseline[i])>linTol))return false;
       const dx=Math.abs(m[4]-baseline[4]),dy=Math.abs(m[5]-baseline[5]);
-      if(baseline[1]===0 && baseline[0]>0)return Math.max(dx,dy)<=1e-6;
-      return Math.hypot(m[4]-lastView[4],m[5]-lastView[5])<=.001 &&
-        Math.hypot(dx,dy)<=.25*Math.hypot(baseline[0],baseline[1]);
+      if(!extendedEnvelope && baseline[1]===0 && baseline[0]>0)return Math.max(dx,dy)<=1e-6;
+      const scale=Math.hypot(baseline[0],baseline[1]);
+      return Math.hypot(m[4]-lastView[4],m[5]-lastView[5])<=(extendedEnvelope?Math.max(.01,.1*scale):.001) &&
+        Math.hypot(dx,dy)<=(extendedEnvelope?Math.max(.01,.5*scale):.25*scale);
     }
     async function singleViewRotation(){
       if(ps.app.currentTool?.id!=='rotateTool')return false;
@@ -1292,7 +1323,9 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         }
         if(!singleTarget(ps.app.activeDocument,ps.app.activeDocument.activeLayers[0],identity))invalid();
       }
-      if(first)ops.push({_obj:'$MxPV',...expected,_options:{dialogOptions:'dontDisplay'}});
+      if(first){
+        if(useFilter)ops.push({_obj:'$MxPV',...expected,_options:{dialogOptions:'dontDisplay'}});
+      }
       else {
         if(Array.isArray(command))ops.push(...command);
         else if(command)ops.push(command);
@@ -1308,10 +1341,10 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
               {_obj:'select',_target:[{_ref:'menuItemClass',_enum:'menuItemType',_value:'fitLayersOnScreen'}],
                _options:{dialogOptions:'dontDisplay'}},get('zoom')],{continueOnError:true});
             if(fitted?.zoom && hasUnit(fitted.zoom,'percentUnit'))
-              wanted=Math.max(.5,Math.min(4,fitted.zoom._value));
+              wanted=Math.max(minZoom,Math.min(maxZoom,fitted.zoom._value));
           }else if(nav.zoom){
             const factor=nav.end && Math.abs(nav.dx)<3?2:2**(nav.dx/(140*nav.dpi));
-            wanted=Math.max(.5,Math.min(4,gesture.ratio*factor));
+            wanted=Math.max(minZoom,Math.min(maxZoom,gesture.ratio*factor));
           }else{
             // PS center is a distance in the zoomed view, not a document pixel.
             // Samples are absolute offsets from mouse-down and may be coalesced.
@@ -1338,8 +1371,9 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           const doc=ps.app.activeDocument;
           const span=Math.max(doc.width,doc.height);
           const step=baseline[1]===0 && baseline[2]===0 && span>=1 && Number.isFinite(span)?
-            Math.max(.0001,1.01/span):.0001;
-          ops.push(zoom(wanted+(wanted+step>4?-step:step)),zoom(wanted));
+            Math.max(.0001,Math.min(extendedEnvelope?wanted*.01:1,1.01/span)):
+            (extendedEnvelope?Math.max(.0001,wanted*.001):.0001);
+          ops.push(zoom(wanted+(wanted+step>maxZoom?-step:step)),zoom(wanted));
         }
       }
       // Keep the write, view pulse and fresh layer properties in one host
@@ -1350,22 +1384,28 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       const reply=await ps.action.batchPlay(ops,first?{}:{immediateRedraw:true,continueOnError:!Array.isArray(command)});
       if(reply.length!==ops.length || reply.some(r=>!r || r._obj==='error'))invalid();
       const ack=reply[0],matrix=reply[reply.length-2].viewTransform,z=reply[reply.length-1].zoom;
-      if(first && (ack.pxViewVersion!==1 || ack.pxViewReceipt!==seq || !Object.keys(expected).every(k=>ack[k]===expected[k])))invalid();
+      if(first && useFilter && (ack.pxViewVersion!==1 || ack.pxViewReceipt!==seq || !Object.keys(expected).every(k=>ack[k]===expected[k])))invalid();
       if(!Array.isArray(matrix) || matrix.length!==6 || !matrix.every(Number.isFinite) ||
-         !z || !hasUnit(z,'percentUnit') || z._value<.5 || z._value>4)invalid();
-      const standard=validAxes(matrix) && (first?initialAxes(matrix):matchesScale(axes(matrix),z._value));
-      const rounded=standard?0:roundedScale(matrix,z._value);
-      if(!standard && !rounded)invalid();
-      if(!first && (Math.abs(z._value-wanted)>1e-6 ||
+         !z || !hasUnit(z,'percentUnit') || z._value<minZoom || z._value>maxZoom)invalid();
+      let rounded=0;
+      if(extendedEnvelope){
+        if(matrix[0]*matrix[3]-matrix[1]*matrix[2]<=0)invalid();
+      }else{
+        const standard=validAxes(matrix) && (first?initialAxes(matrix):matchesScale(axes(matrix),z._value));
+        rounded=standard?0:roundedScale(matrix,z._value);
+        if(!standard && !rounded)invalid();
+      }
+      const zoomTol=extendedEnvelope?Math.max(1e-5,wanted*1e-5):1e-6;
+      if(!first && (Math.abs(z._value-wanted)>zoomTol ||
           !rotation &&
-          (Math.abs(matrix[2]*baseline[0]-matrix[0]*baseline[2])>1e-5 || matrix[0]*baseline[0]+matrix[2]*baseline[2]<=0) ||
+          (Math.abs(matrix[2]*baseline[0]-matrix[0]*baseline[2])>(extendedEnvelope?1e-3:1e-5) || matrix[0]*baseline[0]+matrix[2]*baseline[2]<=0) ||
           !nav && !unchangedView(matrix)))invalid();
       if(readback)readback.push(...reply.slice(readStart,-2));
       if(first)unit=rounded || Math.hypot(matrix[0],matrix[1])*z._value;
       if(first || nav)baseline=matrix;
       lastView=matrix;
       ratio=z._value;
-      return {redraw_method:'8li.MxPV',refresh_path:'batch',redraw_ms:Date.now()-started,view_sequence:seq,matrix,
+      return {redraw_method:useFilter?'8li.MxPV':'uxp.zoomPulse',refresh_path:'batch',redraw_ms:Date.now()-started,view_sequence:seq,matrix,
         ...(ready?{rotate_ready:ready}:{})};
     }
     refresh.releaseRotation=releaseRotation;
@@ -1533,8 +1573,11 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     const solidView=request.shape_view_v1===true && !params.mask_batch &&
       paints.every(v=>['none','solid'].includes(v.kind) && !v.native) &&
       paints.some(v=>v.kind==='solid' && Array.isArray(v.rgb));
-    const syncView=preview && legacyPreview && previewIO?.gradientView===true && request.gradient_view_v1===true &&
+    const pulseView=preview && legacyPreview && request.gradient_view_v1===true &&
+      request.gradient_view_pulse_v1===true && previewIO?.gradientViewPulse===true &&
       typeof ps.core.redrawDocument!=='function' && (solidView || paints.some(v=>v.kind==='gradient'));
+    const syncView=pulseView || (preview && legacyPreview && previewIO?.gradientView===true && request.gradient_view_v1===true &&
+      typeof ps.core.redrawDocument!=='function' && (solidView || paints.some(v=>v.kind==='gradient')));
     if(preview && !syncView && typeof ps.core.redrawDocument!=='function')
       throw Error('当前会话缺少可用的画布重绘接口，无法实时预览，已保留本地草稿');
     const stage=async name=>{if(previewIO?.stage)await previewIO.stage(name);};
@@ -1574,6 +1617,13 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       let appliedRawKey=rawKey(original);
       const preparePaint=()=>{
         const key=valueKey;
+        // Both UXP setters truncate vector fill angles on 23.3.1. Normalize
+        // before writing, so preview and commit can require exact readback.
+        const requested=params.fill.kind==='gradient' && params.fill.options?.angle;
+        if(hostVersion==='23.3.1' && before.vector && Number.isFinite(requested) && !Number.isInteger(requested)){
+          const angle=Math.sign(requested)*Math.round(Math.abs(requested));
+          params={...params,fill:{...params.fill,options:{...params.fill.options,angle}}};
+        }
         const fillChanged=key(params.fill)!==key(appliedPaint.fill),strokeChanged=key(params.stroke)!==key(appliedPaint.stroke);
         const paintChanged=fillChanged || strokeChanged;
         // PS 23 truncates a fractional angle inside shapeStyle.fillContents.
@@ -1670,8 +1720,8 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
             observedRaw=cache?.raw;
           }
           if(!target() || !actual.available || actual.vector!==before.vector)throw Error('形状预览目标或矢量属性读回不符');
-          if(!samePaint(actual.fill,params.fill))throw Error('填充预览颜色或参数读回不符');
-          if(!strokeMatches(actual.stroke))throw Error('描边预览颜色或参数读回不符');
+          if(!samePaint(actual.fill,params.fill))throw Error('填充预览颜色或参数读回不符（'+paintMismatch(actual.fill,params.fill)+'）');
+          if(!strokeMatches(actual.stroke))throw Error('描边预览颜色或参数读回不符（'+paintMismatch(actual.stroke,params.stroke)+'）');
           if(Math.abs(actual.stroke.width-params.stroke.width)>.01)throw Error('描边预览宽度读回不符');
           appliedPaint=clone(params);liveColors=actual;appliedRaw=observedRaw;appliedRawKey=rawKey(appliedRaw);paintTouched=true;
         }
@@ -1679,7 +1729,10 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       };
       if(context.isCancelled || Date.now()>request.expires_at_ms)throw Error('Cancelled or expired');
       if(syncView){
-        const refreshView=gradientView(identity);
+        const refreshView=gradientView(identity,{
+          useFilter:!pulseView,
+          extendedEnvelope:request.gradient_view_extended_v1===true && previewIO?.gradientViewExtended===true
+        });
         await refreshView();
         if(context.isCancelled || !target() || Date.now()>request.expires_at_ms)throw Error('Preview target changed');
         previewIO={...previewIO,refreshView};

@@ -43,12 +43,13 @@ static void positionGradientDock(RECT& frame,POINT point,RECT work){
     const LONG y=std::clamp(point.y,work.top,std::max(work.top,work.bottom-(frame.bottom-frame.top)));
     OffsetRect(&frame,x-frame.left,y-frame.top);
 }
+static bool gradientCanvasDegraded=false;
 static bool updateGradientDockRegion(bool hide){
     const int visible=hide?0:gradientLoadingEpoch?1:2;
     if(gradientDockRegion==visible)return true;
     RECT client{};
     if(!GetClientRect(window,&client))return false;
-    const UINT dpi=std::lround(96*(gradientLoadingEpoch || gradientPanel.mapMode()?
+    const UINT dpi=std::lround(96*(gradientLoadingEpoch || gradientPanel.mapMode() || gradientCanvasDegraded?
         ImGui_ImplWin32_GetDpiScaleForHwnd(window):gradientCanvas.view.dpi));
     const RECT bottom=hide?RECT{}:GradientPanel::dockTimeline(client,dpi,visible==1);
     HRGN region=CreateRectRgnIndirect(&bottom);
@@ -365,7 +366,7 @@ static struct GradientOwner {
             }
         }
         previousForeground=front;
-        if(!hidden && gradientPanel.overlay){
+        if(!hidden && gradientPanel.overlay && !gradientCanvasDegraded){
             const bool current=gradientCanvas.view.current();
             if(gradientGeometryCheck && current){
                 gradientGeometryCheck=gradientViewDirty=false;

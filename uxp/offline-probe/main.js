@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.307';
+const probeVersion = '0.3.308';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -304,7 +304,7 @@ async function readCommand(folder) {
     }
     const move=command.operation==='set_label' && command.command==='layer.moveToTarget' ||
       command.operation==='inspect' && command.layer_move!==undefined;
-    const largeGradient=command.operation==='set_label' && ['gradient.pasteLayers','gradient.effect'].includes(command.command);
+    const largeGradient=command.operation==='set_label' && ['gradient.pasteLayers','gradient.effect','shape.paint','shape.preview','shape.legacy.preview'].includes(command.command);
     const limit=move?32768:largeGradient?16384:4096;
     if(raw.length>limit)return null;
     if(command.token!==token || command.session && command.session!==session ||
@@ -1255,6 +1255,8 @@ async function probe(reason) {
         (request.command==='shape.preview'||request.command==='layer.frame'&&request.frame_preview===true)?{
           stage:async(name,seq)=>{await executionStage(name,seq);const stage=progressStage(name);if(stage)await previewProgress(stage,0,0,seq);},
           gradientView:request.gradient_view_v1===true && nativeGradientView,
+          gradientViewPulse:request.gradient_view_pulse_v1===true && nativeGradientView,
+          gradientViewExtended:request.gradient_view_extended_v1===true && nativeGradientView,
           reportEffectWriteMismatch:diagnostic=>{response.effect_write_diagnostic=diagnostic;},
           progress:previewProgress,
           read:boundedPreviewRead(async()=>{

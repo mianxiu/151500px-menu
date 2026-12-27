@@ -27,7 +27,7 @@ module.exports = function createLabels(ps, session, options={}) {
   // current identity/count/locks; this never supplies target capabilities.
   const nativePlan={total:null,single:true};
   const caps=createCapsActions(ps,session,capture,selectionContext,capsTree,captureSelection,nativeSelection,clipboardLayerWritable);
-  const shapePaint=createShapePaint(ps,session,capture,selectionContext,options.legacyPreview===true);
+  const shapePaint=createShapePaint(ps,session,capture,selectionContext,options.legacyPreview===true,options.hostVersion);
   const gradientMap=createShapePaint.gradientMap.create(ps,session,options.hostVersion);
   const captureSingleFill=!nativeSelection?capture:null;
   const paintClipboard=createPaintClipboard(ps,session,captureSelection,selectionContext,creationTree,shapePaint,captureSingleFill);

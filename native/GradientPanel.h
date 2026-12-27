@@ -283,7 +283,7 @@ struct GradientPanel {
     Json* embeddedPaint=nullptr;
     std::string phase,message;
     bool live=false,pending=false,dirty=false,released=false,terminal=false,dismissRequested=false;
-    bool unflushed=false;
+    bool unflushed=false,wholeFillAngle=false;
     bool overlay=false,viewWaiting=false,showParameters=false;
     int channel=0,cursor=end/2,anchorLane=-1,anchorIndex=-1,activeLane=1;
     int primaryColor=-1;
@@ -306,7 +306,17 @@ struct GradientPanel {
     void showNotice(std::string text){noticeText=std::move(text);noticeUntil=GetTickCount64()+1800;}
     bool refreshBar=true;
     uint64_t paintRevision=1;
-    void paintChanged(bool ramp=true){++paintRevision;dirty=true;refreshBar|=ramp;historyDirty=true;}
+    void paintChanged(bool ramp=true){
+        // The canvas handles, pasted gradients and channel swaps also edit this value.
+        if(wholeFillAngle && !embeddedPaint && draft.contains("fill")){
+            auto& fill=draft.at("fill");
+            if(fill.value("kind","")=="gradient" && fill.contains("options") && fill.at("options").contains("angle")){
+                auto& angle=fill.at("options").at("angle");
+                if(angle.is_number())angle=std::lround(angle.get<double>());
+            }
+        }
+        ++paintRevision;dirty=true;refreshBar|=ramp;historyDirty=true;
+    }
     float barStart=-1,barSpan=0;
     bool barReverse=false;
     std::array<ImU32,129> barColors{};
@@ -397,6 +407,7 @@ struct GradientPanel {
     }
     void open(const Json& state){
         draft=state.at("draft");live=state.value("live",false);
+        wholeFillAngle=state.value("whole_fill_angle",false);
         overlays=state.value("overlays",Json::array());overlayIndex=state.value("overlay_index",0);
         multiEdit=state.value("multi_edit",false);
         canReorder=multiEdit && state.value("can_reorder",false);
@@ -1435,10 +1446,12 @@ struct GradientPanel {
         auto& option=paint()["options"][key];double value=option;
         ImGui::PushID(label);
         if(label[0]!='#')MenuControls::fieldLabel(label,ImGui::CalcTextSize("起始角度").x+menuDenseGap*scale);
-        if(MenuControls::number("##value",value,width*scale,step,low,high,format)){
+        const bool whole=wholeFillAngle && !embeddedPaint && !channel && std::strcmp(key,"angle")==0;
+        if(MenuControls::number("##value",value,width*scale,whole?1.f:step,low,high,whole?"%.0f°":format)){
             if(std::strcmp(key,"angle")==0)value=editedAngle(value);
             if(value!=option){option=value;paintChanged(false);}
         }
+        if(whole && ImGui::IsItemHovered())ImGui::SetTooltip("Photoshop 2022 形状填充按整度预览和保存");
         ImGui::PopID();
     }
     template<size_t N> void choice(const char* label,Json& value,const char* const (&keys)[N],const char* const (&names)[N]){

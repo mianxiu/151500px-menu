@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const create=require('../uxp/offline-probe/labels.js');
 const copy=v=>JSON.parse(JSON.stringify(v));
-async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalFields=false,legacyPreview=false,viewFault=''){
+async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalFields=false,legacyPreview=false,viewFault='',hostVersion,projectAngle){
  const layer={id:30,kind:'solid',parent:null,vectorMaskFeather:0,vectorMaskDensity:100};
  let siblingReads=0,catalogReads=0;
  let fitted=false;
@@ -119,6 +119,11 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
    case 'layerKind':return {layerKind:4};case 'hasVectorMask':return {hasVectorMask:!ordinary};
    case 'adjustment':
      if(viewFault==='fractional-angle' && sets)fill=Object.fromEntries(Object.entries(fill).reverse());
+     if(projectAngle && sets && fill.angle){
+       const observed=copy(fill);
+       projectAngle(observed);
+       return {adjustment:[observed]};
+     }
      return {adjustment:[options.immediateRedraw && viewFault==='wrong-paint'?null:copy(fill)]};case 'AGMStrokeStyleInfo':return {AGMStrokeStyleInfo:copy(stroke)};
    case 'presetManager':catalogReads++;return {presetManager:[]};default:throw Error('Unexpected descriptor');
   }
@@ -138,7 +143,7 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
   if(redrawBlock)await redrawBlock;
   if(failRedraw)throw Error('刷新 unavailable');return .01;
  };
- const rawApi=create(ps,'session',{legacyPreview});
+ const rawApi=create(ps,'session',{legacyPreview,hostVersion});
  const api=rawApi;
  const target=await api.capture();
  const data=await api.observeShape(api.selectionContext(),true,null,null,viewFault==='fractional-angle');
@@ -157,6 +162,25 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
 }
 async function main(){
  let count=0;
+ for(const [host,fault] of [['23.3.1','commit'],['23.3.1','negative'],['23.3.1','cancel'],['24.0.1','other-host'],['23.5.0','other-host'],
+        ['23.3.1','wrong-angle'],['23.3.1','wrong-color'],['23.3.1','wrong-location']]){
+   const f=await fixture(false,true,false,false,true,'fractional-angle',host,desc=>{
+     desc.angle._value=Math.trunc(desc.angle._value)+(fault==='wrong-angle'?1:0);
+     if(fault==='wrong-color')desc.gradient.colors[0].color.red=3;
+     if(fault==='wrong-location')desc.gradient.colors[0].location++;
+   });
+   const original=f.raw(),frames=['preview',fault==='cancel'?'cancel':'commit'].map((phase,i)=>{
+     const frame=f.packet(i+1,phase,f.request.paint.mask);
+     frame.paint.fill.options.angle=i?(fault==='negative'?-42.5:73.82):42.5;
+     return frame;
+   });
+   const outcome=f.api.setLabel({...f.request,gradient_view_v1:true},{gradientView:true,read:async()=>frames.shift()});
+   if(['commit','negative','cancel'].includes(fault))assert.equal((await outcome).verified,true);
+   else await assert.rejects(outcome,/填充预览颜色或参数读回不符/);
+   if(fault==='commit'||fault==='negative')assert.equal(f.raw().fill.angle._value,fault==='negative'?-43:74);
+   else assert.deepEqual(f.raw(),original);
+   count++;
+ }
  // A simple Caps request can acquire detailed gradient fields on a later
  // frame. Both the in-batch and separate readbacks must honor that frame.
  for(const sync of [false,true])for(const finish of ['cancel','commit']){

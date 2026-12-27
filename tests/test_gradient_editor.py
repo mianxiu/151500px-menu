@@ -30,6 +30,20 @@ BASE = {
 }
 
 class GradientEditorTests(unittest.TestCase):
+    def test_vector_fill_angle_matches_host_without_changing_source(self):
+        editor=GradientEditor(SimpleNamespace())
+        editor.base=deepcopy(BASE)
+        for angle,expected in [(73.82,74),(-42.5,-43),(-.48,0),(360,360)]:
+            value=deepcopy(BASE)
+            value['fill']['options']['angle']=angle
+            for whole in (False,True):
+                editor.whole_fill_angle=whole
+                draft=editor.check_window_draft(value)
+                self.assertEqual(draft['fill']['options']['angle'],expected if whole else angle)
+                self.assertEqual(value['fill']['options']['angle'],angle)
+                self.assertEqual(draft['stroke'],value['stroke'])
+                self.assertEqual(editor.base,BASE)
+
     def test_overlay_names_follow_independent_copies_and_guard_source(self):
         row=dict(source=0,mode='normal',opacity=100,enabled=True)
         stack=OverlayStack([BASE['fill']],[row],names=['高光'])

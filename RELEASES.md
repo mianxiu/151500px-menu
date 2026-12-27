@@ -1,5 +1,29 @@
 # 发行记录
 
+## 0.4.808（UXP 0.3.308，目录版）
+
+- **跨版本渐变编辑器与图层样式「渐变叠加」可用性及实时预览全面修复（Photoshop 2022–2025，UXP `0.3.308`）**：
+  - **解除旧版画布尺寸／缩放硬限并补齐纯 UXP 实时预览**：在 `UXP 0.3.308+` 下放开旧版视图通道的 `2560×1920` 画布上限与 `50%–400%` 缩放限制（扩展至最大 `300000×300000` 文档与 `0.5%–12800%` 缩放），支持常规正交／旋转仿射视图矩阵；当宿主机缺少或未加载 `.8li` 滤镜且宿主未提供 `core.redrawDocument`（PS 2022 / 2023）时，自动经纯 UXP `uxp.zoomPulse` 通道完成实时预览与回滚核验，不再静默关闭图层样式渐变叠加的实时预览。
+  - **修复高版本 PS 实时重绘与空占位样式读回拦截**：PS 2024 / 2025（`25.x` / `26.x`）图层样式预览写入附加 `{immediateRedraw: true}` 强化逐帧刷新；`effectPayload` 与 `retainedStyleKey` 自动剥离 Photoshop 附带的未启用空占位 `solidFillMulti` / `frameFXMulti` 槽位（保留所有真实与隐藏样式）；放宽缺少 `gradientForm` 但含有效色标的叠加读回兼容，并将形状／预览命令通道的 UXP 载荷上限由 `4 KB` 提升至 `16 KB` 以避免多色标渐变静默丢弃；在颜色／参数读回不符报错中附带具体差异字段诊断。
+  - **空图层与视图异常优雅降级、避免整窗崩溃**：修复空图层（`layer=[0,0,0,0]`）在 `对齐图层` 模式下触发画布坐标计算失败直接销毁编辑器的问题（自动回退文档范围）；放宽画布视口边框匹配容差至 `6 px`；当首次或编辑中无法获取画布视图时，仅隐藏画布锚点并优雅降级至底部纯面板模式（保留全部参数调节、预览与确认），不再直接中止退出。
+  - **Photoshop 2022（`23.3.1`）形状渐变填充整度对齐**：针对 PS 2022 矢量形状渐变填充原生角度回读截断为整度的问题，在面板、后端与 UXP 写入前统一对齐至最近整度（`whole_fill_angle`），并保留描边及其他 PS 版本的精确小数角度。
+- **隔离测试工具链稳健性改进**：优化 `tools/test-vm.ps1` 对已退出无窗 `MenuHost` 的 EOF 日志匹配，避免长会话后误拦正常关机。
+
+### 更新方法
+
+请先保存文档并正常退出 Photoshop，更新后台与内置 UXP（`0.3.308`）后再启动 Photoshop。确认后台为 `0.4.808`，实际加载的 UXP 为 `0.3.308`。[下载后台完整包](https://github.com/mianxiu/151500px-menu/releases/download/v0.4.808/151500px-menu-Backend-0.4.808.zip)后请完整解压，保留同级 `_internal` 文件夹。详见[安装说明](https://github.com/mianxiu/151500px-menu/wiki/Installation)。
+
+### 验证范围
+
+- **自动单测与原生构建**：227 项 Python 单测（`tests.test_gradient_editor`、`tests.test_gradient_view`、`tests.test_uxp_bridge`、`tests.test_mask_preview`、`tests.test_menu_ui_contract`）、`tools/test-uxp-gradient-effect.cjs`、`tools/test-mask-preview.cjs`（108 项事务用例）、`tools/test-menu-context-slow.cjs`、`MenuHost` 原生编译与全套 `HostInteractionSelfTest`（`exit 0`）、PyInstaller 冻结打包与统一启动器校验全部通过。
+- **隔离虚拟机 4 版本 Photoshop 真实渐变与实时预览验证（`PS-QA-22`，1920×1080 @ 100%，RTX 4080 GPU-P，Backend `0.4.808` / UXP `0.3.308`）**：
+  - **Photoshop 2022（`23.3.1`）**：形状渐变（含 `42.5° -> 43°` 整度对齐）实时预览 `8li.MxPV`（`13 ms`）、图层样式渐变叠加预览 `8li.MxPV`（`13 ms`）、空图层（`layer=[0,0,0,0]`）识别、`3200×2000 @ 33.3%` 纯 UXP `uxp.zoomPulse` 预览（`15 ms`）及取消回滚均 `verified=True`。
+  - **Photoshop 2023（`24.0.1`）**：形状渐变 `8li.MxPV`（`13 ms`）、图层样式渐变叠加 `8li.MxPV`（`14 ms`）、空图层识别、`3200×2000 @ 33.3%` 纯 UXP `uxp.zoomPulse` 预览（`15 ms`）及取消回滚均 `verified=True`。
+  - **Photoshop 2024（`25.5.1`）**：形状渐变 `core.redrawDocument`（`20 ms`）、图层样式渐变叠加 `core.redrawDocument`（`527 ms`）、空图层识别、`3200×2000 @ 33.3%` 预览（`24 ms`）及取消回滚均 `verified=True`。
+  - **Photoshop 2025（`26.0.0`）**：形状渐变 `core.redrawDocument`（`20 ms`）、图层样式渐变叠加 `core.redrawDocument`（`497 ms`）、空图层识别、`3200×2000 @ 33.3%` 预览（`20 ms`）及取消回滚均 `verified=True`。
+- **隔离虚拟机 1080p 标准双版本资源对照验收（`tools/vm-acceptance.ps1`）**：在 Photoshop 2022（`23.3.1`）与 Photoshop 2023（`24.0.1`）正常（4 核）与双核低优先级（`BelowNormal`）下均通过 Medium 完整性（`8192`）、`Tab` 唤出、原生上下选层与样式粘贴单步撤销验收（包哈希 `2A893DE4A057C30ADBCC95B33A08795BDF702F59A1A30A15A9724C9CF7B3233F`）。
+- **未覆盖范围**：宿主机高 DPI（>100%）实屏绘制核对、物理键盘实操与离线测试机中文拼音 IME 实屏输入（来宾镜像未安装 `zh-CN` 基础输入包）仍待后续在对应环境下补充。
+
 ## 0.4.807（UXP 0.3.307，目录版）
 
 - **尺寸标注工具与 `151500px-py` 顶层 `SIZE` 组兼容修复（UXP `0.3.307`）**：

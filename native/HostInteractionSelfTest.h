@@ -113,6 +113,20 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
            GradientPanel::editedAngle(-.011)!=-.01 || GradientPanel::editedAngle(15.0099945)!=15.01 ||
            std::signbit(GradientPanel::editedAngle(-.001)))
             throw std::runtime_error("Gradient ruler spacing or direction snapping was invalid");
+        {
+            GradientPanel sample;
+            Json paint={{"kind","gradient"},{"options",{{"angle",73.82}}}};
+            sample.draft={{"fill",paint},{"stroke",paint}};
+            sample.paintChanged();
+            if(sample.draft["fill"]!=paint)throw std::runtime_error("Changed precise fill angle");
+            sample.wholeFillAngle=true;
+            sample.paintChanged();
+            if(sample.draft["fill"]["options"]["angle"]!=74 || sample.draft["stroke"]!=paint)
+                throw std::runtime_error("PS 2022 whole fill angle or stroke preservation failed");
+            sample.draft["fill"]["options"]["angle"]=-42.5;
+            sample.paintChanged();
+            if(sample.draft["fill"]["options"]["angle"]!=-43)throw std::runtime_error("Negative fill angle rounding failed");
+        }
         enum {tracks,picker,opacityPicker,angle,viewport,type} part=tracks;
         ImVec2 from{},to{},opacityAt{};float radialX=0;
         std::vector<ImDrawVert> overviewVertices;

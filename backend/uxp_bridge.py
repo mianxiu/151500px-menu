@@ -99,11 +99,21 @@ def gradient_view_candidate(heartbeat, preview, paint):
                     _menu_shape_view(caps,paint))
             or not caps.native_gradient_view):
         return False
-    view = getattr(preview, 'gradient_view', None) or {}
+    view = getattr(preview, 'gradient_view', None)
+    extended = (caps.executor or ()) >= (0, 3, 308)
+    if extended and view is None and getattr(preview, 'gradient_overlay', False) is True:
+        return True
+    view = view or {}
     matrix, doc = view.get('matrix', ()), view.get('document', ())
     if (not isinstance(matrix,(list,tuple)) or len(matrix)!=6 or
             not all(type(n) in (int,float) and math.isfinite(n) for n in matrix)):
         return False
+    if extended:
+        if (not isinstance(doc,(list,tuple)) or len(doc)!=2 or
+                not all(type(n) in (int,float) and 0<n<=300000 and int(n)==n for n in doc)):
+            return False
+        a,b,c,d=matrix[:4]
+        return a*d-b*c > 1e-8
     if (not isinstance(doc,(list,tuple)) or len(doc)!=2 or
             not all(type(n) in (int,float) and 0<n<=2560 and int(n)==n for n in doc)):
         return False
@@ -137,7 +147,7 @@ def menu_gradient_view(transport, heartbeat, preview, target, paint):
             paint.get('mask_batch') or getattr(preview, 'effect_index', None) is not None or
             not (any((paint.get(k) or {}).get('kind') == 'gradient' for k in ('fill','stroke')) or
                  _menu_shape_view(caps,paint)) or
-            not loaded_gradient_view(owner)):
+            (not loaded_gradient_view(owner) and (caps.executor or ()) < (0,3,308))):
         return False
     from .gradient_editor import checked_view
     from .uxp_management import photoshop_process_ids
@@ -584,6 +594,8 @@ class UxpTransport:
                 if payload.get('gradient_view_v1') is True:
                     if (payload.get('command')!='shape.preview' or not gradient_view_candidate(heartbeat,preview,payload['paint'])
                             or getattr(preview,'prepared',False) is True and version(heartbeat.get('probe_version'))<(0,3,227)
+                            or (payload.get('gradient_view_pulse_v1') is True or payload.get('gradient_view_extended_v1') is True)
+                               and version(heartbeat.get('probe_version'))<(0,3,308)
                             or payload.get('target',{}).get('session') != heartbeat.get('session')):
                         raise RuntimeError('渐变预览会话已改变，未提交修改')
                 elif payload.get('command')=='shape.preview' and not UxpCapabilities.from_heartbeat(heartbeat).redraw_document:
@@ -642,6 +654,8 @@ class UxpTransport:
                 limit=16384 if (operation=='set_label' and payload.get('command')=='gradient.pasteLayers' and
                                 version(heartbeat.get('probe_version'))>=(0,3,145)) else 4096
                 if payload.get('command')=='gradient.effect':limit=16384
+                if (payload.get('command') in ('shape.paint','shape.preview','shape.legacy.preview') and
+                        version(heartbeat.get('probe_version'))>=(0,3,308)):limit=16384
                 if 'layer_move' in payload or payload.get('command')=='layer.moveToTarget':limit=32768
                 if len(encoded.encode('utf-8'))>limit:raise ValueError('UXP 请求超出本地协议长度，未提交操作')
                 temporary=folder/(identity+'.tmp')
@@ -1882,19 +1896,27 @@ class UxpBridge(PhotoshopBridge):
             call=None
             try:
                 sync_view=False
+                pulse_view=False
+                extended_view=False
                 redraw_effect=False
                 native=None;command='shape.preview' if preview else 'shape.paint'
                 if preview:
                     heartbeat=read_heartbeat(self.transport.folder)
-                    sync_view = (gradient_view_candidate(heartbeat,preview,params)
-                                 and loaded_gradient_view(getattr(preview,'owner_hwnd',None)))
+                    caps=UxpCapabilities.from_heartbeat(heartbeat)
+                    extended_view=(caps.executor or ()) >= (0,3,308)
+                    has_filter=loaded_gradient_view(getattr(preview,'owner_hwnd',None))
+                    if gradient_view_candidate(heartbeat,preview,params) and (has_filter or extended_view):
+                        sync_view=True
+                        pulse_view=not has_filter
                     if not sync_view and not _stability_run:
-                        sync_view=menu_gradient_view(self.transport,heartbeat,preview,self._captured_target,params)
+                        if menu_gradient_view(self.transport,heartbeat,preview,self._captured_target,params):
+                            sync_view=True
+                            pulse_view=not has_filter
                     redraw_effect=(getattr(preview,'effect_index',None) is not None and not sync_view and
-                                   UxpCapabilities.from_heartbeat(heartbeat).redraw_document and
+                                   caps.redraw_document and
                                    version(heartbeat.get('probe_version'))>=(0,3,271))
                     if getattr(preview,'prepared',False) is True and (
-                            not sync_view or (UxpCapabilities.from_heartbeat(heartbeat).executor or ()) < (0,3,227)):
+                            not sync_view or (caps.executor or ()) < (0,3,227)):
                         raise RuntimeError('渐变准备期间原生预览不可用，未启动旧版预览')
                     if getattr(preview,'effect_index',None) is not None and not sync_view and not redraw_effect:
                         raise RuntimeError('叠加渐变视口不受支持，已保留草稿')
@@ -1924,6 +1946,10 @@ class UxpBridge(PhotoshopBridge):
                 native_contract={'native_batch_validation':2} if native and params.get('mask_batch') else {}
                 if sync_view:
                     native_contract['gradient_view_v1']=True
+                    if extended_view:
+                        native_contract['gradient_view_extended_v1']=True
+                    if pulse_view:
+                        native_contract['gradient_view_pulse_v1']=True
                     if getattr(preview,'menu_gradient_view',False) is True and _menu_shape_view(UxpCapabilities.from_heartbeat(heartbeat),params):
                         native_contract['shape_view_v1']=True
                     preview.native_view=True

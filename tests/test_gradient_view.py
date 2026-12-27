@@ -97,3 +97,21 @@ class GradientViewTests(unittest.TestCase):
         preview.gradient_view = view
         preview.gradient_overlay = False
         self.assertFalse(gradient_view_candidate(heartbeat, preview, paint))
+
+    def test_executor_308_extended_envelope_supports_large_canvas_zoom_and_degraded_view(self):
+        hb = dict(photoshop_version='23.3.1', probe_version='0.3.308',
+                  document_redraw_available=False, legacy_preview_available=True,
+                  native_gradient_view_available=True)
+        paint = {'fill': {'kind': 'gradient'}}
+        # 3200x2000 at ~33.3% fit-to-screen zoom (rejected by < 0.3.308)
+        big_view = dict(document=[3200, 2000],
+                        matrix=[2.999062792877226, 0, 0, 2.998500749625187, -701.78, -386.8])
+        self.assertTrue(gradient_view_candidate(hb, SimpleNamespace(gradient_overlay=True, gradient_view=big_view), paint))
+        self.assertFalse(gradient_view_candidate({**hb, 'probe_version': '0.3.307'},
+                                                 SimpleNamespace(gradient_overlay=True, gradient_view=big_view), paint))
+        # Degraded panel-only mode (gradient_view=None) still allows UXP pulse preview on >= 0.3.308
+        self.assertTrue(gradient_view_candidate(hb, SimpleNamespace(gradient_overlay=True, gradient_view=None), paint))
+        # Invalid/singular/inverted matrices are still rejected
+        for bad_matrix in ([0, 1, 1, 0, 0, 0], [0, 0, 0, 0, 0, 0], [1, float('nan'), 0, 1, 0, 0]):
+            self.assertFalse(gradient_view_candidate(
+                hb, SimpleNamespace(gradient_overlay=True, gradient_view=dict(document=[3200, 2000], matrix=bad_matrix)), paint))

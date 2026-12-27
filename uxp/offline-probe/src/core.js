@@ -10,10 +10,13 @@ function implicitShapeStroke(raw) {
 // singleton slots to Photoshop. Existing styles, including hidden styles, remain protected.
 function effectPayload(fx){
     const payload={...fx,_obj:'layerEffects'};
-    for(const key of ['innerShadowMulti','dropShadowMulti']){
-        const list=fx[key],shadow=list?.[0],curve=shadow?.transferSpec;
-        if(Array.isArray(list)&&list.length===1&&shadow?.enabled===false&&shadow.present===false&&
-           ['Linear','线性','$$/Contours/Defaults/Linear=Linear','$$$/Contours/Defaults/Linear=Linear'].includes(curve?.name)&&Object.keys(curve).every(k=>k==='_obj'||k==='name'))delete payload[key];
+    for(const key of ['innerShadowMulti','dropShadowMulti','solidFillMulti','frameFXMulti']){
+        const list=fx[key],slot=list?.[0];
+        if(!Array.isArray(list)||list.length!==1||slot?.enabled!==false||slot.present!==false)continue;
+        if(key==='innerShadowMulti'||key==='dropShadowMulti'){
+            const curve=slot?.transferSpec;
+            if(['Linear','线性','$$/Contours/Defaults/Linear=Linear','$$$/Contours/Defaults/Linear=Linear'].includes(curve?.name)&&Object.keys(curve).every(k=>k==='_obj'||k==='name'))delete payload[key];
+        }else delete payload[key];
     }
     return payload;
 }

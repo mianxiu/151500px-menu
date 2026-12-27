@@ -139,15 +139,18 @@ function Stop-TestVm($vm, [int]$GraceSeconds = 30) {
         foreach ($proc in @(Get-Process '151500px-menu' -ErrorAction SilentlyContinue)) {
             $child = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)"
             $data = 'C:\Users\PSQA\AppData\Local\151500px-menu'
-            $log = Get-Content -LiteralPath "$data\service.log" -Tail 300 -Encoding UTF8
             $eof = "Detaching idle windowless MenuHost after EOF: $($proc.Id)"
             $stamp = $proc.StartTime.ToString('yyyy-MM-dd HH:mm:ss')
+            # More than one menu can retire during a long desktop session.
+            # Find this process's marker even after it leaves the recent tail.
+            $proof = Select-String -LiteralPath "$data\service.log" -Encoding UTF8 -SimpleMatch -Pattern $eof |
+                Where-Object { $_.Line -ge $stamp -and $_.Line.EndsWith($eof) } | Select-Object -First 1
             if ($proc.Path -ne 'C:\PS-QA\app\151500px-menu\151500px-menu.exe' -or
-                $proc.SessionId -ne 1 -or $proc.MainWindowHandle -ne [IntPtr]::Zero -or
+                $proc.SessionId -ne 1 -or $proc.MainWindowHandle -ne [IntPtr]::Zero -or $child.ThreadCount -ne 1 -or
                 $child.CommandLine -notmatch " --menu-host --parent $($child.ParentProcessId) " -or
                 (Get-Process -Id $child.ParentProcessId -ErrorAction SilentlyContinue) -or
                 (Get-ChildItem -LiteralPath $data -Filter '*pending*.json' -File) -or
-                -not ($log | Where-Object { $_ -ge $stamp -and $_.EndsWith($eof) })) {
+                -not $proof) {
                 throw "Guest backend or component $($proc.Id) is still active."
             }
         }
@@ -421,6 +424,16 @@ switch ($Action) {
     'Reset' {
         if (-not (Test-Path -LiteralPath $goldenVhd)) {
             throw "Golden base VHDX not found: $goldenVhd"
+        }
+        # Even a powered-down disk can contain the only copy of a document.
+        if ($vm.State -eq 'Off') {
+            Start-VM -VM $vm
+            Wait-GuestReady 90 | Out-Null
+        }
+        $clear = Invoke-Command -VMId $vm.Id -Credential (Get-GuestCredential) -ErrorAction Stop `
+            -FilePath (Join-Path $PSScriptRoot 'vm-guest-reset-guard.ps1')
+        if (@($clear).Count -ne 1 -or $clear -cne 'reset-preflight-clear') {
+            throw 'Guest recovery preflight did not confirm that reset is safe.'
         }
         Stop-TestVm $vm 30
         if (Test-Path -LiteralPath $activeVhd) {

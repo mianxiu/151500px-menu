@@ -322,6 +322,7 @@ class GradientEditor:
         self.phase = 'closed'
         self.message = ''
         self.effect_target = False
+        self.whole_fill_angle = False
         self.stack = None
         self.effect_slots = []
         self.effect_edits = {}
@@ -816,7 +817,8 @@ class GradientEditor:
                              'can_reorder':self.can_reorder,'overlay_order':self.effect_order,
                              'multi_edit':self.multi_edit,'overlay_edits':self.other_effects(self.effect_index),
                              'legacy_preview':self.legacy_preview,'clipboard':None if self.map_context else self.clipboard_for_document(),
-                             'vector':self.vector,'layer_tint':self.tint if len(self.target['layer_ids'])==1 else '',
+                             'vector':self.vector,'whole_fill_angle':self.whole_fill_angle,
+                             'layer_tint':self.tint if len(self.target['layer_ids'])==1 else '',
                              **self.map_tags()})
             for _ in range(200):
                 if self.map_context:
@@ -1251,9 +1253,12 @@ class GradientEditor:
         try:
             def check():
                 heartbeat=read_heartbeat(self.app.bridge.transport.folder)
+                caps=UxpCapabilities.from_heartbeat(heartbeat)
+                extended=(caps.executor or ()) >= (0,3,308)
                 return (heartbeat.get('session')==self.target['session'] and
-                        (not preparing or (UxpCapabilities.from_heartbeat(heartbeat).executor or ()) >= (0,3,227)) and
-                        gradient_view_candidate(heartbeat,candidate,paint) and loaded_gradient_view(self.owner))
+                        (not preparing or (caps.executor or ()) >= (0,3,227)) and
+                        gradient_view_candidate(heartbeat,candidate,paint) and
+                        (loaded_gradient_view(self.owner) or extended))
             return await asyncio.to_thread(check)
         except (ValueError,OSError,RuntimeError):
             return False
@@ -1563,6 +1568,9 @@ class GradientEditor:
                 self.legacy_css_token = None
                 self.live = base.get('live_preview') is True and not self.legacy_css_draft
                 self.vector = base.get('vector') is True
+                self.whole_fill_angle = (not separate_fill and self.vector and status.get('photoshop_version') == '23.3.1')
+                if self.whole_fill_angle:
+                    self.draft = self.check_window_draft(self.draft)
                 self.view = None
                 self.initial_preview_attempted = False
                 self.resume_preview_after_view = False
@@ -1690,6 +1698,12 @@ class GradientEditor:
         draft = checked_draft(self.base, value)
         if self.map_context:
             gradient_map.gradient(draft['fill'])
+        if self.whole_fill_angle and draft['fill']['kind'] == 'gradient':
+            options = draft['fill']['options']
+            angle = options['angle']
+            if angle != int(angle):
+                rounded = math.floor(abs(angle) + .5) * (-1 if angle < 0 else 1)
+                draft = {**draft, 'fill':{**draft['fill'], 'options':{**options, 'angle':rounded}}}
         return draft
 
     async def prepare_clean_preview(self, window):

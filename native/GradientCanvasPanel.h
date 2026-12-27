@@ -40,8 +40,8 @@ struct GradientCanvasPanel {
         }
         static bool equal(RECT a,RECT b){return EqualRect(&a,&b)!=0;}
         static bool viewportMatch(RECT a,RECT b){
-            return std::abs(int64_t(a.left)-b.left)<=2 && std::abs(int64_t(a.top)-b.top)<=2 &&
-                   std::abs(int64_t(a.right)-b.right)<=2 && std::abs(int64_t(a.bottom)-b.bottom)<=2;
+            return std::abs(int64_t(a.left)-b.left)<=6 && std::abs(int64_t(a.top)-b.top)<=6 &&
+                   std::abs(int64_t(a.right)-b.right)<=6 && std::abs(int64_t(a.bottom)-b.bottom)<=6;
         }
         static BOOL CALLBACK match(HWND h,LPARAM data){
             auto& view=*reinterpret_cast<View*>(data);
@@ -102,8 +102,7 @@ struct GradientCanvasPanel {
         bool read(const View& view,const Json& value,bool vector,double radialAngle) {
             const auto& o=value.at("options");
             if(!o.contains("offset_x") || !o.contains("offset_y"))return false;
-            if(vector && o.at("align").get<bool>()){
-                if(!view.haveLayer)return false;
+            if(vector && o.at("align").get<bool>() && view.haveLayer){
                 origin={view.layer[0],view.layer[1]};size={view.layer[2]-view.layer[0],view.layer[3]-view.layer[1]};
             }else{origin={};size=view.document;}
             const auto type=o.at("style").get<std::string>();
