@@ -183,6 +183,24 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           k==='smoothness' && Number.isInteger(v) && v>=0 && v<=4096)))))throw Error('Invalid gradient options');
     }
   }
+  function applyGradientOptions(next,options) {
+    if(options.style!==undefined)next.type={_enum:'gradientType',_value:options.style};
+    for(const [key,unit] of [['angle','angleUnit'],['scale','percentUnit']])if(options[key]!==undefined)next[key]={_unit:unit,_value:options[key]};
+    for(const [key,axis] of [['offset_x','horizontal'],['offset_y','vertical']])if(options[key]!==undefined){
+      next.offset={_obj:'paint',...next.offset,[axis]:{_unit:'percentUnit',_value:options[key]}};
+    }
+    for(const key of ['reverse','dither','align'])if(options[key]!==undefined)next[key]=options[key];
+  }
+  function gradientColors(stops,previous) {
+    return stops.map((s,i)=>{
+      const prior=previous?.[s.origin ?? i],color=s.native?{native:s.native}:{rgb:s.rgb};
+      return {...prior,_obj:'colorStop',color:prior && sameDescriptor(channels(prior.color),color)?clone(prior.color):colorDescriptor(s),
+        type:{_enum:'colorStopType',_value:s.source ?? 'userStop'},location:s.location,midpoint:s.midpoint ?? prior?.midpoint ?? 50};
+    });
+  }
+  function gradientOpacity(s) {
+    return {_obj:'transferSpec',opacity:{_unit:'percentUnit',_value:s.opacity},location:s.location,midpoint:s.midpoint ?? 50};
+  }
   function build(value,previous) {
     if(value.kind==='solid')return {_obj:'solidColorLayer',color:colorDescriptor(value)};
     if(value.kind==='pattern') {
@@ -194,21 +212,12 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       angle:{_unit:'angleUnit',_value:0},scale:{_unit:'percentUnit',_value:100}};
     const old=next.gradient || {};
     const options=value.options || {};
-    if(options.style!==undefined)next.type={_enum:'gradientType',_value:options.style};
-    for(const [key,unit] of [['angle','angleUnit'],['scale','percentUnit']])if(options[key]!==undefined)next[key]={_unit:unit,_value:options[key]};
-    for(const [key,axis] of [['offset_x','horizontal'],['offset_y','vertical']])if(options[key]!==undefined){
-      next.offset={_obj:'paint',...next.offset,[axis]:{_unit:'percentUnit',_value:options[key]}};
-    }
-    for(const key of ['reverse','dither','align'])if(options[key]!==undefined)next[key]=options[key];
+    applyGradientOptions(next,options);
     if(value.method!==undefined)next.gradientsInterpolationMethod={_enum:'gradientInterpolationMethodType',_value:value.method};
     next.gradient={...old,_obj:'gradientClassEvent',name:old.name || 'Menu gradient',gradientForm:{_enum:'gradientForm',_value:'customStops'},
-      interfaceIconFrameDimmed:options.smoothness ?? old.interfaceIconFrameDimmed ?? 4096,colors:value.stops.map((s,i)=>{
-        const prior=old.colors?.[s.origin ?? i],color=s.native?{native:s.native}:{rgb:s.rgb};
-        return {...prior,_obj:'colorStop',color:prior && valueKey(channels(prior.color))===valueKey(color)?clone(prior.color):colorDescriptor(s),
-          type:{_enum:'colorStopType',_value:s.source ?? 'userStop'},location:s.location,midpoint:s.midpoint ?? prior?.midpoint ?? 50};
-      }),
-      transparency:value.opacity_stops?.map(s=>({_obj:'transferSpec',opacity:{_unit:'percentUnit',_value:s.opacity},location:s.location,midpoint:s.midpoint ?? 50})) ||
-        old.transparency || [0,4096].map(location=>({_obj:'transferSpec',opacity:{_unit:'percentUnit',_value:100},location,midpoint:50}))};
+      interfaceIconFrameDimmed:options.smoothness ?? old.interfaceIconFrameDimmed ?? 4096,colors:gradientColors(value.stops,old.colors),
+      transparency:value.opacity_stops?.map(gradientOpacity) || old.transparency ||
+        [0,4096].map(location=>gradientOpacity({location,opacity:100}))};
     return next;
   }
   function paintMismatch(actual,wanted) {
@@ -802,24 +811,25 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       document_path:documentPath,document_name:state.doc.name,layer_name:state.anchor.name};
   }
   function patchEffect(original,value,before) {
-    const effect=clone(original.gradientFill),changedOptions={};
+    // The observation is immutable and the host receives an independent copy.
+    // A parameter drag should not rebuild either list of stops on every frame.
+    const source=original.gradientFill,gradient={...source.gradient},effect={...source,gradient},changedOptions={};
     for(const [key,v] of Object.entries(value.options || {}))if(v!==before.options[key])changedOptions[key]=v;
-    const hasChange=k=>value[k]!==undefined && valueKey(value[k])!==valueKey(before[k]);
-    const changes={...value,options:changedOptions,method:hasChange('method')?value.method:undefined,
-      opacity_stops:hasChange('opacity_stops')?value.opacity_stops:undefined};
-    const built=build(changes,{...effect,_obj:'gradientLayer'});
-    for(const [key,field] of Object.entries(effectOptionKeys))if(key in changedOptions)effect[field]=built[field];
-    if(hasChange('method'))setEffectMethod(effect,built.gradientsInterpolationMethod);
-    if('smoothness' in changedOptions)effect.gradient.interfaceIconFrameDimmed=built.gradient.interfaceIconFrameDimmed;
-    if(hasChange('stops'))effect.gradient.colors=built.gradient.colors;
-    if(hasChange('opacity_stops'))effect.gradient.transparency=built.gradient.transparency.map((stop,i)=>
-      ({...effect.gradient.transparency?.[i],...stop}));
+    applyGradientOptions(effect,changedOptions);
+    if(value.method!==undefined && value.method!==before.method)
+      setEffectMethod(effect,{_enum:'gradientInterpolationMethodType',_value:value.method});
+    if('smoothness' in changedOptions)gradient.interfaceIconFrameDimmed=changedOptions.smoothness;
+    if(!sameDescriptor(value.stops,before.stops))gradient.colors=gradientColors(value.stops,source.gradient.colors);
+    if(value.opacity_stops!==undefined && !sameDescriptor(value.opacity_stops,before.opacity_stops))
+      gradient.transparency=value.opacity_stops.map((stop,i)=>({...source.gradient.transparency?.[i],...gradientOpacity(stop)}));
     return {...original,gradientFill:effect};
   }
   function protectedEffect(effects) {
-    const unowned=clone(effects),effect=unowned.gradientFill;
+    const source=effects.gradientFill,effect={...source,gradient:{...source.gradient}};
+    const unowned={...effects,gradientFill:effect};
     for(const key of new Set(Object.values(effectOptionKeys)))if(key!=='offset')delete effect[key];
     if(effect.offset) {
+      effect.offset={...effect.offset};
       delete effect.offset.horizontal;delete effect.offset.vertical;
       if(Object.keys(effect.offset).every(k=>k==='_obj'))delete effect.offset;
     }

@@ -19,6 +19,26 @@ from backend.paths import ROOT
 
 
 class CanvasGeometryTests(unittest.TestCase):
+    def test_dimension_dense_rgb_only_expands_exact_bound_frame(self):
+        key='b'*32
+        target={'session':'s','document_id':1,'active_layer_id':2}
+        saved={'target':target,'revision':'r','canvas_history':3,'document':[2,1,72]}
+        frame={'frame_id':key,'document_id':1,'layer_id':2,'history':3,'width':2,'height':1,
+               'source_width':2,'source_height':1,'encoding':'rgb'}
+        with TemporaryDirectory() as folder:
+            bridge=Mock()
+            bridge.transport.folder=folder
+            bridge.transport.call.return_value={'id':key,'session':'s','result':frame}
+            path=Path(folder)/('text-canvas-'+key+'.rgb')
+            path.write_bytes(b'abcdef')
+            with self.assertRaises(CanvasUnavailable):read_reference(bridge,saved)
+            memory,_=read_reference(bridge,saved,dimension=True)
+            with memory:self.assertEqual(memory[:],b'abc\xffdef\xff')
+            self.assertFalse(path.exists())
+            for invalid in (b'abcde',b'abcdefg'):
+                path.write_bytes(invalid)
+                with self.assertRaises(CanvasUnavailable):read_reference(bridge,saved,dimension=True)
+
     def test_dimension_png_thumbnail_checks_source_and_actual_size(self):
         key='a'*32
         target={'session':'s','document_id':1,'active_layer_id':2}
@@ -313,6 +333,44 @@ class MenuToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['canvas_available'])
         read.assert_called_once_with('inspect',dimension_inspect=True,timeout=20)
         self.tools._read_document_view.assert_not_awaited()
+
+    async def test_dimension_thumbnail_requires_new_proof_and_an_independent_mapping(self):
+        self.tools.dimension_only=True
+        self.app.bridge=Mock()
+        saved={'revision':'d','target':{'session':'s','document_id':1,'active_layer_id':2,'layer_ids':[2]},
+               'document':[2,1,72],'canvas_history':5,'canvas_reference_available':True,'existing_group_ids':{4}}
+        frame={'document_id':1,'layer_id':2,'history':5,'width':2,'height':1,
+               'source_width':2,'source_height':1,'encoding':'rgb'}
+        first='a'*32
+        with TemporaryDirectory() as folder:
+            self.app.bridge.transport.folder=folder
+            (Path(folder)/('text-canvas-'+first+'.rgb')).write_bytes(b'abcdef')
+            for seq,case in enumerate(('original','hit','wrong','group','history','table','text','changed_size'),1):
+                self.tools.dimension.snapshot=dict(saved,revision=str(seq))
+                if case=='history':self.tools.dimension.snapshot['canvas_history']=6
+                if case in ('table','text','changed_size'):
+                    self.tools.dimension_only=False
+                    self.tools.text.snapshot=dict(saved,revision=str(seq),table_only=case=='table',
+                                                  canvas_document=[3 if case=='changed_size' else 2,1,72])
+                key='abcdef01'[seq-1]*32
+                reply=dict(frame,frame_id=key)
+                if seq==1:reply['reusable']=True
+                else:reply['reuse_frame_id']='x'*32 if case=='wrong' else first
+                call=self.app.bridge.transport.call
+                call.return_value={'id':key,'session':'s','result':reply}
+                args={'revision':str(seq),'background':False}
+                if case=='group':args['exclude_group_id']=4
+                await self.tools.request(self.request('text.canvas',seq,args=args))
+                event=self.app.desktop.event.call_args.args[0]
+                self.assertEqual(event['ok'],case in ('original','hit','table','text'),(case,event.get('error')))
+                field='dimension_canvas' if self.tools.dimension_only else 'text_canvas'
+                self.assertEqual('reuse_frame_id' in call.call_args.kwargs[field],case in ('hit','wrong','table','text'))
+                if event['ok']:
+                    self.assertEqual(event['result']['mapping'],key)
+                    self.assertNotIn('_reusable',event['result'])
+                    self.assertEqual(self.tools._canvas_frame.pixels,b'abc\xffdef\xff')
+                    self.assertEqual(self.tools._canvas_frame.identity,first)
+            self.assertEqual(call.call_count,8)
 
     async def test_arrangement_menu_owns_the_preview_and_rechecks_before_write(self):
         from tests.test_arrangement import source

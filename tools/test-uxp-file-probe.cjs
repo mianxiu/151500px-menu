@@ -4,9 +4,10 @@ const createTextTools = require('../uxp/offline-probe/src/text.js');
 const source = fs.readFileSync('uxp/offline-probe/main.js', 'utf8');
 async function main() {
   const files = new Map(), writes = [];
-  let tableLayer=2,tableHistory=73,tableXmp='',tableWrites=0;
+  let tableLayer=2,tableHistory=73,tableXmp='',tableWrites=0,canvasCalls=0,blocked=0;
   const folder = {
     createFile: async name => ({name,write: async text => {
+      if(name.startsWith('dimension-') && name.endsWith('-response.json') && blocked++===0)throw Error('file busy');
       files.set(name, text); writes.push({name, value: name.endsWith('.jsx')?text:JSON.parse(text)});
       if(name.startsWith('legacy-prepared-')){
         const ready=JSON.parse(text),{schema,id,operation,token,session}=ready;
@@ -60,6 +61,16 @@ async function main() {
     const tableTools=createTextTools(tablePS,session,async()=>({session,document_id:1,
       active_layer_id:tableLayer,layer_ids:[tableLayer]}));
     return {isolationID:()=>undefined,interfacePreferences:async()=>({}),selectionContext:()=>selection,
+      readDimensionCanvas:async request=>{
+        canvasCalls++;
+        assert.equal(JSON.parse(files.get('dimension-'+request.id+'-started.json')).session,session);
+        return {verified:true,frame_id:request.id};
+      },
+      readTextCanvas:async request=>{
+        canvasCalls++;
+        assert.equal(JSON.parse(files.get('dimension-'+request.id+'-started.json')).session,session);
+        return {frame_id:request.id};
+      },
       readText:tableTools.read,prepareLegacyText:tableTools.prepareObject,finishLegacyText:tableTools.finishObject,
       selectionContextFresh:async()=>{
         if(beforeFreshContext)await beforeFreshContext();
@@ -196,6 +207,29 @@ async function main() {
     assert.match(denied.error,/标注读取开始前已过期/);
     await submit(expired);
     assert.equal(writes.filter(x=>x.name==='probe-response.json' && x.value.id===id).length,1);
+  }
+  {
+    const id='ec'.repeat(16),request={id,dimension_canvas:{revision:'test',history:5},dimension_receipt:true,
+      session:heartbeat.session,expires_at_ms:now+5000};
+    const prior=files.get('probe-response.json');
+    await submit(request);
+    const out=JSON.parse(files.get('dimension-'+id+'-response.json'));
+    assert.equal(out.result.frame_id,id);
+    assert.equal(out.phase,'completed');
+    assert.equal(files.get('probe-response.json'),prior);
+    await submit(request);
+    assert.equal(blocked,2);
+    assert.equal(canvasCalls,1);
+    for(const expired of [false,true]){
+      const id=(expired?'ed':'ee').repeat(16);
+      const text={id,text_canvas:{revision:'text',history:5},dimension_receipt:true,
+        session:heartbeat.session,expires_at_ms:now+(expired?-1:5000)};
+      await submit(text);await submit(text);
+      const result=JSON.parse(files.get('dimension-'+id+'-response.json'));
+      assert.equal(result.phase,expired?'failed':'completed');
+      assert.equal(files.get('probe-response.json'),prior);
+      assert.equal(canvasCalls,2);
+    }
   }
   selection={...selection,kind:'background',mask:1};now+=100;dirty();await tick();
   assert.equal(JSON.parse(files.get('layer-context.json')).mask,1);

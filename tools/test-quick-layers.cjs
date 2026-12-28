@@ -8,7 +8,8 @@ let nativeReads=0,nativeFault=null,modalContext=null;
 function nativeRows() {
   const rows=[];
   function walk(layers,parent=0) {for(const layer of layers) {
-    rows.push({layerID:layer.id,parentLayerID:parent,layerSection:{_value:layer.kind==='group'?'layerSectionStart':'layerSectionContent'}});
+    rows.push({layerID:layer.id,parentLayerID:parent,layerKind:layer.kind==='group'?7:layer.isBackgroundLayer?12:1,
+      layerSection:{_value:layer.kind==='group'?'layerSectionStart':'layerSectionContent'}});
     if(layer.kind==='group'){walk(layer.layers,layer.id);rows.push({layerSection:{_value:'layerSectionEnd'}});}
   }}walk(doc.layers);
   rows.forEach((row,i)=>row.itemIndex=rows.length-i);return rows;
@@ -37,7 +38,7 @@ action:{batchPlay:async list=>list.map(d=>{
   }
   if(d._obj==='multiGet') {
     nativeReads++;const rows=nativeRows();
-    assert.deepEqual(d.extendedReference[0],['layerID','parentLayerID','layerSection','itemIndex']);
+    assert.deepEqual(d.extendedReference[0],['layerID','parentLayerID','layerSection','itemIndex',...(rows.length>=128?['layerKind']:[])]);
     assert.equal(d.extendedReference[1].index,doc.layers.at(-1).isBackgroundLayer?0:1);
     assert.equal(d.extendedReference[1].count,rows.length);
     if(nativeFault==='unsupported')throw Error('Host unsupported');
@@ -51,6 +52,21 @@ action:{batchPlay:async list=>list.map(d=>{
     if(nativeFault==='prefix') [rows[0].layerID,rows[1].layerID]=[rows[1].layerID,rows[0].layerID];
     if(nativeFault==='stale')doc.activeLayers=[doc.layers[0]];
     if(nativeFault==='cancelled')modalContext.isCancelled=true;
+    if(nativeFault==='missing-kind')delete rows[1].layerKind;
+    if(doc.activeLayers[0]?.id===20000){
+      if(nativeFault==='after-incomplete')rows.pop();
+      if(nativeFault==='after-kind')rows[2].layerKind=5;
+      if(nativeFault==='after-swap')[rows[1].layerID,rows[2].layerID]=[rows[2].layerID,rows[1].layerID];
+      if(nativeFault==='after-selection')doc.activeLayers=[doc.layers[0]];
+      if(nativeFault==='after-cancel')modalContext.isCancelled=true;
+      if(nativeFault==='after-parent'){
+        // Valid preorder and balanced sections, but a child moved out of its group.
+        const end=rows.pop();
+        rows.at(-1).parentLayerID=0;
+        rows.splice(rows.length-1,0,end);
+        rows.forEach((row,i)=>row.itemIndex=rows.length-i);
+      }
+    }
     return {list:rows};
   }
   if(d._obj==='get') {
@@ -239,6 +255,42 @@ async function main(){
     largeFixture(100,nested,background);
     assert.equal((await run('adjustment.curves')).tree_reader,'batch');
   }
+  for(const [size,nested,bg] of [[127,false,false],[128,false,true],[300,true,false]]){
+    largeFixture(size,nested,bg);
+    const reads=nativeReads,result=await run('layer.new');
+    assert.equal(result.tree_reader,'batch');
+    assert.equal(result.verify_reader,size>=128?'batch':'dom');
+    assert.equal(nativeReads-reads,size>=128?4:2);
+  }
+  largeFixture(300,false,true);
+  doc.activeLayers=[];
+  const top=await run('layer.new',{session:'s',document_id:doc.id,active_layer_id:null,layer_ids:[]});
+  assert.equal(top.verify_reader,'batch');
+  assert.equal(doc.layers[0].id,top.layer_id);
+  largeFixture(300,true);
+  const selectedGroup=doc.layers[0];
+  selectedGroup.expanded=false;
+  doc.activeLayers=[selectedGroup];
+  const inside=await run('layer.solid');
+  assert.equal(inside.verify_reader,'batch');
+  assert.equal(inside.parent_id,selectedGroup.id);
+  assert.equal(selectedGroup.layers[0].id,inside.layer_id);
+  assert.equal(selectedGroup.expanded,true);
+  for(const fault of ['missing-kind','after-incomplete']){
+    largeFixture(300,true);nativeFault=fault;
+    const count=writes,read=await run('layer.new');
+    assert.equal(fault==='missing-kind'?read.tree_reader:read.verify_reader,'dom-fallback');
+    assert.equal(writes,count+1);
+  }
+  for(const fault of ['after-parent','after-kind','after-swap','after-selection','after-cancel']){
+    largeFixture(300,true);nativeFault=fault;
+    const n=writes,r=rollbacks,prior=flatten(doc.layers);
+    await assert.rejects(run('layer.new'),/核验失败|Cancelled/,fault);
+    assert.equal(rollbacks,r+1);
+    assert.equal(writes,n+1);
+    assert.deepEqual(flatten(doc.layers),prior);
+  }
+  console.log('PASS 127/128/300 creation, independent readback, safe fallback and rollback on topology, kind, selection or cancellation');
   for(const fault of ['unsupported','incomplete','duplicate','parent','index','index-base','section','unbalanced','prefix','oversize']) {
     largeFixture(100);nativeFault=fault;
     assert.equal((await run('layer.new')).tree_reader,'dom-fallback',fault);

@@ -1137,23 +1137,32 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
           // Reuse original type reads inside this modal; reread the actual
           // tree/order and every new node, without another full anchor walk.
           const knownGroups=new Map(),knownLayers=new Map(),largeTree={};let visited=0;
-          function allIds(layers,bounded=false) {return Array.from(layers).flatMap(l=>{
-            if(bounded && visited>=32)throw largeTree;
-            visited++;
-            const id=l.id,group=knownGroups.has(id)?knownGroups.get(id):l.kind===k.GROUP;
-            knownGroups.set(id,group);knownLayers.set(id,l);
-            return [id,...(group?allIds(l.layers,bounded):[])];
-          });}
-          let before,treeReader='dom';
+          function allIds(layers,bounded=false,ids=[]) {
+            // Materialising the entire collection first defeats a bounded prefix.
+            for(let i=0,n=layers.length;i<n;i++){
+              if(bounded && visited>=32)throw largeTree;
+              visited++;
+              const l=layers[i],id=l.id,group=knownGroups.has(id)?knownGroups.get(id):l.kind===k.GROUP;
+              knownGroups.set(id,group);knownLayers.set(id,l);
+              ids.push(id);
+              if(group)allIds(l.layers,bounded,ids);
+            }
+            return ids;
+          }
+          // Native grouping intentionally reparents existing members. It keeps
+          // its separate DOM verification, as do small trees and old hosts.
+          const kindThreshold=command==='layer.group'?Infinity:128;
+          let before,treeReader='dom',originalRows=null;
           try {before=allIds(doc.layers,true);}catch(error) {
             if(error!==largeTree)throw error;
             try {
-              const native=await creationTree(doc);
+              const native=await creationTree(doc,{kindThreshold});
               // The partial DOM prefix is independently known in this modal.
               // Never accept an alternate tree that contradicts those reads.
               if([...knownGroups].some(([id,group])=>native.groups.get(id)!==group)||
                   [...knownLayers.keys()].join(',')!==native.order.slice(0,knownLayers.size).join(','))throw Error('Native tree prefix differs');
               before=native.order;knownGroups.clear();for(const [id,group] of native.groups)knownGroups.set(id,group);
+              if(before.length>=kindThreshold)originalRows=native.rows;
               treeReader='batch';
             }catch(_) {before=allIds(doc.layers);treeReader='dom-fallback';}
           }
@@ -1195,7 +1204,10 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
           const parentLayer=insideGroup?anchor:anchor?.parent;
           const parentId=parentLayer?parentLayer.id:null;
           const siblingLayers=()=>parentLayer?parentLayer.layers:doc.layers;
-          const siblings=Array.from(siblingLayers(),l=>l.id);
+          const parentKey=row=>row.parentLayerID>0?row.parentLayerID:null;
+          const siblings=originalRows?originalRows.filter(row=>parentKey(row)===parentId).map(row=>row.layerID):
+            Array.from(siblingLayers(),l=>l.id);
+          if(originalRows && !insideGroup && !atRoot && !siblings.includes(anchor.id))throw Error('新建图层父组已改变');
           timings.tree_before_ms=Date.now()-stageStarted;stageStarted=Date.now();
           let placementMoves=0,placeholderUsed=false;
           function position(layer) {
@@ -1271,7 +1283,23 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
           }
           timings.creation_ms=Date.now()-stageStarted;stageStarted=Date.now();
           if(created && command!=='layer.group')position(created);
-          const afterIds=allIds(doc.layers),after=new Set(afterIds),original=new Set(before);
+          let verifiedTree=null;
+          if(originalRows && created){
+            // A read can fall back. A complete but contradictory snapshot must
+            // roll back, never retry the make or ignore the disagreement.
+            try {verifiedTree=await creationTree(doc,{kindThreshold});}catch(_) {}
+            if(verifiedTree){
+              const retained=verifiedTree.rows.filter(row=>row.layerID!==created.id);
+              const addedRow=verifiedTree.rows.find(row=>row.layerID===created.id);
+              if(!addedRow || parentKey(addedRow)!==parentId || retained.length!==originalRows.length ||
+                  retained.some((row,i)=>{
+                    const old=originalRows[i];
+                    return row.layerID!==old.layerID || parentKey(row)!==parentKey(old) ||
+                      row.layerKind!==old.layerKind || row.layerSection._value!==old.layerSection._value;
+                  }))throw Error('原图层顺序、类型或父组核验失败');
+            }
+          }
+          const afterIds=verifiedTree?verifiedTree.order:allIds(doc.layers),after=new Set(afterIds),original=new Set(before);
           const added=[...after].filter(id=>!original.has(id));
           const createdId=created && created.id,createdKind=created && created.kind;
           if(!created || createdKind!==kinds[quickIndex] || added.length!==1 || added[0]!==createdId ||
@@ -1279,12 +1307,14 @@ function createLayerCommand(ps,session,{extendedColors,nativeSelection,capture,s
           if(command!=='layer.group' && afterIds.filter(id=>id!==created.id).join(',')!==before.join(','))throw Error('原图层顺序核验失败');
           if(command==='layer.group' && Array.from(created.layers,l=>l.id).sort((a,b)=>a-b).join(',')!==actual.layer_ids.join(','))
             throw Error('打组成员核验失败');
-          if(atRoot && (ps.app.activeDocument.id!==actual.document_id || doc.activeLayers.length!==1 ||
+          if(context.isCancelled)throw Error('Cancelled or expired');
+          if((atRoot || originalRows) && (ps.app.activeDocument.id!==actual.document_id || doc.activeLayers.length!==1 ||
               doc.activeLayers[0].id!==createdId))throw Error('新建图层选中状态核验失败');
           const name=created.name,parent=created.parent;
           const result={verified:true,command,layer_id:createdId,name,kind:createdKind,
             parent_id:parent?parent.id:null,anchor_id:anchor?.id??null,count:command==='layer.group'?actual.layer_ids.length:1,
-            placement_moves:placementMoves,placeholder_used:placeholderUsed,tree_reader:treeReader,tree_count:before.length};
+            placement_moves:placementMoves,placeholder_used:placeholderUsed,tree_reader:treeReader,tree_count:before.length,
+            verify_reader:verifiedTree?'batch':originalRows?'dom-fallback':'dom'};
           timings.verify_ms=Date.now()-stageStarted;stageStarted=Date.now();
           // Read the new state while the same PS modal still owns the target.
           // Metadata failure cannot undo a successfully verified creation:

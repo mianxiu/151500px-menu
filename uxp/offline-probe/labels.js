@@ -6,6 +6,7 @@ const createLayerView=require('./src/layer-view.js');
 const createTabChrome=require('./src/tab-chrome.js');
 const createInterfacePreferences=require('./src/interface-preferences.js');
 const createTextTools=require('./src/text.js');
+const createCanvasReference=require('./src/canvas-reference.js');
 const createDimensionTools=require('./src/dimension.js');
 const createArrangement=require('./src/arrangement.js');
 const {createStabilityFixture,sameDescriptor}=require('./src/core.js');
@@ -19,8 +20,9 @@ module.exports = function createLabels(ps, session, options={}) {
   const nativeSelection=options.nativeSelection===true;
   const extendedColors=extendedLabelColors(ps);
   const layerSearch=createLayerSearch(ps,session,captureSelection);
-  const textTools=createTextTools(ps,session,captureSelection,creationTree,options);
-  const dimensionTools=createDimensionTools(ps,session,captureSelection,options);
+  const canvasOptions={...options,canvasReference:createCanvasReference(ps,options)};
+  const textTools=createTextTools(ps,session,captureSelection,creationTree,canvasOptions);
+  const dimensionTools=createDimensionTools(ps,session,captureSelection,canvasOptions);
   const arrangement=createArrangement(ps,session,captureSelection);
   const layerMove=createLayerMove(ps,session,captureSelection,creationTree);
   const layerView=createLayerView(ps,session,captureSelection,
@@ -52,7 +54,7 @@ module.exports = function createLabels(ps, session, options={}) {
   let nativeHintsRetryAt=0;
   // Modal creation and Caps transactions use topology by default. Cut move
   // can request names and locks. Section ends are structural records.
-  async function creationTree(doc,{minimum=1,clipping=false,moveInfo=false}={}) {
+  async function creationTree(doc,{minimum=1,clipping=false,moveInfo=false,kindThreshold=Infinity}={}) {
     const target=[{_ref:'document',_id:doc.id}];
     const [n,bg]=await ps.action.batchPlay(['numberOfLayers','hasBackgroundLayer'].map(key=>({_obj:'get',
       _target:[{_ref:'property',_property:key},...target],_options:{dialogOptions:'dontDisplay'}})),{});
@@ -62,6 +64,7 @@ module.exports = function createLabels(ps, session, options={}) {
     const background=typeof bg?.hasBackgroundLayer==='boolean'?bg.hasBackgroundLayer:!!doc.layers[doc.layers.length-1]?.isBackgroundLayer,first=background?0:1,total=count+(background?1:0);
     if(total<minimum)return null;
     const properties=['layerID','parentLayerID','layerSection','itemIndex'];
+    if(total>=kindThreshold)properties.push('layerKind');
     if(clipping)properties.push('group'); // Action Manager's clipping flag, independent of layer section.
     if(moveInfo)properties.push('background','layerLocking','name');
     const [result]=await ps.action.batchPlay([{_obj:'multiGet',_target:{_ref:target},
@@ -82,6 +85,8 @@ module.exports = function createLabels(ps, session, options={}) {
       if(!['layerSectionStart','layerSectionContent'].includes(section)||!Number.isInteger(row.layerID)||row.layerID<=0||ids.has(row.layerID)||
           !Number.isInteger(row.parentLayerID)||(row.parentLayerID>0?row.parentLayerID:null)!==(stack.length?stack[stack.length-1]:null))
         throw Error('Invalid native tree membership');
+      if(total>=kindThreshold && (!Number.isSafeInteger(row.layerKind)||row.layerKind<=0))
+        throw Error('Native layer kind unavailable');
       if(clipping && typeof row.group!=='boolean')throw Error('Native clipping flag unavailable');
       if(moveInfo){
         const locks=row.layerLocking;

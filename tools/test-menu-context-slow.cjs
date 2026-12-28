@@ -4,7 +4,7 @@ const code=process.argv.includes('--baseline')?require('node:child_process').exe
 const settle=async()=>{for(let i=0;i<30;i++)await new Promise(resolve=>setImmediate(resolve));};
 async function host(version,official=false,socket=false,sdk=false){
  const files=new Map(),control={now:Date.now(),cost:0,reads:0,shapes:0,kind:'shape-fill',ids:[7],changed:false};
- let poll,release,releaseRead,releaseText,notify;
+ let poll,release,releaseRead,releaseText,notify,navigate;
  const timers=[];
  const context=()=>{control.reads++;control.now+=control.cost;return {session:control.session,schema:1,document_id:1,layer_ids:control.ids,kind:control.kind,mask:15,quick_mask:127};};
  let wake=0;
@@ -67,7 +67,9 @@ async function host(version,official=false,socket=false,sdk=false){
    if(name==='photoshop')return {app:{documents:[],activeDocument:null},
      messaging:sdk?{addSDKMessagingListener(f){control.native=f;}}:undefined,
      core:{executeAsModal(){throw Error('unexpected modal');},...(official?{redrawDocument(){throw Error('unexpected redraw');}}:{})},
-     action:{batchPlay(){throw Error('unexpected action');},addNotificationListener(_,handler){notify=handler;}}};
+     action:{batchPlay(){throw Error('unexpected action');},addNotificationListener(events,handler){
+       if(events.includes('zoomIn'))navigate=handler;else notify=handler;
+     }}};
    if(name==='uxp')return {storage:{localFileSystem:{getDataFolder:async()=>folder,getPluginFolder:async()=>{throw Error('no manifest');}}},host:{version},versions:{}};
    throw Error(name);
  }};
@@ -75,7 +77,7 @@ async function host(version,official=false,socket=false,sdk=false){
  const session=JSON.parse(files.get('probe-last.json')).session;
  const request=(id='a'.repeat(32),values={})=>publish('menu-context-request.json',JSON.stringify({id,session,token:'token',expires_at_ms:control.now+9000,...values}));
  return {files,control,poll:()=>poll(),request,release:()=>release(),releaseRead:()=>releaseRead(),releaseText:()=>releaseText(),
-   result:()=>JSON.parse(files.get('menu-context-result.json')),notify:event=>notify(event,{}),
+   result:()=>JSON.parse(files.get('menu-context-result.json')),notify:event=>notify(event,{}),navigate:event=>navigate(event),
    complete:()=>{const i=timers.findIndex(([ms])=>ms===0);assert.ok(i>=0);return timers.splice(i,1)[0][1]();},
    groupTimers:()=>timers.filter(([ms])=>ms===8).length,
    wakeGroup:()=>{const i=timers.findIndex(([ms])=>ms===8);assert.ok(i>=0);return timers.splice(i,1)[0][1]();},
@@ -208,6 +210,27 @@ async function testGroupPriority(){
  e.notify('select');e.notify('set');await settle();
  assert.equal(e.control.reads,count+1,'coalesced selection event needs no timer tick');
  await e.poll();assert.equal(e.control.reads,count+1);
+ const busy=await host();
+ busy.control.ids=[1,2,3,4,5];busy.notify('select');await settle();
+ const start=busy.control.reads;
+ for(let i=0;i<10;i++){busy.control.now+=100;await busy.poll();}
+ assert.equal(busy.control.reads-start,2,'large selections get two fallback scans per second');
+ for(let i=0;i<12;i++){
+   busy.control.now+=150;
+   if(i%2)busy.notify('toolModalStateChanged');else busy.navigate('zoomIn');
+   await busy.poll();
+ }
+ assert.equal(busy.control.reads-start,2,'no optional scans during continuous navigation');
+ busy.request();await busy.poll();await settle();
+ assert.deepEqual(busy.result().layer_ids,[1,2,3,4,5],'Caps still reads during navigation');
+ const afterMenu=busy.control.reads;
+ busy.control.now+=500;await busy.poll();
+ assert.ok(busy.control.reads>afterMenu,'silent changes checked again after settling');
+ busy.control.ids=[7];busy.notify('select');await settle();
+ const after=busy.control.reads;
+ for(let i=0;i<9;i++){busy.control.now+=100;await busy.poll();}
+ assert.equal(busy.control.idChecks,2,'idle ID checks slow down outside a command burst');
+ assert.equal(busy.control.reads,after);
 }
 
 async function testShapeGrace(){

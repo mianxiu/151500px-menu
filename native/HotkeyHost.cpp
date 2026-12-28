@@ -57,7 +57,10 @@ struct Config {
     PrimaryBindings primary;
     int prefix=VK_CAPITAL;
     // One local decision on the first down. Never published as a setting.
-    bool reserveTab=false;
+    bool reserveTab=false,directEdit=false;
+    // A real input control may own capture while selecting text. This is
+    // enough to preserve navigation, never permission to toggle Caps Lock.
+    bool editorNavigation() const { return editorInput && (directEdit || capsTextInput); }
     bool focusInput=false;
     HWND shapeDrawOwner=nullptr;
     ULONGLONG shapeDrawEpoch=0;
@@ -318,6 +321,11 @@ struct KeyMachine {
            !cfg.editorInput && !visible && !modified() && !held[prefix]){
             consumed[key]=true;action=CancelLayerMove;return true;
         }
+        // A live editor wins even when a missing delegate reserves the bare
+        // shortcut. textInput alone can mean the focus monitor timed out.
+        if((key==VK_TAB || (key!=VK_CAPITAL && key==cfg.primary.toggle)) &&
+           (!modified() || onlyShift()) && (key==prefix || !held[prefix]) &&
+           (visible ? cfg.menuTools : cfg.editorNavigation()))return false;
         // Decide the first plain press once. Repeats and releases above keep
         // that decision independent of later focus and binding publications.
         const bool nonCapsToggle=key && key!=VK_TAB && key!=VK_CAPITAL && key==cfg.primary.toggle && !cfg.primary.customToggle;
@@ -1447,6 +1455,7 @@ static void primaryInput(Config& out,const Config& evidence,HWND root,const GUIT
     const bool busy=info.hwndCapture || info.hwndMenuOwner || info.hwndMoveSize;
     const bool focused=evidence.focusInput && root && root==evidence.searchRoot &&
         info.hwndFocus && info.hwndFocus==evidence.searchFocus && evidence.searchEpoch==epoch;
+    out.directEdit=editing;
     out.capsTextInput=!busy && (editing || capsEditorMatches(evidence,root,info,epoch));
     out.editorInput=out.colorEditor || busy || editing ||
         (focused && !(bareTab && transformTabMatches(evidence,root,info,name,epoch)));
@@ -2544,7 +2553,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             const bool proven=canvas && searchContextMatches(evidence,root,liveGui.hwndFocus,currentEpoch) &&
                 !evidence.focusInput && !localConfig.capsTextInput && !localConfig.colorEditor &&
                 !localConfig.typesetOpen && !localConfig.guardOwner && !localConfig.menuTools;
-            localConfig.reserveTab=!localConfig.capsTextInput && (!delegated || (proven && liveGui.hwndCapture));
+            localConfig.reserveTab=!localConfig.editorNavigation() && (!delegated || (proven && liveGui.hwndCapture));
             if(proven && !liveGui.hwndCapture){
                 localConfig.reserveTab=false;localConfig.editorInput=false;
             }
@@ -2647,7 +2656,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             keys.modified() || (key!=DWORD(config.prefix) && keys.held[config.prefix]) || (input.flags&LLKHF_ALTDOWN) ||
             message==WM_SYSKEYDOWN || localConfig.primary.customTab,
             !localConfig.enabled || repeat ||
-            localConfig.capsTextInput || delegatedPanel || localConfig.menuTools ||
+            localConfig.editorNavigation() || delegatedPanel || localConfig.menuTools ||
             localConfig.colorEditor || visible || menuWindow(foreground)) : TabUnseen;
         // D-1: Record every plugin-relevant keydown decision in lock-free shared claim ring.
         if(down && processScope && capsClaimShared) {
@@ -4066,6 +4075,48 @@ static int selfTest() {
         check(m.event(VK_TAB,false,true,tabCfg,true,a,310) && a==HoldPin);
         check(m.event(VK_TAB,true,true,tabCfg,true,a,312) && a==Hide);
         check(m.event(VK_TAB,false,true,tabCfg,false,a,314) && a==None);
+        // Live edit controls can own mouse capture (e.g. selecting text).
+        // The menu key must still pass through even if no PS delegate is bound.
+        for(int vk:{VK_TAB,VK_OEM_3,VK_SPACE,VK_F5}){
+            for(const wchar_t* name:{L"Edit",L"RichEdit20W",L"RichEdit50W",L"ComboBox",L"PSViewC"}){
+                Config proof=tabCfg;
+                proof.bindings[0]={Toggle,{vk},1};proof.primary.compile(proof.bindings);
+                proof.searchAllowed=false;
+                GUITHREADINFO gui{};gui.hwndFocus=HWND(2);gui.hwndCapture=gui.hwndFocus;
+                if(wcscmp(name,L"PSViewC")==0)gui.hwndCaret=gui.hwndFocus;
+                Config live=proof;
+                primaryInput(live,proof,HWND(1),gui,name,17,true);
+                check(live.editorInput && live.editorNavigation() && !live.capsTextInput);
+                live.reserveTab=true;
+                KeyMachine press;Action result=None;
+                check(!press.event(vk,true,true,live,false,result,400) && result==None);
+                check(!press.consumed[vk] && press.pending==-1);
+                check(!press.event(vk,true,true,proof,false,result,410) && result==None);
+                check(!press.event(vk,false,true,proof,false,result,420) && result==None);
+                check(press.event(vk,true,true,proof,false,result,430) && result==HoldBegin);
+                check(press.event(vk,false,true,live,true,result,440) && result==HoldPin);
+                check(tabDecision(false,false,live.editorNavigation())==TabNativeInput);
+                // Capture on the canvas without a live editor stays reserved.
+                gui.hwndCaret=nullptr;
+                primaryInput(live,proof,HWND(1),gui,L"PSViewC",17,true);
+                check(!live.editorNavigation());
+                check(press.event(vk,true,true,live,false,result,450) && result==None);
+                check(press.event(vk,false,true,proof,false,result,460) && result==None);
+            }
+        }
+        for(bool shifted:{false,true}){
+            Config nav=tabCfg;
+            nav.editorInput=nav.directEdit=true;
+            nav.bindings[5]={Toggle,{VK_TAB,'A'},2};
+            nav.primary.compile(nav.bindings);
+            KeyMachine kb;Action result=None;
+            if(shifted)kb.seed(VK_LSHIFT);
+            check(!kb.event(VK_TAB,true,true,nav,false,result,470) && result==None);
+            check(!kb.event(VK_TAB,false,true,tabCfg,false,result,480) && result==None);
+            nav.menuTools=true;
+            check(!kb.event(VK_TAB,true,true,nav,true,result,490) && result==None);
+            check(!kb.event(VK_TAB,false,true,nav,true,result,500) && result==None);
+        }
         // Only confirmed text input at the current PS focus gives Windows
         // the original Caps pair. Unknown, transform and plugin UI stay reserved.
         for(bool capsToggle:{false,true}){
@@ -4974,7 +5025,26 @@ static int searchInputSelfTest() {
         cfg.textInput=true;check(!route());cfg.textInput=false;
         ++inputEpoch;check(!route());cfg.searchEpoch=inputEpoch;
         cfg.searchFocus=edit;check(!route());cfg.searchFocus=focus;
-        SetFocus(edit);check(!route());SetFocus(focus);check(route());
+        SetFocus(edit);check(!route());
+        // Sample a real Edit while it owns capture, without injecting input.
+        SetCapture(edit);
+        GUITHREADINFO live{};live.cbSize=sizeof(live);
+        const bool sampled=GetGUIThreadInfo(GetCurrentThreadId(),&live);
+        if(GetCapture()==edit)ReleaseCapture();
+        check(sampled && live.hwndFocus==edit && live.hwndCapture==edit);
+        wchar_t cls[32]{};
+        check(GetClassNameW(edit,cls,32) && wcscmp(cls,L"Edit")==0);
+        for(int key:{VK_TAB,VK_SPACE,VK_OEM_3,VK_F5}){
+            Config keyboard;keyboard.enabled=keyboard.textInput=true;
+            keyboard.bindings[0]={Toggle,{key},1};keyboard.primary.compile(keyboard.bindings);
+            const Config evidence=keyboard;
+            primaryInput(keyboard,evidence,window,live,cls,inputEpoch.load(),true);
+            check(keyboard.editorNavigation() && !keyboard.capsTextInput);
+            KeyMachine state;Action result;
+            check(!routeKey(state,key,true,true,true,keyboard,false,result,100) && result==None);
+            check(!routeKey(state,key,false,true,true,evidence,false,result,110) && result==None);
+        }
+        SetFocus(focus);check(route());
         DestroyWindow(menu);cfg.overlay=nullptr;
         KeyMachine burst;Action action;
         for(int i=0;i<1000;++i) {

@@ -10,7 +10,7 @@ function fixture({bg=false, legacy=false, partial=false, selected=43, change='',
   const rows=[];
   function emit(l){
     const group=l.kind==='group';
-    rows.push({layerID:l.id,parentLayerID:l.parent?.id??-1,name:l.name||'normal',
+    rows.push({layerID:l.id,parentLayerID:l.parent?.id??-1,name:l.name||'normal',visible:true,
       layerSection:{_value:group?'layerSectionStart':'layerSectionContent'}});
     if(group){
       l.layers.forEach(emit);
@@ -67,12 +67,13 @@ function fixture({bg=false, legacy=false, partial=false, selected=43, change='',
       }};
     }}};
   const make=options=>create(ps,'s',async()=>structuredClone(target),options);
-  return {api:make(),make,ps,stored,events,lookups,disposed:()=>disposed};
+  return {api:make(),make,ps,stored,events,lookups,rows,disposed:()=>disposed};
 }
 
-async function pngReference(failure=''){
+async function pngReference(failure='',beta=false){
   const {ps,make,events}=fixture();
   delete ps.imaging;
+  if(beta)ps.imaging_beta={getPixels:async()=>{throw Error('unavailable');}};
   const doc=ps.app.activeDocument;
   Object.assign(ps.constants,{DocumentMode:{RGB:3},BitsPerChannelType:{EIGHT:8},ResampleMethod:{BICUBIC:1}});
   Object.assign(doc,{width:6240,height:4160,mode:3,bitsPerChannel:8});
@@ -108,7 +109,69 @@ async function pngReference(failure=''){
 }
 
 async function run(){
+  {
+    const {ps,api}=fixture(),doc=ps.app.activeDocument;
+    Object.assign(doc,{width:1600,height:2000});
+    ps.imaging.getPixels=async opts=>{
+      assert.deepEqual(opts.targetSize,{width:800,height:1000});
+      return {level:1,sourceBounds:{left:7,top:5,right:8,bottom:6},imageData:{
+        width:1,height:1,components:4,componentSize:8,getData:async()=>Uint8Array.of(9,8,7,155),dispose(){}
+      }};
+    };
+    const s=await api.inspect();
+    let bytes;
+    const result=await api.canvas({id:'cache',target:s.target,dimension_receipt:true,
+      dimension_canvas:{revision:s.revision,history:s.canvas_history}},data=>{bytes=data;});
+    assert.deepEqual([result.width,result.height],[800,1000]);
+    const offset=(800*5+7)*4;
+    assert.deepEqual([...bytes.slice(offset-4,offset+8)],[0,0,0,0,9,8,7,155,0,0,0,0]);
+  }
   for(const failure of ['','identity','resize','encode'])await pngReference(failure);
+  await pngReference('',true);
+  for(const beta of [true,false])for(const comp of [3,4])for(const padded of [false,true]){
+    const {ps,api,rows}=fixture(),doc=ps.app.activeDocument;
+    const s=await api.inspect(),request={id:'pixels',dimension_receipt:true,target:s.target,
+      dimension_canvas:{revision:s.revision,history:s.canvas_history}};
+    let reads=0,released=0,writes=0;
+    const raw=new Uint8Array(4*3*comp+(padded?2:0)).fill(123).subarray(padded?1:0,padded?-1:undefined);
+    const getter=async opts=>{
+      assert.equal(opts.historyStateID,undefined);
+      return {sourceBounds:{left:0,top:0,right:4,bottom:3},imageData:{
+        get width(){reads++;return 4;},height:3,components:comp,componentSize:8,
+        getData:async()=>raw,dispose(){released++;}
+      }};
+    };
+    if(beta){delete ps.imaging;ps.imaging_beta={getPixels:getter};}
+    else ps.imaging.getPixels=getter;
+    const out=await api.canvas(request,async (pixels,encoding)=>{
+      writes++;
+      assert.equal(encoding,comp===3 && !padded?'rgb':'rgba');
+      if(!padded)assert.equal(pixels,raw);
+      else{
+        assert.equal(pixels.buffer.byteLength,48);
+        assert.equal(pixels[47],comp===3?255:123);
+      }
+    });
+    assert.equal(out.canvas_metrics.beta,Number(beta));
+    assert.equal(reads,1);
+    assert.equal(released,1);
+    assert.equal(writes,1);
+    assert.equal(out.reusable,true);
+    const checked=await api.inspect();
+    request.id='fresh';
+    request.dimension_canvas.revision=checked.revision;
+    request.dimension_canvas.reuse_frame_id='pixels';
+    assert.equal((await api.canvas(request)).reuse_frame_id,'pixels');
+    assert.equal(released,1);
+    rows[1].visible=false;
+    const changed=await api.inspect();
+    request.dimension_canvas.revision=changed.revision;
+    assert.equal((await api.canvas(request,async()=>{writes++;})).reuse_frame_id,undefined);
+    assert.equal(writes,2);
+    assert.equal(released,2);
+    doc.width++;
+    assert.deepEqual(await api.canvas(request),{stale:true});
+  }
   for(const config of [{},{bg:true},{legacy:true},{partial:true}]){
     const f=fixture(config),s=await f.api.inspect();
     assert.equal(s.read_metrics.route,config.legacy?'dom':'multiGet');

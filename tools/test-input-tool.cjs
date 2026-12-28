@@ -36,6 +36,9 @@ async function host(){
   event=JSON.parse(eventHost.files.get('input-tool-event.json'));
   assert.equal(event.state,'exit');assert.equal(event.sequence,2);assert.equal(eventHost.state.reads,2,'Each modal notification refreshes the actual input state');
   eventHost.state.tool={classID:'moveTool',isModal:false};
+  const previousReads=eventHost.state.reads;
+  await eventHost.emit('toolModalStateChanged',{...textEvent('exit'),tool:{ID:'arwT'}});
+  assert.equal(eventHost.state.reads-previousReads,1,'one host read for input state and event authentication');
   for(const [name,descriptor] of [
     ['modalStateChanged',{state:{_value:'enter'},title:'Alert'}],
     ['modalStateChanged',textEvent('exit')],

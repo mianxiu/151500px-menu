@@ -3,6 +3,8 @@ const XMP_MARKER = 'https://15100px.menu/ns/dimension/1.0/';
 
 module.exports = function createDimensionTools(ps, session, captureSelection, options = {}) {
   let snapshot = null;
+  const reference = options.canvasReference || require('./canvas-reference.js')(ps, options);
+  const { readLayerIndex } = reference;
   let revisionSeq = 0;
 
   const batch = commands => ps.action.batchPlay(commands, {});
@@ -52,49 +54,6 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     }
   }
 
-  // Read only the columns needed by the picker. Photoshop DOM collection
-  // access (even .length and .kind) can require a separate host round trip.
-  async function readLayerIndex(target) {
-    const id = target.document_id, ref = { _ref: 'document', _id: id };
-    const headers = await batch(['numberOfLayers', 'hasBackgroundLayer'].map(key => ({
-      _obj: 'get', _target: [{ _ref: 'property', _property: key }, ref], _options: silent
-    })));
-    const count = headers[0]?.numberOfLayers, bg = headers[1]?.hasBackgroundLayer;
-    if (!Number.isSafeInteger(count) || count < 0 || count > 16384 || typeof bg !== 'boolean') return null;
-    const total = count + (bg ? 1 : 0);
-    if (!total) return null;
-    const [result] = await batch([{
-      _obj: 'multiGet', _target: { _ref: [ref] },
-      extendedReference: [['layerID','parentLayerID','itemIndex','layerSection','name'],
-        { _obj: 'layer', index: bg ? 0 : 1, count: total }],
-      options: { failOnMissingProperty: false, failOnMissingElement: false }, _options: silent
-    }]);
-    if (!Array.isArray(result?.list) || result.list.length !== total) return null;
-    const rows = result.list.slice().sort((a,b) => b.itemIndex - a.itemIndex);
-    const layers = [], byId = new Map(), parents = [];
-    for (let i = 0; i < total; i++) {
-      const row = rows[i], part = row.layerSection?._value;
-      if (row.itemIndex !== total - i) return null;
-      if (part === 'layerSectionEnd') {
-        if (!parents.length) return null;
-        parents.pop();
-        continue;
-      }
-      const parent = parents[parents.length - 1], group = part === 'layerSectionStart';
-      if ((!group && part !== 'layerSectionContent') || !Number.isSafeInteger(row.layerID) ||
-          row.layerID <= 0 || byId.has(row.layerID) || !Number.isSafeInteger(row.parentLayerID) ||
-          (row.parentLayerID > 0 ? row.parentLayerID : 0) !== (parent?.id || 0) ||
-          (group && typeof row.name !== 'string')) return null;
-      const layer = { id: row.layerID, name: row.name, parent, layers: [],
-        kind: group ? ps.constants.LayerKind.GROUP : null };
-      byId.set(layer.id, layer);
-      (parent ? parent.layers : layers).push(layer);
-      if (group) parents.push(layer);
-    }
-    if (parents.length || target.layer_ids.some(key => !byId.has(key)) ||
-        (target.active_layer_id !== null && !byId.has(target.active_layer_id))) return null;
-    return { id, layers, activeLayers: target.active_layer_id === null ? [] : [byId.get(target.active_layer_id)] };
-  }
 
   // Scope the cache (including missing metadata) to this single observation.
   // Keep the original group/child search order, including child-only metadata.
@@ -255,6 +214,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       a.layer_ids.join(',') === b.layer_ids.join(',');
   }
 
+
   async function inspect() {
     if (!ps.app.documents.length) throw Error('请先在 Photoshop 中打开文档');
     const doc = ps.app.activeDocument;
@@ -282,16 +242,12 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       throw Error('标注读取期间文档、选层或历史已改变，请重新读取画布');
     }
     const revision = `${session}:dim:${++revisionSeq}`;
-    const hasImaging = typeof ps.imaging?.getPixels === 'function';
-    const hasSaveProof = typeof options.saveProof === 'function' &&
-      doc.mode === ps.constants.DocumentMode.RGB &&
-      (doc.bitsPerChannel === ps.constants.BitsPerChannelType.EIGHT ||
-       doc.bitsPerChannel === ps.constants.BitsPerChannelType.SIXTEEN);
-    const canvasRefAvailable = hasImaging || hasSaveProof;
+    const canvasRefAvailable = reference.available(doc);
     snapshot = {
       revision,
       target,
       history: hist,
+      visibility: index?.visibility,
       document: [w, h, res],
       existingGroupId: groupId,
       existingGroupIds,
@@ -325,20 +281,14 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     if (excludeGroupId > 0 && !(saved.existingGroupIds && saved.existingGroupIds.has(excludeGroupId))) {
       return { stale: true };
     }
-    const current = async () => sameTarget(await safeTarget(), saved.target) &&
-      await historyID(saved.target.document_id) === expected.history;
-    if (!await current()) return { stale: true };
-    const doc = ps.app.activeDocument;
-    const w = doc.width, h = doc.height;
-    if (![w, h].every(n => Number.isSafeInteger(n) && n > 0)) throw Error('画布尺寸无效');
-    const frame = {
-      frame_id: request.id,
-      document_id: doc.id,
-      layer_id: saved.target.active_layer_id,
-      source_width: w,
-      source_height: h,
-      history: expected.history
+    const current = async () => {
+      if (!sameTarget(await safeTarget(), saved.target) ||
+          await historyID(saved.target.document_id) !== expected.history) return false;
+      const active = ps.app.activeDocument;
+      return active.id === saved.target.document_id && active.width === saved.document[0] &&
+        active.height === saved.document[1] && active.resolution === saved.document[2];
     };
+    const doc = ps.app.activeDocument;
     async function withOptionalHiddenGroup(context, fn) {
       if (excludeGroupId <= 0) return fn(false);
       let targetGroup;
@@ -389,97 +339,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         await context.hostControl.resumeHistory(history, false);
       }
     }
-    const scale = Math.min(1, 1024 / Math.max(w, h));
-    const width = Math.max(1, Math.round(w * scale));
-    const height = Math.max(1, Math.round(h * scale));
-    if (typeof ps.imaging?.getPixels !== 'function') {
-      if (typeof options.saveProof !== 'function') return { unavailable: true };
-      return ps.core.executeAsModal(async context => {
-        if (!await current()) return { stale: true };
-        await withOptionalHiddenGroup(context, async () => {
-          if (scale === 1) return options.saveProof(request, doc);
-          // Older hosts encode the entire document for saveAs.png. Resize a
-          // merged temporary document only, never the user's layered source.
-          const inventory = () => Array.from(ps.app.documents, d => d.id);
-          const before = inventory();
-          if (context.isCancelled || !before.includes(doc.id) || ps.app.activeDocument.id !== doc.id)
-            throw Error('标注参考画布的文档已改变');
-          const copy = await doc.duplicate('Dimension-' + request.id, true);
-          const id = copy?.id;
-          if (!Number.isSafeInteger(id) || id <= 0 || before.includes(id))
-            throw Error('无法确认标注参考画布副本');
-          const active = () => !context.isCancelled && ps.app.activeDocument.id === id && copy.id === id;
-          try {
-            if (!active() || copy.width !== w || copy.height !== h) throw Error('标注参考画布副本不匹配');
-            await copy.resizeImage(width, height, copy.resolution, ps.constants.ResampleMethod.BICUBIC);
-            if (!active() || copy.width !== width || copy.height !== height) throw Error('标注参考图缩放失败');
-            await options.saveProof(request, copy);
-          } finally {
-            if (copy.id === id && inventory().includes(id)) await copy.closeWithoutSaving();
-          }
-          const after = inventory();
-          if (after.length !== before.length || !before.every(key => after.includes(key)) ||
-              ps.app.activeDocument.id !== doc.id) throw Error('标注参考图读取后原文档未恢复');
-        });
-        if (!await current()) return { stale: true };
-        return { ...frame, width, height, encoding: 'png', restored: true };
-      }, { commandName: '读取标注参考画布', timeOut: 0 });
-    }
-    return ps.core.executeAsModal(async context => {
-      if (!await current()) return { stale: true };
-      const captured = await withOptionalHiddenGroup(context, async hiddenActive => {
-        const opts = {
-          documentID: doc.id,
-          sourceBounds: { left: 0, top: 0, right: w, bottom: h },
-          targetSize: { width, height },
-          componentSize: 8,
-          colorSpace: 'RGB',
-          colorProfile: 'sRGB IEC61966-2.1',
-          applyAlpha: false
-        };
-        if (!hiddenActive) opts.historyStateID = expected.history;
-        const image = await ps.imaging.getPixels(opts);
-        try {
-          const data = image.imageData, b = image.sourceBounds, level = image.level ?? 0;
-          if (!Number.isInteger(level) || level < 0 || level > 30 || !data || data.componentSize !== 8 ||
-              ![3, 4].includes(data.components) || ![data.width, data.height].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1024) ||
-              data.width > width || data.height > height) {
-            throw Error('原画布像素格式无效');
-          }
-          const rgba = new Uint8Array(width * height * 4);
-          if (data.width && data.height) {
-            const raw = await data.getData({ chunky: true }), step = 2 ** level;
-            if (raw.length !== data.width * data.height * data.components || !b ||
-                ![b.left, b.top, b.right, b.bottom].every(Number.isFinite)) {
-              throw Error('原画布像素数据不完整');
-            }
-            const ox = Math.max(0, Math.min(width - data.width, Math.round((b.left / step) * width / (w / step))));
-            const oy = Math.max(0, Math.min(height - data.height, Math.round((b.top / step) * height / (h / step))));
-            const comp = data.components;
-            for (let y = 0; y < data.height; y++) {
-              if (comp === 4 && typeof raw.subarray === 'function') {
-                rgba.set(raw.subarray(y * data.width * 4, (y + 1) * data.width * 4), ((oy + y) * width + ox) * 4);
-                continue;
-              }
-              for (let x = 0; x < data.width; x++) {
-                const s = (y * data.width + x) * comp;
-                const d = ((oy + y) * width + (ox + x)) * 4;
-                rgba[d] = raw[s];
-                rgba[d + 1] = raw[s + 1];
-                rgba[d + 2] = raw[s + 2];
-                rgba[d + 3] = comp === 4 ? raw[s + 3] : 255;
-              }
-            }
-          }
-          await writePixels(rgba);
-          return { ...frame, width, height, encoding: 'rgba' };
-        } finally {
-          image?.imageData?.dispose?.();
-        }
-      });
-      if (!await current()) return { stale: true };
-      return captured;
-    }, { commandName: '读取标注参考画布', timeOut: 0 });
+    return reference.read({ request, saved, expected, current, writePixels, excludeGroupId, withOptionalHiddenGroup });
   }
 
   function makePathPoint(doc, x, y) {

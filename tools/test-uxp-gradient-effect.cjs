@@ -512,7 +512,43 @@ async function verifyIndependentStackFrames(compat,scenario) {
   assert.deepEqual(f.native(),initial);
 }
 
+async function verifyParameterOnlyEdits() {
+  const f=fixture(),fx=f.native().layerEffects,source=fx.gradientFill;
+  source.offset.privateOffset={value:17};
+  source.gs99=enumeration('gradientInterpolationMethodType','linear');
+  source.gradient.colors=Array.from({length:32},(_,i)=>({
+    ...stop(Math.round(4096*i/31),i+0.25),midpoint:25+i,privateStop:[i,7]
+  }));
+  source.gradient.colors[31].color={_obj:'RGBColor',redFloat:1.07,greenFloat:-0.02,blueFloat:0.234};
+  source.gradient.transparency[0].extra={id:42};
+  const initial=clone(source);
+  const obs=await f.labels.observeEffectGradient(f.target,true,true,true);
+  const stack=['linear','radial','angle','reflected','diamond'].map((style,i)=>{
+    const gradient=clone(obs.gradient);
+    if(i)Object.assign(gradient.options,{style,angle:i/10,offset_y:-i,smoothness:i*512});
+    if(i===3)gradient.method='perceptual';
+    if(i===4)gradient.opacity_stops[0].opacity=25;
+    return {...obs.stack[0],gradient};
+  });
+  await f.write(obs,obs.gradient,{effect_gradient:{revision:obs.revision,gradient:obs.gradient,stack}});
+  const rows=f.native().layerEffects.gradientFillMulti;
+  assert.deepEqual(rows[0],initial);
+  for(const [i,item] of rows.entries()){
+    const expected=clone(initial);
+    if(i){
+      expected.type._value=stack[i].gradient.options.style;
+      expected.angle._value=i/10;
+      expected.offset.vertical=unit('percentUnit',-i);
+      expected.gradient.interfaceIconFrameDimmed=i*512;
+    }
+    if(i===3)expected.gs99._value='perceptual';
+    if(i===4)expected.gradient.transparency[0].opacity._value=25;
+    assert.deepEqual(item,expected);
+  }
+}
+
 async function main() {
+  await verifyParameterOnlyEdits();
   for(const compat of [false,true])for(const scenario of ['ok','invalid','readback','external'])
     await verifyIndependentStackFrames(compat,scenario);
   for(const compat of [false,true])for(const change of ['document','selection'])

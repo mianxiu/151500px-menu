@@ -643,6 +643,19 @@ class UxpTransport:
                 response_path=folder/('text-read-'+identity+'-response.json' if text_read else 'probe-response.json')
                 text_request=folder/('text-read-'+identity+'-request.json') if text_read else None
                 if text_read:request['text_read_receipt']=True
+                # Keep the existing private receipt names on the wire.
+                canvas_read=operation=='inspect' and (
+                    bool(payload.get('dimension_canvas')) and version(heartbeat.get('probe_version'))>=(0,3,325) or
+                    bool(payload.get('text_canvas')) and version(heartbeat.get('probe_version'))>=(0,3,327))
+                if canvas_read:
+                    request['dimension_receipt']=True
+                    canvas_started=folder/('dimension-'+identity+'-started.json')
+                    response_path=folder/('dimension-'+identity+'-response.json')
+                    canvas_stage='dispatch'
+                    def canvas_identity(value):
+                        return (isinstance(value,dict) and value.get('schema')==1 and
+                                value.get('probe_version')==heartbeat.get('probe_version') and
+                                all(value.get(k)==request[k] for k in ('id','session','operation')))
                 external_text=(payload.get('command') in ('text.proof','text.replace') and version(heartbeat.get('probe_version'))>=(0,3,121) or
                                payload.get('command')=='text.split' and version(heartbeat.get('probe_version'))>=(0,3,157) or
                                payload.get('command')=='dimension.apply' and version(heartbeat.get('probe_version'))>=(0,3,285))
@@ -735,18 +748,47 @@ class UxpTransport:
                     worker=native_preview.call.worker if isinstance(native_preview,BoundScript) else None
                     monitor=self.native_diagnostics=NativeDiagnostics(identity,worker)
                 while deadline is None or time.monotonic()<deadline:
+                    if canvas_read and canvas_stage=='dispatch':
+                        try:
+                            ack=json.loads(canvas_started.read_text('utf-8-sig'))
+                        except (FileNotFoundError,PermissionError,json.JSONDecodeError):
+                            ack=None
+                        if ack is not None:
+                            if not canvas_identity(ack) or ack.get('phase')!='started' or type(ack.get('readonly')) is not bool:
+                                raise UxpResultUnknown('画布背景开始回执身份不符，未重发')
+                            canvas_stage='pixels' if ack['readonly'] else 'modal'
+                            # A temporary duplicate or group visibility change may
+                            # need restoration. Never shorten an active modal wait.
+                            if ack['readonly']:deadline=min(deadline,time.monotonic()+12)
+                        elif time.monotonic()-started>=8 and not response_path.exists() and not canvas_started.exists():
+                            # Request lifetime is five seconds. The plugin must
+                            # publish its start record and check expiry before use.
+                            break
                     try:
                         if trace_group:reading=time.perf_counter()
                         response=self.pending.read_result(allow_unknown=True) if modifying else json.loads(response_path.read_text('utf-8-sig'))
                         if trace_group:max_read=max(max_read,time.perf_counter()-reading)
                         if response is not None and response.get('id')==identity and (native_wait is None or native_wait.done()):
-                            if operation=='inspect' and ('dimension_inspect' in payload or 'dimension_canvas' in payload) and (
+                            if operation=='inspect' and (canvas_read or 'dimension_inspect' in payload or 'dimension_canvas' in payload) and (
                                     response.get('schema')!=1 or response.get('session')!=request['session'] or
                                     response.get('operation')!='inspect' or response.get('phase') not in ('completed','failed')):
-                                raise RuntimeError('标注读取回执身份不符')
+                                raise RuntimeError('画布读取回执身份不符')
                             if smart_copy and (response.get('schema')!=1 or
                                     any(response.get(key)!=request[key] for key in ('session','operation'))):
                                 raise UxpRequestFailed('剪贴板读取回执身份不符')
+                            if canvas_read:
+                                if not canvas_identity(response):
+                                    raise UxpResultUnknown('画布背景回执身份不符，未重发')
+                                trace=response.get('timings_ms')
+                                metrics={k:trace[k] for k in ('dispatch_age_ms','operation_ms')
+                                         if isinstance(trace,dict) and type(trace.get(k)) is int}
+                                logging.info('%s canvas id=%s stage=%s outcome=%s elapsed_ms=%d metrics=%s',
+                                             'Dimension' if payload.get('dimension_canvas') else 'Text',
+                                             identity,canvas_stage,response['phase'],(time.monotonic()-started)*1000,metrics)
+                                if not response.get('result_unknown'):
+                                    for path in (response_path,canvas_started):
+                                        try:path.unlink(missing_ok=True)
+                                        except OSError:logging.warning('Could not clean canvas receipt id=%s',identity)
                             if text_read:
                                 if response.get('schema')!=1 or any(response.get(k)!=request[k] for k in ('session','operation')) or response.get('phase') not in ('completed','failed'):
                                     raise UxpResultUnknown('文字读取回执身份或状态不符，已保留原读取记录')
@@ -846,6 +888,13 @@ class UxpTransport:
                         max_wait=max(max_wait,time.perf_counter()-waiting)
                         if signalled:signals+=1
                         else:timeouts+=1
+                if canvas_read:
+                    from .settings import atomic_json
+                    atomic_json(folder/('dimension-'+identity+'-unknown.json'),{
+                        'request':{k:v for k,v in request.items() if k!='token'},'phase':'unknown',
+                        'stage':canvas_stage,'elapsed_ms':round((time.monotonic()-started)*1000)})
+                    logging.warning('Canvas id=%s stage=%s outcome=unknown',identity,canvas_stage)
+                    raise UxpResultUnknown('画布背景未获回执，已保留原请求，未重发')
                 if text_read:
                     from .settings import atomic_json
                     atomic_json(folder/('text-read-'+identity+'-unknown.json'),{

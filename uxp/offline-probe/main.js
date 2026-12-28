@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.322';
+const probeVersion = '0.3.327';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -65,6 +65,7 @@ async function publishInputToolState(tool,observedAt=Date.now(),observation=++in
   // A host read may finish after a newer read has already published its tool.
   if(observation<lastInputToolObservation)return;
   lastInputToolObservation=observation;
+  if(value.isModal)deferCanvasObservation();
   moveGuard?.tool(classID,value.isModal);
   const key=classID+'|'+value.isModal;
   if(!force && key===lastInputToolStateKey && !inputToolStatePending && observedAt-lastInputToolWrite<400)return;
@@ -87,7 +88,7 @@ async function publishInputToolState(tool,observedAt=Date.now(),observation=++in
 }
 const textToolClassIDs=new Set(['typeCreateOrEditTool','typeVerticalCreateOrEditTool','typeCreateMaskTool','typeVerticalCreateMaskTool','typeMaskTool','typeVerticalMaskTool']);
 let inputToolEventSequence=0,inputToolEventWriting=false,inputToolEventPending=null;
-async function inputToolEvent(event,descriptor) {
+async function inputToolEvent(event,descriptor,activeTool) {
   const state=descriptor?.state?._value;
   if(!heartbeatFolder || event!=='toolModalStateChanged' || descriptor?.kind?._value!=='tool' ||
      !['enter','exit'].includes(state))return;
@@ -96,7 +97,7 @@ async function inputToolEvent(event,descriptor) {
   if(tool!=='txBx'){
     // Four-character event IDs vary by tool/provider. Authenticate a
     // non-legacy event with the actual active tool and the same modal state.
-    const active=await require('photoshop').core.getActiveTool();
+    const active=await activeTool;
     tool=active?.classID ?? active?.classId;
     if(sequence!==inputToolEventSequence || !textToolClassIDs.has(tool) || active.isModal!==(state==='enter'))return;
   }
@@ -147,6 +148,12 @@ let observation={activity};
 let pendingResponse=null;
 let completedReceipts=[];
 let lastWorkAt=0,gradientNavigationUntil=0;
+// Only optional layer/metadata work yields to redraw. Explicit commands,
+// menu reads, input protection and completion receipts have their own paths.
+let canvasBusyUntil=0,lastSetAt=0;
+function deferCanvasObservation(){
+  canvasBusyUntil=Date.now()+320;
+}
 function rotationHandoff(request,response) {
   const result=response.result,gesture=result?.preview?.native_rotate_ready;
   // handoff consumes rotation_exit before serialization. Only the verified
@@ -666,7 +673,7 @@ async function updateLayerContext(folder,now,force=false,prepared=null,checkpoin
     try {
       activity.id_checks++;
       if(await labels.groupSelectionUnchanged(previous) && contextGeneration===generation){
-        if(listening)contextInterval=Math.min(225,previous.readAt+1000-now);
+        if(listening)contextInterval=Math.min(now<groupBurstUntil?225:425,previous.readAt+1000-now);
         return;
       }
     } catch(_){}
@@ -687,7 +694,10 @@ async function updateLayerContext(folder,now,force=false,prepared=null,checkpoin
   // measuring from its start would immediately launch another costly read.
   const readDone=Date.now();contextReadAt=generation===contextGeneration?readDone:0;
   const empty=listening && value?.kind==='none' && value.document_id===null;
-  contextInterval=Math.max(error?1000:empty?800:100,Math.min(1000,readDone-now));
+  // A large selection cannot use the cheap ID-only check. A notification
+  // invalidates this delay immediately, even during the first interval.
+  const expensive=listening && (nativeSelection || value?.layer_ids?.length>4);
+  contextInterval=Math.max(error?1000:empty?800:expensive?500:100,Math.min(1000,readDone-now));
   observation.background={selection_ms:readDone-now,interval_ms:contextInterval,completed_at_ms:readDone,error};
   if(generation!==contextGeneration)return;
   labels.observeGroups?.(error?null:value,nativeSelection?null:labels.selectionMatches);
@@ -724,7 +734,8 @@ async function saveProof(request,doc) {
   const entry=await folder.createFile('text-proof-'+request.id+'.png',{overwrite:false});
   try{
     const {constants}=require('photoshop');
-    await doc.saveAs.png(entry,{method:constants.PNGMethod.QUICK,compression:1,interlaced:false},true);
+    const thumbnail=request.operation==='inspect' && (request.dimension_canvas || request.text_canvas);
+    await doc.saveAs.png(entry,{method:constants.PNGMethod.QUICK,compression:thumbnail?0:1,interlaced:false},true);
   }catch(e){await entry.delete();throw e;}
   setTimeout(async()=>{try{await entry.delete();}catch(_){}},60000);
 }
@@ -732,6 +743,17 @@ async function record(folder, name, value, stillCurrent=null) {
   const file = await folder.createFile(name, {overwrite: true});
   if(stillCurrent && !stillCurrent())return false;
   await file.write(JSON.stringify(value));
+}
+// A reader can transiently hold the file open on Windows. Retry publishing
+// the same terminal result only, never dispatch the canvas request again.
+async function canvasResult(folder,name,value) {
+  for(let attempt=0;;attempt++){
+    try{return await record(folder,name,value);}
+    catch(error){
+      if(attempt===3)throw error;
+      await new Promise(resolve=>setTimeout(resolve,20*(attempt+1)));
+    }
+  }
 }
 // Only the plugin writes these two files, in sequence, for this request.
 // A failed frame publication must still reach the caller. Never retry it.
@@ -990,7 +1012,7 @@ async function probe(reason) {
       }
       // Photoshop 24 serializes background descriptor reads with zoom redraw.
       // Keep explicit Caps reads above responsive and defer only idle polling.
-      if(now<gradientNavigationUntil && !completionContext)return;
+      if((now<gradientNavigationUntil || now<canvasBusyUntil) && !completionContext)return;
       if(await updateLayerContext(folder,now,false,null,idleCheckpoint))completionContext=null;
       if(!commandYielded && !groupPollMissed)await refreshMetadata(folder,idleCheckpoint);
     }
@@ -1014,6 +1036,9 @@ async function probe(reason) {
     const textReceipt=request.session===session && /^[0-9a-f]{32}$/.test(request.id) &&
       request.operation==='inspect' && request.text_inspect===true && request.text_fast===true && request.text_read_receipt===true
       ?'text-read-'+request.id+'-response.json':null;
+    const canvasReceipt=request.session===session && /^[0-9a-f]{32}$/.test(request.id) &&
+      request.operation==='inspect' && (request.dimension_canvas || request.text_canvas) && request.dimension_receipt===true
+      ?'dimension-'+request.id:null;
     if(modifying) {
       // A durable accepted/final receipt survives plugin reload. Its presence
       // consumes this ID even if no final result could be recorded.
@@ -1023,12 +1048,13 @@ async function probe(reason) {
     if(request.expires_at_ms<Date.now()) {
       const dimensionRead=request.operation==='inspect' && request.session===session &&
         /^[0-9a-f]{32}$/.test(request.id) && (request.dimension_inspect===true || !!request.dimension_canvas);
-      if(textReceipt || smartCopy || dimensionRead){
+      if(textReceipt || smartCopy || dimensionRead || canvasReceipt){
         const rejected={schema:1,session,id:request.id,probe_version:probeVersion,operation:request.operation,
-          phase:'failed',error:dimensionRead?'标注读取开始前已过期，请重新读取画布':
+          phase:'failed',error:dimensionRead?'标注读取开始前已过期，请重新读取画布':canvasReceipt?'画布读取开始前已过期，请重新读取画布':
             smartCopy?'复制开始前已过期':'文字读取开始前已过期，请重新读取文字',
           not_executed:true,completed_at_ms:Date.now()};
-        await record(folder,textReceipt||'probe-response.json',rejected);
+        if(canvasReceipt)await canvasResult(folder,canvasReceipt+'-response.json',rejected);
+        else await record(folder,textReceipt||'probe-response.json',rejected);
         seen.add(request.id);lastRequest=request.id;return;
       }
       if(!modifying){await idleRead();return;}
@@ -1178,17 +1204,21 @@ async function probe(reason) {
       else if(request.operation==='inspect'&&request.dimension_inspect===true){
         response.dimension=await labels.inspectDimension();
       }
-      else if(request.operation==='inspect'&&request.dimension_canvas){
-        response.result=await labels.readDimensionCanvas(request,async pixels=>{
-          const entry=await folder.createFile('text-canvas-'+request.id+'.rgba',{overwrite:false});
-          try{await entry.write(pixels.buffer,{format:uxp.storage.formats.binary});}
-          catch(error){await entry.delete();throw error;}
-          setTimeout(async()=>{try{await entry.delete();}catch(_){}},60000);
-        });
-      }
-      else if(request.operation==='inspect'&&request.text_canvas){
-        response.result=await labels.readTextCanvas(request,async pixels=>{
-          const entry=await folder.createFile('text-canvas-'+request.id+'.rgba',{overwrite:false});
+      else if(request.operation==='inspect'&&(request.dimension_canvas || request.text_canvas)){
+        if(canvasReceipt){
+          // Do not enter a modal operation until its own start record exists.
+          // In particular, never hide a group after a stalled I/O crossed expiry.
+          const readonly=!request.dimension_canvas?.exclude_group_id && typeof previewHost.imaging?.getPixels==='function';
+          await record(folder,canvasReceipt+'-started.json',{schema:1,session,id:request.id,probe_version:probeVersion,
+            operation:'inspect',phase:'started',readonly});
+          if(Date.now()>request.expires_at_ms){
+            response.not_executed=true;
+            throw Error('画布取图开始前已过期，请重新读取');
+          }
+        }
+        const readCanvas=request.dimension_canvas?labels.readDimensionCanvas:labels.readTextCanvas;
+        response.result=await readCanvas(request,async (pixels,encoding)=>{
+          const entry=await folder.createFile('text-canvas-'+request.id+(encoding==='rgb'?'.rgb':'.rgba'),{overwrite:false});
           try{await entry.write(pixels.buffer,{format:uxp.storage.formats.binary});}
           catch(error){await entry.delete();throw error;}
           setTimeout(async()=>{try{await entry.delete();}catch(_){}},60000);
@@ -1358,7 +1388,10 @@ async function probe(reason) {
       await executionStage('persist-result');
       await finishResponse(folder,response,groupFile);
     }
-    else await record(folder, textReceipt||'probe-response.json', response);
+    else if(canvasReceipt){
+      response.timings_ms={operation_ms:timings.operation_ms,dispatch_age_ms:operationStarted-(request.expires_at_ms-5000)};
+      await canvasResult(folder,canvasReceipt+'-response.json',response);
+    }else await record(folder, textReceipt||'probe-response.json', response);
     lastRequest = request.id;
     if(['shape.preview','shape.legacy.preview'].includes(request.command))lastHeartbeat=0;
     // Capture gets a quiet period while its write follows; after modification
@@ -1385,6 +1418,7 @@ probe('startup');
 const moveInterruptions=['copyEvent','copyMerged','cut','paste','save','print','placeEvent','transform',
   'move','duplicate','show','hide','zoomIn','zoomOut','fitOnScreen','actualPixels'];
 Promise.resolve().then(()=>require('photoshop').action.addNotificationListener(moveInterruptions,event=>{
+  if(['zoomIn','zoomOut','fitOnScreen','actualPixels','transform','move'].includes(event))deferCanvasObservation();
   if(!moveGuard)return;
   moveGuard.event(event);
   contextGeneration++;contextReadAt=0;
@@ -1409,11 +1443,18 @@ Promise.resolve().then(()=>require('photoshop').action.addNotificationListener(
     moveGuard?.event(event,descriptor);
     labels.groupEvent?.(event,descriptor);
     if(event==='toolModalStateChanged' || event==='modalStateChanged') {
-      publishInputToolState(undefined,Date.now(),++inputToolObservationSequence,true).catch(error=>console.log('Modal tool observation unavailable',String(error)));
-      inputToolEvent(event,descriptor).catch(error=>console.log('Input tool event unavailable',String(error)));
+      deferCanvasObservation();
+      const stamp=Date.now(),observationID=++inputToolObservationSequence;
+      const active=(async()=>require('photoshop').core.getActiveTool())();
+      active.then(tool=>tool && publishInputToolState(tool,stamp,observationID,true))
+        .catch(error=>console.log('Modal tool observation unavailable',String(error)));
+      inputToolEvent(event,descriptor,active).catch(error=>console.log('Input tool event unavailable',String(error)));
       return;
     }
     if(event==='set') {
+      const now=Date.now();
+      if(lastSetAt && now>=lastSetAt && now-lastSetAt<160)deferCanvasObservation();
+      lastSetAt=now;
       const raw=descriptor?.to?.kuiBrightnessLevel;
       const theme={kPanelBrightnessOriginal:'light',kPanelBrightnessLightGray:'light-gray',
         kPanelBrightnessMediumGray:'dark-gray',kPanelBrightnessDarkGray:'dark'}[typeof raw==='string'?raw:raw?._value];
@@ -1424,6 +1465,7 @@ Promise.resolve().then(()=>require('photoshop').action.addNotificationListener(
         lastHeartbeat=0;
       }
     }
+    if(event!=='set'){canvasBusyUntil=0;lastSetAt=0;}
     invalidateSelection();
     observation.notifications={...observation.notifications,received:observation.notifications.received+1,
       last_event:event,last_event_at_ms:Date.now()};

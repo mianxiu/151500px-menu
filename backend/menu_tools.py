@@ -42,6 +42,7 @@ class MenuTools:
         self.search=LayerSearch(app)
         self.text=TextTools(app)
         self.dimension=DimensionTools(app)
+        self._canvas_frame=None
         self.dimension_only=False
         self._font_catalog_cache=None
         self._disk_font_catalog=None
@@ -449,6 +450,7 @@ class MenuTools:
                     raise ValueError('当前模式需要读取原画布')
                 canvas_conn=text_canvas.connection(self.app.runtime,self.app.desktop.target) if getattr(self.app,'runtime',None) else None
                 canvas_installed=getattr(getattr(self.app,'canvas_install',None),'inspection',{}).get('installation')=='installed'
+                options={'recent':self._canvas_frame} if self._canvas_frame and not exclude_group_id else {}
                 # When editing an existing dimension group, always use UXP read_reference so the edited group is hidden cleanly.
                 if dim_mode and exclude_group_id>0 and reference:
                     memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,dimension=True,exclude_group_id=exclude_group_id)
@@ -463,10 +465,11 @@ class MenuTools:
                             raise text_canvas.CanvasTargetChanged() from error
                         if error.state!='limited' or not reference:raise
                         await guard()
-                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,dimension=dim_mode,exclude_group_id=exclude_group_id)
+                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,dimension=dim_mode,exclude_group_id=exclude_group_id,**options)
                 else:
                     try:
-                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,dimension=dim_mode,exclude_group_id=exclude_group_id)
+                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,
+                                                             dimension=dim_mode,exclude_group_id=exclude_group_id,**options)
                     except text_canvas.CanvasUnavailable as error:
                         if isinstance(error,text_canvas.CanvasTargetChanged) or not canvas_conn:raise
                         await guard()
@@ -493,6 +496,16 @@ class MenuTools:
                             saved['canvas_history']=latest['canvas_history']
                     if not background:result['reference']=True
                     result['revision']=saved['revision']
+                    if result.pop('_reusable',False) and result.get('reference') and not exclude_group_id:
+                        # Keep one private copy for at most the lifetime of the
+                        # original mapping. A hit never extends that lifetime.
+                        key=result['mapping']
+                        document=saved['document'] if dim_mode else saved['canvas_document']
+                        self._canvas_frame=text_canvas.CanvasFrame(key,saved['target'],saved['canvas_history'],
+                                                                  document,dict(result),memory[:])
+                        def expire():
+                            if self._canvas_frame and self._canvas_frame.identity==key:self._canvas_frame=None
+                        asyncio.get_running_loop().call_later(20,expire)
                 except BaseException:memory.close();raise
                 asyncio.get_running_loop().call_later(20,memory.close)
             elif action=='text.find':

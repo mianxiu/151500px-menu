@@ -6,6 +6,7 @@ import mmap
 import os
 import secrets
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from .paths import ROOT
@@ -190,16 +191,39 @@ async def read(runtime, hwnd, target, *, background=False, trace=None, legacy_br
         for path in (rgba,bgra,request,result):path.unlink(missing_ok=True)
 
 
-def read_reference(bridge,saved,*,dimension=False,exclude_group_id=0):
+@dataclass(frozen=True)
+class CanvasFrame:
+    identity: str
+    target: dict
+    history: int
+    document: list
+    info: dict
+    pixels: bytes
+
+
+def _reference_sizes(sw,sh):
+    longest=max(sw,sh)
+    scale=min(1,1024/longest)
+    yield tuple(max(1,int(n*scale+0.5)) for n in (sw,sh))
+    step=1
+    while longest>step*1024:step*=2
+    if step>1 and longest>=994*step and not sw%step and not sh%step:
+        yield sw//step,sh//step
+
+
+def read_reference(bridge,saved,*,dimension=False,exclude_group_id=0,recent=None):
     """Read a composite from the same UXP revision (optionally hiding an edited dimension group)."""
     import re
     target=saved['target']
     history=saved.get('canvas_history')
     if type(history) is not int:raise CanvasUnavailable('请重新读取文字后查看原画布',state='limited')
     canvas_key='dimension_canvas' if dimension else 'text_canvas'
+    document=saved['document'] if dimension else saved.get('canvas_document')
     canvas_arg={'revision':saved['revision'],'history':history}
     if dimension and type(exclude_group_id) is int and exclude_group_id>0:
         canvas_arg['exclude_group_id']=exclude_group_id
+    elif document and recent and recent.target==target and recent.history==history and recent.document==document:
+        canvas_arg['reuse_frame_id']=recent.identity
     response=bridge.transport.call('inspect',target=target,**{canvas_key:canvas_arg})
     identity=response['id']
     frame=response.get('result',{})
@@ -213,22 +237,46 @@ def read_reference(bridge,saved,*,dimension=False,exclude_group_id=0):
     if any(type(n) is not int or n<1 for n in (w,h,sw,sh)):raise CanvasUnavailable('原画布尺寸无效')
     folder=Path(bridge.transport.folder)
     thumbnail=False
-    if dimension:
-        if tuple(saved['document'][:2])!=(sw,sh):raise CanvasTargetChanged()
-        scale=min(1,1024/max(sw,sh))
-        thumbnail=(w,h)==tuple(max(1,int(n*scale+0.5)) for n in (sw,sh))
+    if document is not None:
+        if not isinstance(document,list) or len(document)!=3 or tuple(document[:2])!=(sw,sh):raise CanvasTargetChanged()
+        thumbnail=(w,h) in _reference_sizes(sw,sh)
+        metrics=frame.get('canvas_metrics')
+        if isinstance(metrics,dict):
+            fields=('prepare_ms','duplicate_ms','resize_ms','encode_ms','sample_ms','data_ms','output_ms','components','level','beta')
+            logging.info('%s image id=%s metrics=%s','Dimension' if dimension else 'Text',identity,
+                         {k:metrics[k] for k in fields if type(metrics.get(k)) is int})
+        if 'reuse_frame_id' in frame:
+            if (not recent or not thumbnail or 'reuse_frame_id' not in canvas_arg or
+                    frame['reuse_frame_id']!=canvas_arg['reuse_frame_id'] or identity==recent.identity):
+                raise CanvasTargetChanged()
+            info=recent.info
+            if ((info['width'],info['height'])!=(w,h) or info['mapping']!=recent.identity or
+                    frame.get('encoding') not in ('png','rgb','rgba') or
+                    (info.get('encoding')=='png')!=(frame.get('encoding')=='png')):
+                raise CanvasTargetChanged()
+            logging.info('Canvas image id=%s reused validated thumbnail',identity)
+            return _mapping(identity,recent.pixels),{**info,'mapping':identity}
     if frame.get('encoding')=='png' and ((w,h)==(sw,sh) or thumbnail):
-        memory,info=staged_frame(folder,response,target,check_png_size=dimension)
-    elif frame.get('encoding')=='rgba' and max(w,h)<=1024:
-        path=folder/('text-canvas-'+identity+'.rgba')
+        memory,info=staged_frame(folder,response,target,check_png_size=document is not None)
+    elif max(w,h)<=1024 and (frame.get('encoding')=='rgba' or (thumbnail and frame.get('encoding')=='rgb')):
+        rgb=frame['encoding']=='rgb'
+        size=w*h*(3 if rgb else 4)
+        path=folder/('text-canvas-'+identity+('.rgb' if rgb else '.rgba'))
         try:
-            if path.stat().st_size!=w*h*4:raise CanvasUnavailable('原画布像素不完整')
+            if path.stat().st_size!=size:raise CanvasUnavailable('原画布像素不完整')
             pixels=path.read_bytes()
-            if len(pixels)!=w*h*4:raise CanvasUnavailable('原画布像素不完整')
+            if len(pixels)!=size:raise CanvasUnavailable('原画布像素不完整')
+            if rgb:
+                # Expand opaque thumbnails off the Photoshop thread.
+                rgba=bytearray(b'\xff')*(w*h*4)
+                for channel in range(3):rgba[channel::4]=pixels[channel::3]
+                pixels=rgba
             memory=_mapping(identity,pixels)
         finally:path.unlink(missing_ok=True)
         info={'mapping':identity,'width':w,'height':h,'history':history}
     else:raise CanvasUnavailable('原画布图像格式无效')
+    if not exclude_group_id and thumbnail and frame.get('reusable') is True and len(memory)<=6*1024*1024:
+        info['_reusable']=True
     return memory,{**info,'source_width':sw,'source_height':sh,'reference':True}
 
 

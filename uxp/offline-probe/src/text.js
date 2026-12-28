@@ -1,7 +1,8 @@
 const createTableTools=require('./table.js');
 
 function createTextTools(ps,session,capture,readTree,options={}) {
-  let snapshot=null,serial=0;
+  let snapshot=null,serial=0,reference=options.canvasReference;
+  const canReference=doc=>reference ? reference.available(doc) : typeof ps.imaging?.getPixels==='function'||canProof(doc);
   const indents=['startIndent','endIndent','firstLineIndent'];
   const paragraphDistances=['spaceBefore','spaceAfter',...indents];
   const hyphenationFields={hyphenateWordSize:[1,99],hyphenatePreLength:[0,99],hyphenatePostLength:[0,99],hyphenateLimit:[0,99],hyphenationZone:[0,1296]};
@@ -784,7 +785,7 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     finally {if(trace)trace.target_ms=Math.round(now()-started);}
     if(tableOnly||newText){
       const row=await tableAnchor(target),doc=ps.app.activeDocument,revision=session+':table:'+String(++serial);
-      snapshot={target,row,revision,time:Date.now(),tableOnly:true,newText};
+      snapshot={target,row,revision,time:Date.now(),tableOnly:true,newText,document:row.document,history:row.history};
       if(newText){
         const size=Number.isFinite(defaults?.size)&&defaults.size>=.01&&defaults.size<=1296?
           defaults.size:Math.min(24,doc.height*.075*72/doc.resolution);
@@ -804,11 +805,11 @@ function createTextTools(ps,session,capture,readTree,options={}) {
           text_rgb:doc.colorProfileName==='sRGB IEC61966-2.1',table_document:row.document,canvas_history:row.history,
           object_text_frame:{box:[.1,.1,1,1],em,wrap:false,color:channels.map(Math.round)},
           style_source:{textStyleRange:initial.textStyleRange,paragraphStyleRange:initial.paragraphStyleRange,kerningRange:[]},
-          canvas_reference_available:typeof ps.imaging?.getPixels==='function'||canProof(doc)};
+          canvas_document:snapshot.document,canvas_reference_available:canReference(doc)};
       }
       return {target,revision,name:doc.title||doc.name||'表格',text:'',table_only:true,table_document:row.document,
         table_color_profile:doc.colorProfileName,
-        canvas_history:row.history,canvas_reference_available:typeof ps.imaging?.getPixels==='function'||canProof(doc)};
+        canvas_history:row.history,canvas_document:snapshot.document,canvas_reference_available:canReference(doc)};
     }
     const stamp=fast?{}:null;
     if(target.layer_ids.length>1){
@@ -820,15 +821,16 @@ function createTextTools(ps,session,capture,readTree,options={}) {
       rows.sort((a,b)=>(b.itemIndex??0)-(a.itemIndex??0));
       const revision=session+':multi-text:'+String(++serial);
       const byId=new Map(rows.map(row=>[row.layerID,clone({...row,itemIndex:undefined})]));
-      snapshot={target,rows:byId,revision,time:Date.now(),multi:true};
-      const doc=ps.app.activeDocument,supportsProof=canProof(doc);
+      const doc=ps.app.activeDocument;
+      snapshot={target,rows:byId,revision,time:Date.now(),multi:true,history:multiStamp.history,
+        document:[doc.width,doc.height,doc.resolution]};
       if(trace)Object.assign(trace,{source_width:doc.width,source_height:doc.height,layers:rows.length});
       return {
         target,revision,multi_text:true,name:rows.length+' 个文字图层',text:'',resolution:doc.resolution,
         typography_supported:true,style_scope_supported:true,typography_runs_supported:true,
         advanced_typography:true,extended_typography:true,opentype_supported:true,
         east_asian_paragraph_supported:rows.every(r=>supportsEastAsianParagraph(r.textKey)),
-        canvas_reference_available:typeof ps.imaging?.getPixels==='function'||supportsProof,
+        canvas_document:snapshot.document,canvas_reference_available:canReference(doc),
         text_rgb:doc.mode===ps.constants.DocumentMode.RGB &&
           doc.bitsPerChannel===ps.constants.BitsPerChannelType.EIGHT && doc.colorProfileName==='sRGB IEC61966-2.1',
         canvas_history:multiStamp.history,
@@ -850,10 +852,10 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     try {row=await descriptor(target,true,stamp);}
     finally {if(trace)trace.descriptor_ms=Math.round(now()-started);}
     const revision=session+':text:'+String(++serial);
-    snapshot={target,row,revision,time:Date.now()};
     const doc=ps.app.activeDocument,supportsProof=canProof(doc);
+    snapshot={target,row,revision,time:Date.now(),history:stamp?.history,document:[doc.width,doc.height,doc.resolution]};
     if(trace)Object.assign(trace,{source_width:doc.width,source_height:doc.height,characters:row.textKey?.textKey?.length??0});
-    const capabilities={split_typography_supported:true,canvas_reference_available:typeof ps.imaging?.getPixels==='function'||supportsProof,advanced_typography:true,typography_runs_supported:true,opentype_supported:true,kerning_supported:row.layerKind===5||canKern(row.textKey),
+    const capabilities={split_typography_supported:true,canvas_document:snapshot.document,canvas_reference_available:canReference(doc),advanced_typography:true,typography_runs_supported:true,opentype_supported:true,kerning_supported:row.layerKind===5||canKern(row.textKey),
       east_asian_paragraph_supported:supportsEastAsianParagraph(row.textKey),
       ...(doc.mode===ps.constants.DocumentMode.RGB && doc.bitsPerChannel===ps.constants.BitsPerChannelType.EIGHT
         ?{table_document:[doc.width,doc.height,doc.resolution],table_color_profile:doc.colorProfileName}:{}),
@@ -1660,57 +1662,17 @@ function createTextTools(ps,session,capture,readTree,options={}) {
   }
   // A reference contains the original text. It must never be painted as a background under the draft.
   async function canvas(request,writePixels){
-    const saved=snapshot, expected=request.text_canvas;
-    if(!saved || expected.revision!==saved.revision || !Number.isSafeInteger(expected.history) ||
-       !sameTarget(saved.target,request.target))return {stale:true};
-    const current=async()=>sameTarget(await capture(),saved.target) && await historyID()===expected.history;
-    if(!await current())return {stale:true};
-    const doc=ps.app.activeDocument,w=doc.width,h=doc.height;
-    if(![w,h].every(n=>Number.isSafeInteger(n)&&n>0))throw Error('画布尺寸无效');
-    const frame={frame_id:request.id,document_id:doc.id,layer_id:saved.target.active_layer_id,
-      source_width:w,source_height:h,history:expected.history};
-    if(typeof ps.imaging?.getPixels!=='function'){
-      if(!canProof(doc))return {unavailable:true};
-      return ps.core.executeAsModal(async()=>{
-        if(!await current())return {stale:true};
-        const before=await proofStamp(doc);
-        await options.saveProof(request,doc);
-        if(!await current() || !same(before,await proofStamp(doc)))return {stale:true};
-        return {...frame,width:w,height:h,encoding:'png',restored:true};
-      },{commandName:'读取原画布',timeOut:0});
-    }
-    const scale=Math.min(1,1024/Math.max(w,h));
-    const width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
-    return ps.core.executeAsModal(async()=>{
-      if(!await current())return {stale:true};
-      const image=await ps.imaging.getPixels({documentID:doc.id,historyStateID:expected.history,
-        sourceBounds:{left:0,top:0,right:w,bottom:h},targetSize:{width,height},
-        componentSize:8,colorSpace:'RGB',colorProfile:'sRGB IEC61966-2.1',applyAlpha:false});
-      try{
-        const data=image.imageData,b=image.sourceBounds,level=image.level??0;
-        if(!Number.isInteger(level)||level<0||level>30||!data||data.componentSize!==8||
-           ![3,4].includes(data.components)||![data.width,data.height].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=1024))
-          throw Error('原画布像素格式无效');
-        const rgba=new Uint8Array(width*height*4);
-        if(data.width && data.height){
-          const raw=await data.getData({chunky:true}),step=2**level;
-          if(raw.length!==data.width*data.height*data.components || !b || ![b.left,b.top,b.right,b.bottom].every(Number.isFinite) ||
-             b.left<0||b.top<0||b.right<=b.left||b.bottom<=b.top||b.right>Math.ceil(w/step)||b.bottom>Math.ceil(h/step))
-            throw Error('原画布像素边界无效');
-          const left=Math.min(width-1,Math.round(b.left*step*width/w)),top=Math.min(height-1,Math.round(b.top*step*height/h));
-          const right=Math.max(left+1,Math.min(width,Math.round(b.right*step*width/w)));
-          const bottom=Math.max(top+1,Math.min(height,Math.round(b.bottom*step*height/h)));
-          for(let y=top;y<bottom;++y)for(let x=left;x<right;++x){
-            const i=(Math.floor((y-top)*data.height/(bottom-top))*data.width+Math.floor((x-left)*data.width/(right-left)))*data.components;
-            const j=(y*width+x)*4;
-            rgba[j]=raw[i];rgba[j+1]=raw[i+1];rgba[j+2]=raw[i+2];rgba[j+3]=data.components===4?raw[i+3]:255;
-          }
-        }
-        if(!await current())return {stale:true};
-        await writePixels(rgba);
-        return {...frame,width,height,encoding:'rgba'};
-      }finally{image.imageData?.dispose();}
-    },{commandName:'读取原画布',timeOut:0});
+    const saved=snapshot,expected=request.text_canvas;
+    if(!saved || !expected || expected.revision!==saved.revision || !Number.isSafeInteger(expected.history) ||
+       expected.history!==saved.history || !sameTarget(saved.target,request.target))return {stale:true};
+    const current=async()=>{
+      if(!sameTarget(await capture(),saved.target) || await historyID()!==expected.history)return false;
+      const doc=ps.app.activeDocument;
+      return doc.id===saved.target.document_id && doc.width===saved.document[0] &&
+        doc.height===saved.document[1] && doc.resolution===saved.document[2];
+    };
+    if(!reference)reference=require('./canvas-reference.js')(ps,options);
+    return reference.read({request,saved,expected,current,writePixels,proofStamp,legacyProof:canProof});
   }
   return {read,canvas,replace,split,prepareObject,finishObject,menuSource,fonts:availableFonts};
 }

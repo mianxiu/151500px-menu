@@ -263,6 +263,41 @@ class UxpDiscoveryTests(unittest.TestCase):
                     self.transport.call('inspect',dimension_inspect=True,timeout=.15)
                 sent.assert_called_once()
 
+    def test_dimension_canvas_uses_private_receipt_and_never_replays_unknown(self):
+        from backend.uxp_bridge import UxpResultUnknown
+        folder=self.heartbeat(24)
+        self.transport.config.write_text(json.dumps({'token':'a'*64}),'utf-8')
+        heartbeat=folder/'probe-last.json'
+        heartbeat.write_text(json.dumps({**json.loads(heartbeat.read_text('utf-8')),'probe_version':'0.3.325','session':'s'}),'utf-8')
+        for case in ('ok','text','stale','bad_ack','missing'):
+            version='0.3.325' if case=='ok' else '0.3.327'
+            heartbeat.write_text(json.dumps({**json.loads(heartbeat.read_text('utf-8')),'probe_version':version}),'utf-8')
+            def publish(source,destination):
+                request=json.loads(source.read_text('utf-8'))
+                self.assertTrue(request['dimension_receipt'])
+                source.replace(destination)
+                prefix='dimension-'+request['id']
+                reply=dict(id=request['id'],session='s',schema=1,operation='inspect',phase='completed',probe_version=version)
+                (folder/'probe-response.json').write_text(json.dumps(reply),'utf-8')
+                ack=dict(reply,phase='started',readonly=False)
+                if case=='bad_ack':ack['session']='old'
+                (folder/(prefix+'-started.json')).write_text(json.dumps(ack),'utf-8')
+                if case=='stale':reply['session']='old'
+                if case!='missing':(folder/(prefix+'-response.json')).write_text(json.dumps(reply),'utf-8')
+            with self.subTest(case=case),patch('backend.uxp_bridge.publish_request',side_effect=publish) as sent:
+                field='dimension_canvas' if case=='ok' else 'text_canvas'
+                def read():return self.transport.call('inspect',**{field:{'revision':'r','history':6}},timeout=.15)
+                if case in ('ok','text'):
+                    self.assertEqual(read()['phase'],'completed')
+                    self.assertFalse(list(folder.glob('dimension-*.json')))
+                else:
+                    with self.assertRaisesRegex((RuntimeError,UxpResultUnknown),'未获回执|身份不符'):read()
+                sent.assert_called_once()
+        unknown,=folder.glob('dimension-*-unknown.json')
+        state=json.loads(unknown.read_text('utf-8'))
+        self.assertEqual(state['stage'],'modal')
+        self.assertNotIn('token',state['request'])
+
     def test_only_matching_terminal_read_failure_proves_request_exit(self):
         from backend.uxp_bridge import UxpRequestFailed, publish_request
         folder=self.heartbeat(24);self.transport.config.write_text('{"token":"test"}','utf-8')
