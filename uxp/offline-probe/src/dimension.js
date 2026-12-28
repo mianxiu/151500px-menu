@@ -464,16 +464,13 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     return id;
   }
 
-  async function createTextLayer(doc, item) {
+  async function createTextLayer(doc, item, face) {
     const text = String(item.text);
     const fontPx = Math.max(4, item.font_pt * doc.resolution / 72);
     const character = {
       _obj: 'textStyle',
-      fontPostScriptName: 'MicrosoftYaHei',
-      fontName: 'Microsoft YaHei',
-      fontStyleName: 'Regular',
-      fontScript: 25,
-      fontTechnology: 1,
+      ...(face || { fontPostScriptName: 'MicrosoftYaHei', fontName: 'Microsoft YaHei',
+        fontStyleName: 'Regular', fontScript: 25, fontTechnology: 1 }),
       fontAvailable: true,
       horizontalScale: 100,
       verticalScale: 100,
@@ -728,6 +725,28 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       if (!doc || doc.id !== request.target.document_id || !sameTarget(await safeTarget(), request.target)) {
         throw Error('Photoshop 文档或选区已改变，未写入标注');
       }
+      // Resolve explicit faces in the active PS session before touching any existing group.
+      const faces = new Map();
+      let catalog;
+      for (const item of params.rendered) {
+        const id = item.font_ps;
+        if (id === undefined || faces.has(id)) continue;
+        let font;
+        try { font = ps.app.fonts.getByName(id); } catch (_) {}
+        if (font?.postScriptName === id && font.family && typeof font.style === 'string') {
+          faces.set(id, { fontPostScriptName: id, fontName: font.family, fontStyleName: font.style });
+        } else {
+          // Some hosts expose the exact face only via the application fontList descriptor.
+          if (!catalog) catalog = options.readFonts ? await options.readFonts(true) : [];
+          const row = catalog.find(face => face[2] === id);
+          if (!row) throw Error('Photoshop 未找到所选标注字体，请重新选择字体');
+          faces.set(id, { fontPostScriptName: id, fontName: row[0], fontStyleName: row[1] });
+        }
+      }
+      if (faces.size && (context.isCancelled || Date.now() > request.expires_at_ms ||
+          ps.app.activeDocument?.id !== doc.id || !sameTarget(await safeTarget(), request.target))) {
+        throw Error('Photoshop 文档或选区已改变，未写入标注');
+      }
       const groupName = existingGroupId > 0
         ? requestedGroupName
         : deduplicateGroupName(requestedGroupName, collectGroupNames(doc));
@@ -808,6 +827,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
 
         const createdIds = [];
         let firstTextId = 0;
+        const fontChecks = [];
         for (const item of params.rendered) {
           if (context.isCancelled || Date.now() > request.expires_at_ms) throw Error('尺寸标注操作已取消');
           const lineId = await createStrokedShapeLayer(
@@ -819,12 +839,16 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
             item.line_style || 'solid'
           );
           createdIds.push(lineId);
+          if (item.arrow_segments?.length) {
+            createdIds.push(await createStrokedShapeLayer(doc, `${item.name} · 箭头`,
+              item.arrow_segments, item.arrow_color, item.stroke_width, item.line_style || 'solid'));
+          }
           if (Array.isArray(item.fill_polygons) && item.fill_polygons.length) {
             const arrowId = await createFilledShapeLayer(
               doc,
               `${item.name} · 箭头`,
               item.fill_polygons,
-              item.color
+              item.arrow_color || item.color
             );
             createdIds.push(arrowId);
           }
@@ -839,11 +863,23 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
             );
             createdIds.push(badgeId);
           }
-          const textId = await createTextLayer(doc, item);
+          const textId = await createTextLayer(doc, item, faces.get(item.font_ps));
+          if (item.font_ps) fontChecks.push({ id: textId, font: item.font_ps });
           if (!firstTextId) firstTextId = textId;
           createdIds.push(textId);
         }
 
+        if (fontChecks.length) {
+          const readback = await batch(fontChecks.map(({ id }) => ({
+            _obj: 'get', _target: [{ _ref: 'property', _property: 'textKey' },
+              { _ref: 'layer', _id: id }, { _ref: 'document', _id: doc.id }]
+          })));
+          if (readback.length !== fontChecks.length || fontChecks.some(({ font }, i) => {
+            const runs = readback[i]?.textKey?.textStyleRange;
+            return !Array.isArray(runs) || !runs.length ||
+              runs.some(run => run.textStyle?.fontPostScriptName !== font);
+          })) throw Error('标注字体读回不符，请确认字体可用');
+        }
         let groupId = 0;
         let resolvedParentId = 0;
         let resolvedParentName = '';

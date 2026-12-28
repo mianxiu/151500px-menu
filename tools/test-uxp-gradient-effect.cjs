@@ -381,7 +381,7 @@ async function verifyContinuousDrag(count,compat=false) {
   assert.deepEqual(f.native(),initial);
 }
 
-async function verifyInterruptedDrag(change,compat) {
+async function verifyInterruptedDrag(change,compat,interrupt="after-ack") {
   const f=fixture(),fx=f.native().layerEffects;
   fx.gradientFillMulti=Array.from({length:5},(_,i)=>{
     const item=clone(fx.gradientFill);
@@ -392,14 +392,26 @@ async function verifyInterruptedDrag(change,compat) {
   delete fx.gradientFill;
   const initial=clone(f.native());
   f.flags.compat=compat;
-  f.ps.core.redrawDocument=async()=>{};
+  let redraws=0;
+  f.ps.core.redrawDocument=async ({documentID})=>{
+    assert.equal(documentID,f.target.document_id);
+    redraws++;
+  };
   const obs=await f.labels.observeEffectGradient(f.target,true);
   const paint={revision:obs.revision,fill:obs.gradient,stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
   const key={id:'interrupted',session:'test',token:'tok'};
   const stack=obs.stack.map(row=>({...row,gradient:clone(obs.overlays[row.source])}));
   let sent=0,seen=0;
+  const loseTarget=()=>{
+    if(change==='document')f.app.activeDocument={...f.doc,id:19};
+    else if(change==='selection')f.doc.activeLayers=[f.sibling];
+    else f.flags.cancelAfterWrite=true;
+  };
   await assert.rejects(f.labels.setLabel({...key,command:'shape.preview',target:f.target,
     expires_at_ms:Date.now()+5000,paint,effect_index:0,effect_stack_v1:true},{
+    stage:async name=>{
+      if(name===interrupt && sent===10)loseTarget();
+    },
     read:async()=>{
       // Keep dragging after losing the original target. There is no commit
       // packet to catch a stale target on behalf of the preview path.
@@ -423,14 +435,17 @@ async function verifyInterruptedDrag(change,compat) {
         assert.equal(entry.opacity._value,stack[i].opacity);
         assert.equal(entry.mode._value,stack[i].mode);
       });
-      if(seen===10){
-        if(change==='document')f.app.activeDocument={...f.doc,id:19};
-        else f.doc.activeLayers=[f.sibling];
-      }
+      if(seen===10 && interrupt==='after-ack')loseTarget();
     }
-  }),/Preview target changed/);
-  assert.equal(sent,11);
-  assert.equal(seen,10);
+  }),error=>{
+    assert.match(error.message,change==='cancel'?/cancelled preview/:/Preview target changed/);
+    // A rollback on another active document cannot be certified by this host.
+    assert.equal(!!error.resultUnknown,change!=='cancel');
+    return true;
+  });
+  assert.equal(sent,interrupt==='after-ack'?11:10);
+  assert.equal(seen,interrupt==='after-ack'?10:9);
+  assert.equal(redraws,interrupt==='redraw-native'?10:11); // includes one restoration
   assert.deepEqual(f.events,['suspend',...Array(10).fill('set'),'rollback']);
   assert.deepEqual(f.native(),initial);
 }
@@ -552,7 +567,9 @@ async function main() {
   for(const compat of [false,true])for(const scenario of ['ok','invalid','readback','external'])
     await verifyIndependentStackFrames(compat,scenario);
   for(const compat of [false,true])for(const change of ['document','selection'])
-    await verifyInterruptedDrag(change,compat);
+    for(const stage of ['after-ack','redraw-native','publish-frame'])
+      await verifyInterruptedDrag(change,compat,stage);
+  await verifyInterruptedDrag('cancel',false,'publish-frame');
   for(const count of [1,5,12,32])await verifyContinuousDrag(count);
   await verifyContinuousDrag(5,true);
   {

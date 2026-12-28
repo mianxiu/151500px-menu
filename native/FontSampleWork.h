@@ -19,6 +19,7 @@ public:
         FontSampleRaster::Result status;
         std::vector<unsigned char> pixels;
         int frame=0;
+        float measuredWidth=0;
     };
 private:
     struct Job {
@@ -30,6 +31,7 @@ private:
         std::wstring (*toWide)(std::string_view);
         int width,height;
         float em;
+        std::string faceId;
     };
     std::mutex lock;
     std::condition_variable changed;
@@ -100,8 +102,8 @@ private:
                     if(previousOwner!=job.owner){raster.setPhotoshopOwner(job.owner);previousOwner=job.owner;}
                     // Convert only jobs actually rasterized, never repeated
                     // requests for queued, running or already finished rows.
-                    const auto face=job.toWide(job.id);
-                    result.status=raster.render(face,job.sample,job.width,job.height,job.em,result.pixels);
+                    const auto face=job.toWide(job.faceId.empty()?job.id:job.faceId);
+                    result.status=raster.render(face,job.sample,job.width,job.height,job.em,result.pixels,job.faceId.empty()?nullptr:&result.measuredWidth);
                 }
                 guard.lock();
                 running.erase(runKey);
@@ -169,7 +171,7 @@ public:
         }
     }
     void enqueueLocked(int priorityFrame,const std::string& id,std::wstring (*toWide)(std::string_view),const std::wstring& sample,
-                       int width,int height,float em){
+                       int width,int height,float em,const std::string& faceId={}){
         if(running.count({scope,id}))return;
         for(auto& job:queued){
             if(job.id==id){
@@ -189,11 +191,11 @@ public:
             if(priorityFrame<=worstFrame)return;
             queued.erase(queued.begin()+worstIdx);
         }
-        queued.push_back({scope,owner,priorityFrame,id,sample,toWide,width,height,em});
+        queued.push_back({scope,owner,priorityFrame,id,sample,toWide,width,height,em,faceId});
         changed.notify_one();
     }
     std::optional<Sample> request(uint64_t ticket,int currentFrame,const std::string& id,
-                                  std::wstring (*toWide)(std::string_view),const std::wstring& sample,int width,int height,float em){
+                                  std::wstring (*toWide)(std::string_view),const std::wstring& sample,int width,int height,float em,const std::string& faceId={}){
         std::lock_guard guard(lock);
         if(ticket!=scope)return {};
         frame=currentFrame;
@@ -201,7 +203,7 @@ public:
             auto result=std::move(found->second);ready.erase(found);
             return result;
         }
-        enqueueLocked(currentFrame,id,toWide,sample,width,height,em);
+        enqueueLocked(currentFrame,id,toWide,sample,width,height,em,faceId);
         return {};
     }
     void prefetch(uint64_t ticket,int currentFrame,const std::string& id,

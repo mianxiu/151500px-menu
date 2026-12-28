@@ -372,7 +372,11 @@
             }
             if(prepared.raw.vector && (strokeChanged || p.fill.enabled!==applied.fill.enabled)){
                 newStroke=clone(originalStroke);newStroke.putInteger(s('strokeStyleVersion'),2);newStroke.putBoolean(s('fillEnabled'),p.fill.enabled);
-                if(strokeChanged){newStroke.putBoolean(s('strokeEnabled'),p.stroke.enabled);var oldContent=originalStroke.getObjectValue(s('strokeStyleContent'));var content=build(p.stroke,oldContent,originalStroke.getObjectType(s('strokeStyleContent')));newStroke.putObject(s('strokeStyleContent'),content.type,content.descriptor);newStroke.putUnitDouble(s('strokeStyleLineWidth'),c('#Pxl'),p.stroke.width);}
+                newStroke.putBoolean(s('strokeEnabled'),p.stroke.enabled);
+                var oldContent=originalStroke.getObjectValue(s('strokeStyleContent'));
+                var content=build(p.stroke,oldContent,originalStroke.getObjectType(s('strokeStyleContent')));
+                newStroke.putObject(s('strokeStyleContent'),content.type,content.descriptor);
+                newStroke.putUnitDouble(s('strokeStyleLineWidth'),c('#Pxl'),p.stroke.width);
                 to.putObject(s('strokeStyle'),s('strokeStyle'),newStroke);
             }
             stage='write-fill-stroke';

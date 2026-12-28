@@ -1191,6 +1191,8 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
             return {verified:true,cancelled:!!stats.cancelled,rollback_verified:true,count:0,placement_moves:0,target:expected,preview:stats};
           }
         }else await frame({fill:value.gradient});
+        if(context.isCancelled || effectTarget(expected).identity!==before.identity || effectHistory(before.doc)!==live.history)
+          throw Error('叠加渐变提交前目标或历史已改变，已请求回滚');
         uncertain=true;historyOpen=false;effectObservation=null;
         await context.hostControl.resumeHistory(history,true);
         if(redrawMode)await ps.core.redrawDocument({documentID:expected.document_id});
@@ -1490,11 +1492,12 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       {_ref:'property',_property:'layerID'},{_ref:'layer',_id:identity.layerID},
       {_ref:'document',_id:identity.documentID}],_options:{dialogOptions:'silent'}}],{synchronousExecution:true});
     if(value?._obj==='error' || value?.layerID!==identity.layerID)throw Error('Photoshop 预览刷新目标校验失败');
+    if(typeof ps.core.redrawDocument!=='function')throw Error('当前会话缺少可用的画布重绘接口，无法实时预览，已保留本地草稿');
+    if(io?.stage)await io.stage('redraw-native');
+    // Reporting progress yields to Photoshop. Bind the redraw after the last await.
     const active=ps.app.activeDocument,selected=active.activeLayers;
     if(active.id!==identity.documentID || selected.length!==1 ||
         selected[0].id!==identity.layerID)throw Error('Preview target changed before redraw');
-    if(typeof ps.core.redrawDocument!=='function')throw Error('当前会话缺少可用的画布重绘接口，无法实时预览，已保留本地草稿');
-    if(io?.stage)await io.stage('redraw-native');
     await ps.core.redrawDocument({documentID:identity.documentID});
     const method='core.redrawDocument';
     return {redraw_method:method,redraw_ms:Date.now()-started};
@@ -1584,7 +1587,13 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           const redraw=maskChanged?await redrawPreview(identity,io):receipt || (nav?lastView:colorChanged?await redrawPreview(identity,io):{});
           if((!receipt || maskChanged) && !target())throw Error('Preview target changed during redraw');
           updates++;maxWriteMs=Math.max(maxWriteMs,Date.now()-started);seq=packet.seq;
-          if(io.stage)await io.stage('publish-frame');
+          if(io.stage){
+            await io.stage('publish-frame');
+            // A progress write may yield while the user switches tabs. The
+            // receipt must not acknowledge this frame against a new target.
+            if(context.isCancelled)throw Error('Photoshop cancelled preview');
+            if(!target())throw Error('Preview target changed before frame receipt');
+          }
           if(io.applied)await io.applied({seq,...colors,...(navigation?{navigation,matrix:lastView.matrix}:{}),...(applied?{mask:applied}:{}),updates,max_write_ms:maxWriteMs,redraw_completed:redrawCompleted,...redraw});
           frameMs=Date.now()-started;
           if(gradient)activeUntil=Date.now()+120;
@@ -1862,6 +1871,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           doc.activeLayers.length!==1 || doc.activeLayers[0].id!==anchor.id || (anchor.parent?.id ?? null)!==parentId ||
           Array.from(parent?parent.layers:doc.layers,l=>l.id).join(',')!==order.join(','))throw Error('形状颜色／图层身份读回不符，已回滚');
         await stage('commit-history');
+        if(context.isCancelled || !target())throw Error('Paint target changed before history commit');
         historyOpen=false;uncertain=true;
         await context.hostControl.resumeHistory(history,true);committed=true;uncertain=false;
         if(!syncView && typeof ps.core.redrawDocument==='function') {

@@ -194,6 +194,17 @@ async function main(){
  assert.equal((await api.setLabel(r)).verified,true);
  assert.equal(redraws,beforeRedraws+1);
  assert.equal(stableRev,data.revision);
+ // Progress callbacks are asynchronous, even if the final paint was already verified.
+ const beforeSwitch=copy(fill),beforeRollback=rollbacks,beforeSet=sets;
+ data=await inspect();r=request(data);r.paint.fill.rgb=[19,29,39];
+ await assert.rejects(api.setLabel(r,{stage:async name=>{
+  if(name==='commit-history')ps.app.activeDocument={...doc,id:13};
+ }}),err=>err.resultUnknown===true && /before history commit/.test(err.message));
+ assert.equal(rollbacks,beforeRollback+1);
+ assert.equal(sets,beforeSet+1);
+ assert.deepEqual(fill,beforeSwitch);
+ assert.equal(ps.app.activeDocument.id,13);
+ ps.app.activeDocument=doc;
  const origModal=ps.core.executeAsModal;
  ps.core.executeAsModal=async()=>{throw Error('Photoshop is currently in a modal state');};
  data=await inspect();r=request(data);r.paint.fill.rgb=[99,88,77];

@@ -44,10 +44,24 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
         requireText(current);
         previous=current;
     };
+    IdleQueueGuard idleQueue;
+    FrameSlotDeadline frameSlot;
+    const auto waitIdle=[&](DWORD timeout)->DWORD{
+        if(!idleQueue.burst(GetTickCount64()))
+            return MsgWaitForMultipleObjectsEx(0,nullptr,timeout,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        // Recheck pending input before switching to new-message notifications.
+        // A bounded wait also covers sent messages processed inside PeekMessage.
+        MSG next{};
+        if(PeekMessageW(&next,nullptr,0,0,PM_NOREMOVE) || !running ||
+           (frameDirty && IsWindowVisible(window) && !IsIconic(window)))return WAIT_OBJECT_0;
+        const auto bounded=std::min<DWORD>(timeout,32);
+        const auto wake=MsgWaitForMultipleObjectsEx(0,nullptr,bounded,QS_ALLINPUT,0);
+        return wake==WAIT_TIMEOUT && bounded<timeout?WAIT_OBJECT_0:wake;
+    };
     const auto activeAnimation=[&]{
         return !preview.empty() || pieAnimating || canvasShape.active() || busyFeedback || GetCapture()==window ||
                GetTickCount64()<inputAnimationUntil || GImGui->InputEventsQueue.Size!=0 ||
-               hoverTip.pending!=hoverTip.shown || (tipVisual.ready && tipVisual.blend<1.f) ||
+               (!menuToolsVisible() && (hoverTip.pending!=hoverTip.shown || (tipVisual.ready && tipVisual.blend<1.f))) ||
                (gradientWindow && (gradientFocusing || gradientViewDirty || gradientPanel.dirty));
     };
     try {
@@ -110,7 +124,8 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
             // Deferring this until ShowWindow blocked the first CapsLock frame.
             // Preserve an acquired slot if a hide arrived during the wait.
             // Dropping it without Present can strand the next reopen.
-            if ((!IsWindowVisible(window) || gradientWindow && IsIconic(window)) && !selfTest) {
+            if ((!IsWindowVisible(window) || IsIconic(window)) && !selfTest) {
+                frameSlot.reset();
                 frameDirty=true;
                 if(!idleTrimmed && !gradientWindow && !menuToolsVisible()){
                     if(!hiddenSince)hiddenSince=GetTickCount64();
@@ -126,17 +141,18 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                         }
                         idleTrimmed=true;
                         // Don't sleep past an already-queued close/quit after PS changes owner.
-                        MsgWaitForMultipleObjectsEx(0,nullptr,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+                        waitIdle(INFINITE);
                     }else{
-                        MsgWaitForMultipleObjectsEx(0,nullptr,DWORD(20000-elapsed),QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+                        waitIdle(DWORD(20000-elapsed));
                     }
                     continue;
                 }
-                MsgWaitForMultipleObjectsEx(0,nullptr,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);continue;
+                waitIdle(INFINITE);continue;
             }
             hiddenSince=0;
             idleTrimmed=false;
             if(!selfTest && !frameDirty && !activeAnimation()){
+                frameSlot.reset();
                 // Debounced controls and the caret can advance without more input.
                 const bool shapeHoverWaiting=shapeDirectHoverSince && !gradientOffered && !gradientOfferFailed &&
                     ImGui::GetTime()-shapeDirectHoverSince<.15;
@@ -145,15 +161,19 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 const bool heartbeat=GImGui->PlatformImeData.WantTextInput || shapeHoverWaiting || syncHintWaiting ||
                     (menuToolsVisible() && menuTools.needsIdleTick()) ||
                     (gradientWindow && GetForegroundWindow()==window && ImGui::IsAnyItemActive());
+                const bool shapePreviewPending=!gradientWindow && shapeEditor.ready() && shapeEditor.livePreview &&
+                    !pieAnimating && !gradientLaunching && shapeEditor.valid() &&
+                    (shapeEditor.dirty || maskPreviewStarted) && shapeEditor.draft!=shapeEditor.lastPreview;
                 // While the Tab color editor is open and uncaptured, the pointer
                 // may leave our popup for another screen location without
                 // delivering WM_MOUSEMOVE. Poll cursor eligibility at 16ms and
                 // only re-render when eyedropper state actually transitions.
                 const bool canvasSampleWatch=!gradientWindow && ((!shapeEyedropActive && shapeCanvasSampleEligible()) || shapeSampleAfterRedraw);
-                const DWORD timeout=canvasSampleWatch?16:(heartbeat?125:INFINITE);
-                const DWORD wake=MsgWaitForMultipleObjectsEx(0,nullptr,timeout,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+                const DWORD timeout=(canvasSampleWatch || shapePreviewPending)?16:(heartbeat?125:INFINITE);
+                const DWORD wake=waitIdle(timeout);
                 if(wake==WAIT_FAILED)throw std::runtime_error("Idle menu wait failed");
                 if(wake==WAIT_TIMEOUT){
+                    if(shapePreviewPending)frameDirty=true;
                     if(canvasSampleWatch){
                         syncShapeCanvasSample();
                         if(heartbeat)frameDirty=true;
@@ -169,12 +189,39 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
             }
             // Only acquire a presentation slot for a needed frame. Input and
             // IPC still wake this wait without queuing behind v-sync.
+            bool nonblockingPresent=false;
             if(!selfTest && hostSurface.frameLatency && !hostSurface.frameGranted){
-                const DWORD wake=MsgWaitForMultipleObjectsEx(1,&hostSurface.frameLatency,100,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
-                if(wake==WAIT_FAILED)throw std::runtime_error("Frame wait failed");
-                hostSurface.frameGranted=wake==WAIT_OBJECT_0;
-                continue;
+                const auto now=GetTickCount64();
+                const DWORD left=frameSlot.remaining(now);
+                // Never restart the deadline on mouse, focus or owner queue traffic.
+                // Poll the handle alone at the deadline to catch a late grant.
+                const DWORD wake=left?
+                    MsgWaitForMultipleObjectsEx(1,&hostSurface.frameLatency,left,QS_ALLINPUT,MWMO_INPUTAVAILABLE):
+                    WaitForSingleObject(hostSurface.frameLatency,0);
+                if(wake==WAIT_OBJECT_0){
+                    hostSurface.frameGranted=true;
+                    frameSlot.reset();
+                    continue;
+                }
+                if(left && wake!=WAIT_FAILED)continue; // Pump any messages before touching the surface.
+                if(frameSlot.allowRepair(now)){
+                    context->OMSetRenderTargets(0,nullptr,nullptr);
+                    canvasGlyphTarget.detach();
+                    const bool renewed=hostSurface.renewChain(device);
+                    std::cerr<<"MenuHost frame wait "<<(wake==WAIT_FAILED?"failed":"expired")
+                             <<" after "<<FrameSlotDeadline::limitMs<<" ms, renewed="<<renewed
+                             <<" frame="<<renderedFrames<<"\n";
+                    if(renewed){
+                        frameSlot.reset();frameDirty=true;
+                        continue;
+                    }
+                }
+                // If the compositor stays unavailable, rate-limit allocations
+                // and keep processing input without blocking inside Present.
+                nonblockingPresent=true;
             }
+            frameSlot.reset();
+            idleQueue.reset();
             frameDirty=false;hostSurface.frameGranted=false;
             ImGui_ImplDX11_NewFrame();ImGui_ImplWin32_NewFrame();
             if (io.Fonts->Fonts.empty() || !io.Fonts->TexData || io.Fonts->TexData->Width<=0)
@@ -615,7 +662,10 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 if (!previewLive) break;
             }
             const ULONGLONG presentT0=GetTickCount64();
-            if (hostSurface.swapChain->Present(1,0)==S_OK){
+            const auto presented=nonblockingPresent?hostSurface.swapChain->Present(0,DXGI_PRESENT_DO_NOT_WAIT):
+                hostSurface.swapChain->Present(1,0);
+            if(nonblockingPresent && presented!=S_OK)frameDirty=true;
+            if (presented==S_OK){
                 if(!gradientWindow && (holdMode || busyFeedback))
                     setOpacity(IsWindowVisible(window) && !holdFinished?pieFrameOpacity:0.f);
                 renderedHit=holdFinished?-1:pendingHit;

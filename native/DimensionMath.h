@@ -8,7 +8,10 @@
 #include <cstdio>
 #include <ctime>
 #include <random>
+#include <optional>
 #include <string>
+#include <memory>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -111,7 +114,36 @@ inline bool intersectLines(Vec2 a1, Vec2 a2, Vec2 b1, Vec2 b2, Vec2& out, double
     return std::isfinite(out.x) && std::isfinite(out.y);
 }
 
+using Ink = std::array<int,3>;
+// Serialized values. Classic preserves the placement of pre-layout sources.
+enum class LabelLayout { Auto, OutsideArrows, End, Leader, Classic };
+enum class LabelSide { Auto, Left, Right };
+struct LabelFit {
+    LabelLayout layout = LabelLayout::Auto;
+    LabelSide side = LabelSide::Auto;
+    Json json() const { return Json::array({int(layout), int(side)}); }
+    static bool read(const Json& value, LabelFit& fit) {
+        if (!value.is_array() || value.size()!=2 || !value[0].is_number_integer() ||
+            !value[1].is_number_integer() || value[0]<0 || value[0]>int(LabelLayout::Classic) ||
+            value[1]<0 || value[1]>int(LabelSide::Right)) return false;
+        fit = {LabelLayout(value[0].get<int>()), LabelSide(value[1].get<int>())};
+        return true;
+    }
+};
+
 struct Style {
+    LabelFit labelFit;
+    // Session data, shared across history snapshots. Never write screen metrics into XMP.
+    Vec2 canvasSize{};
+    using TextWidths = std::unordered_map<std::string,double>;
+    std::shared_ptr<TextWidths> textWidths;
+
+    std::string fontPS;
+    std::optional<Ink> arrowInk,textInk,badgeInk,borderInk;
+    std::array<Ink,5> axisInks{{{235,78,72},{62,196,108},{72,148,252},{255,196,54},{242,138,48}}};
+    Ink lineInk(int axis,int kind)const{
+        return axisColorCoding?axisInks[kind==1 || kind==2?4:std::clamp(axis,0,3)]:color;
+    }
     std::array<int, 3> color{255, 68, 68};
     double strokeWidth = 2.0;
     double fontSize = 20.0; // document pixels (converted to pt by 72 / docResolution on PS write)
@@ -141,6 +173,7 @@ struct Item {
     bool customExt = false;
     Vec2 customExtDir{0.0, -1.0};
     std::string customLabel;
+    std::optional<LabelFit> labelFit; // unset follows group
 };
 
 struct Rig {
@@ -758,6 +791,10 @@ struct ComputedDimension {
     bool hasBadgeStroke = false;
     std::array<int, 3> badgeStrokeColor{200, 200, 200};
     std::vector<Vec2> badgePolygon;
+    bool arrowsOutside=false;
+    LabelLayout placement=LabelLayout::Auto;
+    LabelSide labelSide=LabelSide::Auto;
+    size_t extraLineStart=0, arrowStart=0;
     std::vector<std::array<Vec2, 2>> strokeSegments;
     std::vector<std::vector<Vec2>> fillPolygons;
 };
@@ -834,7 +871,7 @@ inline ComputedDimension computeGeometry(const Rig& rig, const Item& item, const
         ? rig.formatLength(out.measuredValue, item.measureKind)
         : formattedCustom;
     out.planeLabel = describeFacePlane(rig, item);
-    out.effectiveColor = style.axisColorCoding ? axisColorRgb(useRig ? item.axis : 3, item.measureKind) : style.color;
+    out.effectiveColor = style.lineInk(useRig ? item.axis : 3,item.measureKind);
 
     const Vec2 segDir = (item.p2 - item.p1).normalized({1.0, 0.0});
     Vec2 extDir1 = segDir.perp();
@@ -934,9 +971,21 @@ inline ComputedDimension computeGeometry(const Rig& rig, const Item& item, const
         out.textMatrix = {uText.x, uText.y, vFace.x, vFace.y};
     }
 
-    // Estimate text box half-width for line break
-    double approxChars = 0.0;
-    for (unsigned char c : out.displayText) approxChars += (c >= 0x80 ? 0.55 : 0.60);
+    const LabelFit fit=item.labelFit.value_or(style.labelFit);
+    const bool classic=fit.layout==LabelLayout::Classic;
+    double approxChars=0.;
+    if (!classic && !style.fontPS.empty() && style.textWidths) {
+        const auto width=style.textWidths->find(style.fontPS+"\n"+out.displayText);
+        if (width!=style.textWidths->end()) approxChars=width->second;
+    }
+    if (approxChars<=0.) {
+        for (unsigned char c : out.displayText) {
+            if (classic) approxChars+=(c>=0x80 ? .55 : .60);
+            else if (c<0x80) approxChars+=(c=='W' || c=='M' || c=='m' ? .9 : .60);
+            else if ((c&0xc0)!=0x80) approxChars+=1.;
+        }
+    }
+    if (!classic && style.textBold) approxChars*=1.05;
     const double estTextW = std::max(style.fontSize * 1.25, approxChars * style.fontSize) + style.fontSize * 0.42;
 
     // Local 3D face transverse vector at any endpoint (parallel to the face extension line,
@@ -953,32 +1002,110 @@ inline ComputedDimension computeGeometry(const Rig& rig, const Item& item, const
         return v;
     };
 
-    // CAD sharpness: compute slender 3:1 arrow geometry first so the main line stops cleanly
-    // inside the arrowhead base and NEVER blunts the razor-sharp arrow tip.
-    const double aLen = mainLen > 2.0 ? std::min(style.arrowSize, mainLen * 0.35) : 0.0;
+    // Project the entire label (including its badge and face shear) onto the local axes.
+    const Vec2 normal = mainDir.perp() * (mainDir.perp().dot(out.extDirUsed)<0 ? -1. : 1.);
+    const bool badge = style.textBadge != TextBadge::None;
+    const double halfW = estTextW*.5 + (badge ? style.fontSize*.18 : 0.);
+    const double halfH = style.fontSize*(badge ? .68 : .55);
+    const Vec2 tx{out.textMatrix[0],out.textMatrix[1]}, ty{out.textMatrix[2],out.textMatrix[3]};
+    auto extent = [&](Vec2 dir) { return std::abs(tx.dot(dir))*halfW + std::abs(ty.dot(dir))*halfH; };
+    const double clearance = std::max(style.strokeWidth,style.fontSize*.12);
+    const double halfGap = classic ? estTextW*.5 : extent(mainDir)+clearance;
+    const bool canCenter = mainLen >= 2*halfGap;
+    const bool hasArrowSpace = mainLen >= style.arrowSize*2.1 + 2*clearance;
+    const bool directional = style.arrow==ArrowStyle::SolidArrow || style.arrow==ArrowStyle::OpenArrow ||
+                             style.arrow==ArrowStyle::Diamond;
+    auto placement = fit.layout;
+    if (placement==LabelLayout::Auto) {
+        if (!hasArrowSpace && !canCenter) placement=LabelLayout::Leader;
+        else if (!canCenter) placement=LabelLayout::End;
+        else if (directional && (!hasArrowSpace ||
+                 (style.textBreakLine && mainLen < 2*halfGap + style.arrowSize*2.1)))
+            placement=LabelLayout::OutsideArrows;
+    }
+    out.arrowsOutside = !classic && directional && mainLen>.5 &&
+        (placement==LabelLayout::OutsideArrows || !hasArrowSpace);
+    const double aLen = out.arrowsOutside ? style.arrowSize :
+        (mainLen > 2.0 ? std::min(style.arrowSize, mainLen * 0.35) : 0.0);
     const double dotR = std::max(2.0, aLen * 0.24);
     const double lineInset = (style.arrow == ArrowStyle::SolidArrow) ? (aLen * 0.82)
                            : (style.arrow == ArrowStyle::OpenArrow)  ? std::min(aLen * 0.25, style.strokeWidth * 0.55)
                            : (style.arrow == ArrowStyle::Diamond)    ? (aLen * 0.68)
                            : (style.arrow == ArrowStyle::OpenDot)    ? dotR
                            : 0.0;
-    const Vec2 q1Line = mainLen > lineInset * 2.2 ? (out.q1 + mainDir * lineInset) : out.q1;
-    const Vec2 q2Line = mainLen > lineInset * 2.2 ? (out.q2 - mainDir * lineInset) : out.q2;
-
-    if (style.textBreakLine && mainLen > estTextW + aLen * 2.1) {
+    const bool inset = !out.arrowsOutside && mainLen > lineInset*2.2;
+    const Vec2 q1Line = inset ? out.q1 + mainDir * lineInset : out.q1;
+    const Vec2 q2Line = inset ? out.q2 - mainDir * lineInset : out.q2;
+    const bool detached = placement==LabelLayout::End || placement==LabelLayout::Leader;
+    const bool breakLine = style.textBreakLine && !detached &&
+        (classic ? mainLen > estTextW + aLen * 2.1 :
+            mainLen >= 2*halfGap + (out.arrowsOutside ? 0. : aLen*2.1));
+    if (breakLine) {
         out.textPos = mid;
-        const double halfGap = estTextW * 0.5;
         const Vec2 leftStop = mid - mainDir * halfGap;
         const Vec2 rightStop = mid + mainDir * halfGap;
         if ((leftStop - q1Line).dot(mainDir) > 0.5) out.strokeSegments.push_back({q1Line, leftStop});
         if ((q2Line - rightStop).dot(mainDir) > 0.5) out.strokeSegments.push_back({rightStop, q2Line});
     } else {
         if ((q2Line - q1Line).dot(mainDir) > 0.5) out.strokeSegments.push_back({q1Line, q2Line});
-        Vec2 n = faceSideAt(out.extDirUsed);
-        if (n.dot(out.extDirUsed) < 0.0) n = n * -1.0;
-        const double badgePad = (style.textBadge != TextBadge::None) ? (style.fontSize * 0.22) : 0.0;
-        out.textPos = mid + n * (style.fontSize * 0.72 + style.strokeWidth + badgePad);
+        if (classic) {
+            Vec2 n = faceSideAt(out.extDirUsed);
+            if (n.dot(out.extDirUsed) < 0.0) n = n * -1.0;
+            out.textPos = mid + n * (style.fontSize * 0.72 + style.strokeWidth + (badge ? style.fontSize*.22 : 0.));
+        } else {
+            out.textPos = mid + normal * (extent(normal) + clearance + style.strokeWidth + aLen*.23);
+        }
     }
+
+    out.extraLineStart=out.strokeSegments.size();
+    const double tail = out.arrowsOutside ? aLen + std::max(style.fontSize*.4, clearance*2) : 0.;
+    if (out.arrowsOutside) {
+        out.strokeSegments.push_back({out.q1 - mainDir*lineInset, out.q1 - mainDir*tail});
+        out.strokeSegments.push_back({out.q2 + mainDir*lineInset, out.q2 + mainDir*tail});
+    }
+    if (detached) {
+        // Screen left/top and right/bottom are stable even when drawn backwards.
+        const bool firstLeft = std::abs(mainDir.x)<.05 ? mainDir.y>0 : mainDir.x>0;
+        const double rx=extent({1,0}), ry=extent({0,1});
+        auto overflow = [&](Vec2 c) {
+            if (style.canvasSize.x<=0 || style.canvasSize.y<=0) return 0.;
+            return std::max(0.,rx-c.x)+std::max(0.,c.x+rx-style.canvasSize.x)
+                 + std::max(0.,ry-c.y)+std::max(0.,c.y+ry-style.canvasSize.y);
+        };
+        const double run = std::max(style.fontSize*.6, clearance*2);
+        const double rise = std::max(style.fontSize*1.3, extent(normal)+style.extOvershoot+clearance);
+        double best = -1.;
+        Vec2 start, elbow, stop;
+        auto consider = [&](LabelSide side, bool leader, double sign) {
+            if (fit.layout!=LabelLayout::Auto && fit.side!=LabelSide::Auto && fit.side!=side) return;
+            const bool first = (side==LabelSide::Left)==firstLeft;
+            const Vec2 dir = first ? mainDir*(-1.) : mainDir;
+            const Vec2 a = (first ? out.q1 : out.q2) + dir*tail;
+            const Vec2 b = leader ? a + dir*run + normal*(sign*rise) : a;
+            const Vec2 c = b + dir*run;
+            const Vec2 center = c + dir*halfGap;
+            const double score = overflow(center);
+            if (best>=0. && best<=score) return;
+            best=score;
+            start=a; elbow=b; stop=c;
+            out.textPos=center;
+            out.labelSide=side;
+            placement=leader ? LabelLayout::Leader : LabelLayout::End;
+        };
+        if (placement==LabelLayout::End) {
+            consider(LabelSide::Right,false,0.);
+            consider(LabelSide::Left,false,0.);
+        }
+        if (placement==LabelLayout::Leader || (fit.layout==LabelLayout::Auto && best>0.)) {
+            for (double sign : {1.,-1.}) {
+                consider(LabelSide::Right,true,sign);
+                consider(LabelSide::Left,true,sign);
+            }
+        }
+        if (placement==LabelLayout::Leader) out.strokeSegments.push_back({start,elbow});
+        out.strokeSegments.push_back({elbow,stop});
+    }
+    out.placement=placement;
 
     // Text color & optional vector badge background (Light / Dark / Accent capsule)
     out.textColor = out.effectiveColor;
@@ -1012,8 +1139,19 @@ inline ComputedDimension computeGeometry(const Rig& rig, const Item& item, const
         };
     }
 
+    if(out.hasBadge && style.badgeInk){
+        out.badgeFillColor=*style.badgeInk;
+        const auto& c=out.badgeFillColor;
+        out.textColor=(299*c[0]+587*c[1]+114*c[2]>158000)?Ink{20,24,30}:Ink{255,255,255};
+    }
+    if(out.hasBadge && style.borderInk){
+        out.hasBadgeStroke=true;
+        out.badgeStrokeColor=*style.borderInk;
+    }
+    if(style.textInk)out.textColor=*style.textInk;
+    out.arrowStart=out.strokeSegments.size();
     // Endpoints (CAD-slender arrows / ticks / slashes / dots / diamonds / open dots) aligned to local 3D parallel face!
-    if (mainLen > 2.0) {
+    if (mainLen > 2.0 || out.arrowsOutside) {
         const double aHalfW = aLen * 0.19; // True ISO/CAD ~3:1 slender dart (~21.5 deg)
         auto addEndpoint = [&](Vec2 tip, Vec2 inward, Vec2 extDir) {
             const Vec2 vSide = faceSideAt(extDir);
@@ -1055,8 +1193,9 @@ inline ComputedDimension computeGeometry(const Rig& rig, const Item& item, const
                 }
             }
         };
-        addEndpoint(out.q1, mainDir, e1Dir);
-        addEndpoint(out.q2, mainDir * -1.0, e2Dir);
+        const Vec2 inward=out.arrowsOutside ? mainDir*(-1.) : mainDir;
+        addEndpoint(out.q1, inward, e1Dir);
+        addEndpoint(out.q2, inward*(-1.), e2Dir);
     }
     return out;
 }
@@ -1192,7 +1331,104 @@ inline std::string generateUid() {
     return buf;
 }
 
+// A single projective transform for the group. Measurements stay in the
+// unwarped model. Preserve native text with the local affine transform at its centre.
+struct GroupPerspective {
+    bool enabled=false;
+    Vec2 origin{}, size{1,1};
+    std::array<Vec2,4> corners{}; // TL, TR, BR, BL
+    Vec2 du{},dv{},den{};
+
+    bool solve(){
+        if(!std::isfinite(size.x) || !std::isfinite(size.y) || size.x<1 || size.y<1 ||
+           size.x>2e6 || size.y>2e6 || !std::isfinite(origin.x) || !std::isfinite(origin.y) ||
+           std::abs(origin.x)>1e6 || std::abs(origin.y)>1e6)return false;
+        for(int i=0;i<4;++i){
+            const Vec2 a=corners[i],b=corners[(i+1)%4],c=corners[(i+2)%4];
+            if(!std::isfinite(a.x) || !std::isfinite(a.y) || std::abs(a.x)>1e6 || std::abs(a.y)>1e6 ||
+               (b-a).length()<1 || (b-a).cross(c-b)<size.x*size.y*.015)return false;
+        }
+        const Vec2 e=corners[1]-corners[2],f=corners[3]-corners[2],k=corners[0]-corners[1]+corners[2]-corners[3];
+        const double det=e.cross(f);
+        if(std::abs(det)<1e-8)return false;
+        den={k.cross(f)/det,e.cross(k)/det};
+        for(double z:{1+den.x,1+den.y,1+den.x+den.y})if(z<.08 || z>12)return false;
+        du=(corners[1]-corners[0])*(1+den.x);
+        dv=(corners[3]-corners[0])*(1+den.y);
+        return true;
+    }
+    Vec2 normalized(Vec2 pt)const{return {(pt.x-origin.x)/size.x,(pt.y-origin.y)/size.y};}
+    bool covers(Vec2 pt)const{return !enabled || 1+den.dot(normalized(pt))>.025;}
+    Vec2 map(Vec2 pt)const{
+        if(!enabled)return pt;
+        const auto uv=normalized(pt);
+        return corners[0]+(du*uv.x+dv*uv.y)*(1/std::max(.025,1+den.dot(uv)));
+    }
+    bool inverse(Vec2 pt,Vec2& out)const{
+        if(!enabled){out=pt;return true;}
+        const Vec2 q=pt-corners[0],a=du-q*den.x,b=dv-q*den.y;
+        const double det=a.cross(b);
+        if(det<1e-8)return false;
+        out=origin+Vec2{q.cross(b)*size.x/det,a.cross(q)*size.y/det};
+        return covers(out) && std::abs(out.x)<1e6 && std::abs(out.y)<1e6;
+    }
+    std::array<double,4> textMatrix(const ComputedDimension& g)const{
+        auto m=g.textMatrix;
+        if(!enabled)return m;
+        const double z=std::max(.025,1+den.dot(normalized(g.textPos)));
+        const Vec2 v=map(g.textPos)-corners[0];
+        for(int i:{0,2}){
+            const Vec2 axis{m[i]/size.x,m[i+1]/size.y};
+            const Vec2 d=(du*axis.x+dv*axis.y-v*den.dot(axis))*(1/z);
+            m[i]=d.x;m[i+1]=d.y;
+        }
+        return m;
+    }
+    bool supports(const ComputedDimension& g)const{
+        if(!enabled)return true;
+        if(!covers(g.textPos))return false;
+        for(auto& seg:g.strokeSegments)for(auto pt:seg)if(!covers(pt))return false;
+        for(auto& poly:g.fillPolygons)for(auto pt:poly)if(!covers(pt))return false;
+        for(auto pt:g.badgePolygon)if(!covers(pt))return false;
+        const auto m=textMatrix(g);
+        for(auto d:m)if(!std::isfinite(d) || std::abs(d)>7.99)return false;
+        return m[0]*m[3]-m[1]*m[2]>.052;
+    }
+};
+
 struct DocumentModel {
+    GroupPerspective perspective;
+    GroupPerspective perspectiveFrame()const{
+        if(perspective.enabled || items.empty())return perspective;
+        Vec2 lo=items[0].p1,hi=lo;
+        auto include=[&](Vec2 pt){
+            lo={std::min(lo.x,pt.x),std::min(lo.y,pt.y)};
+            hi={std::max(hi.x,pt.x),std::max(hi.y,pt.y)};
+        };
+        for(const auto& it:items){
+            const auto g=computeGeometry(rigForItem(it),it,style);
+            include(it.p1);include(it.p2);
+            for(auto& seg:g.strokeSegments)for(auto pt:seg)include(pt);
+            for(auto& poly:g.fillPolygons)for(auto pt:poly)include(pt);
+            for(auto pt:g.badgePolygon)include(pt);
+            const double half=std::max(1.,double(g.displayText.size())*.32)*style.fontSize;
+            for(double x:{-half,half})for(double y:{-style.fontSize*.6,style.fontSize*.6})
+                include(g.textPos+Vec2{x*g.textMatrix[0]+y*g.textMatrix[2],x*g.textMatrix[1]+y*g.textMatrix[3]});
+        }
+        const double pad=std::max(6.,style.fontSize*.5);
+        lo=lo-Vec2{pad,pad};hi=hi+Vec2{pad,pad};
+        GroupPerspective frame;
+        frame.origin=lo;frame.size=hi-lo;
+        frame.corners={lo,Vec2{hi.x,lo.y},hi,Vec2{lo.x,hi.y}};
+        frame.enabled=frame.solve();
+        return frame;
+    }
+    bool acceptsPerspective(const GroupPerspective& frame)const{
+        if(!frame.enabled)return true;
+        for(const auto& it:items)if(!frame.covers(it.p1) || !frame.covers(it.p2) ||
+            !frame.supports(computeGeometry(rigForItem(it),it,style)))return false;
+        return true;
+    }
     std::vector<Rig> rigs{Rig{}};
     Rig directRig{};
     int activeRigId = 1;
@@ -1366,6 +1602,7 @@ struct DocumentModel {
                 {"custom_ext_dir", pt(it.customExtDir)},
                 {"custom_label", it.customLabel}
             });
+            if (it.labelFit) jItems.back()["label_fit"] = it.labelFit->json();
         }
         Json out{
             {"schema", 2},
@@ -1387,6 +1624,7 @@ struct DocumentModel {
                 {"text_horizontal", style.textOrientation == TextOrientation::Horizontal},
                 {"text_orientation", int(style.textOrientation)},
                 {"text_break_line", style.textBreakLine},
+                {"label_fit", style.labelFit.json()},
                 {"axis_color_coding", style.axisColorCoding},
                 {"place_in_size_group", style.placeInSizeGroup},
                 {"auto_lock_group", style.autoLockGroup},
@@ -1396,6 +1634,19 @@ struct DocumentModel {
             }},
             {"items", std::move(jItems)}
         };
+        auto& appearance=out["style"];
+        if(!style.fontPS.empty())appearance["font_ps"]=style.fontPS;
+        if(style.axisInks!=Style{}.axisInks)appearance["axis_inks"]=style.axisInks;
+        if(style.arrowInk)appearance["arrow_ink"]=*style.arrowInk;
+        if(style.textInk)appearance["text_ink"]=*style.textInk;
+        if(style.badgeInk)appearance["badge_ink"]=*style.badgeInk;
+        if(style.borderInk)appearance["border_ink"]=*style.borderInk;
+        if(perspective.enabled){
+            auto exact=[](Vec2 v){return Json::array({v.x,v.y});};
+            Json points=Json::array();
+            for(auto v:perspective.corners)points.push_back(exact(v));
+            out["perspective"]={{"origin",exact(perspective.origin)},{"size",exact(perspective.size)},{"corners",points}};
+        }
         if (!rigs.empty()) out["rig"] = activeRig().toJson();
         return out;
     }
@@ -1436,12 +1687,52 @@ struct DocumentModel {
         double nextDirectPpu = j.value("direct_px_per_unit", directPxPerUnit());
         if (!std::isfinite(nextDirectPpu) || nextDirectPpu <= 0.0) nextDirectPpu = directPxPerUnit();
 
+        GroupPerspective nextPerspective;
+        if(j.contains("perspective")){
+            const auto& t=j["perspective"];
+            if(!t.is_object() || !t.contains("origin") || !t.contains("size") || !t.contains("corners") ||
+               !readPt(t["origin"],nextPerspective.origin) || !readPt(t["size"],nextPerspective.size) ||
+               !t["corners"].is_array() || t["corners"].size()!=4)return false;
+            for(int i=0;i<4;++i)if(!readPt(t["corners"][i],nextPerspective.corners[i]))return false;
+            if(!nextPerspective.solve())return false;
+            nextPerspective.enabled=true;
+        }
         Style nextStyle;
+        nextStyle.canvasSize = style.canvasSize;
+        nextStyle.textWidths = style.textWidths;
+        nextStyle.labelFit.layout = LabelLayout::Classic;
         if (j.contains("style") && j["style"].is_object()) {
             const auto& s = j["style"];
             if (s.contains("color") && s["color"].is_array() && s["color"].size() == 3) {
                 for (int c = 0; c < 3; ++c) nextStyle.color[c] = std::clamp(s["color"][c].get<int>(), 0, 255);
             }
+            if(s.contains("font_ps")){
+                if(!s["font_ps"].is_string())return false;
+                nextStyle.fontPS=s["font_ps"].get<std::string>();
+                if(nextStyle.fontPS.size()>200 || std::any_of(nextStyle.fontPS.begin(),nextStyle.fontPS.end(),
+                    [](unsigned char c){return c<32 || c==127;}))return false;
+            }
+            auto ink=[](const Json& a,Ink& rgb){
+                if(!a.is_array() || a.size()!=3)return false;
+                for(int i=0;i<3;++i){
+                    if(!a[i].is_number_integer() || a[i]<0 || a[i]>255)return false;
+                    rgb[i]=a[i].get<int>();
+                }
+                return true;
+            };
+            if(s.contains("axis_inks")){
+                const auto& a=s["axis_inks"];
+                if(!a.is_array() || a.size()!=5)return false;
+                for(int i=0;i<5;++i)if(!ink(a[i],nextStyle.axisInks[i]))return false;
+            }
+            auto readInk=[&](const char* key,std::optional<Ink>& dst){
+                if(!s.contains(key))return true;
+                Ink c{};
+                if(!ink(s[key],c))return false;
+                dst=c;return true;
+            };
+            if(!readInk("arrow_ink",nextStyle.arrowInk) || !readInk("text_ink",nextStyle.textInk) ||
+               !readInk("badge_ink",nextStyle.badgeInk) || !readInk("border_ink",nextStyle.borderInk))return false;
             nextStyle.strokeWidth = std::clamp(s.value("stroke_width", 2.0), 0.5, 40.0);
             nextStyle.fontSize = std::clamp(s.value("font_size", 20.0), 6.0, 400.0);
             nextStyle.arrow = ArrowStyle(std::clamp(s.value("arrow", 0), 0, 6));
@@ -1457,6 +1748,7 @@ struct DocumentModel {
                     ? TextOrientation::Horizontal : TextOrientation::FaceAligned;
             }
             nextStyle.textBreakLine = s.value("text_break_line", true);
+            if (s.contains("label_fit") && !LabelFit::read(s["label_fit"], nextStyle.labelFit)) return false;
             nextStyle.axisColorCoding = s.value("axis_color_coding", false);
             nextStyle.placeInSizeGroup = s.value("place_in_size_group", true);
             nextStyle.autoLockGroup = s.value("auto_lock_group", true);
@@ -1485,6 +1777,7 @@ struct DocumentModel {
                 it.customExt = row.value("custom_ext", false);
                 if (row.contains("custom_ext_dir")) readPt(row["custom_ext_dir"], it.customExtDir);
                 it.customLabel = row.value("custom_label", std::string());
+                if (row.contains("label_fit") && !LabelFit::read(row["label_fit"], it.labelFit.emplace())) return false;
                 maxId = std::max(maxId, it.id);
                 nextItems.push_back(std::move(it));
             }
@@ -1495,6 +1788,7 @@ struct DocumentModel {
         activeRigId = rigs.empty() ? 0 : j.value("active_rig_id", defaultRigId);
         if (!rigs.empty() && !findRig(activeRigId)) activeRigId = rigs.front().id;
         nextRigId = maxRigId + 1;
+        perspective=nextPerspective;
         style = nextStyle;
         items = std::move(nextItems);
         nextId = maxId + 1;
@@ -1508,15 +1802,21 @@ struct DocumentModel {
 
     // Build exact render payload for Photoshop UXP (native vector paths + native text layers + source model).
     Json toCommitPayload(double docResolution = 72.0, bool editingExisting = false) const {
-        auto pt = [](Vec2 p) { return Json::array({std::round(p.x * 100.0) / 100.0, std::round(p.y * 100.0) / 100.0}); };
+        auto pt = [&](Vec2 p) { p=perspective.map(p);return Json::array({std::round(p.x * 100.0) / 100.0, std::round(p.y * 100.0) / 100.0}); };
         Json rendered = Json::array();
         const double fontPt = std::clamp(style.fontSize * 72.0 / std::max(1.0, docResolution), 4.0, 1296.0);
         const bool multiRig = rigs.size() > 1;
         for (const auto& it : items) {
             const auto& r = rigForItem(it);
-            const auto g = computeGeometry(r, it, style);
+            auto g = computeGeometry(r, it, style);
+            g.textMatrix=perspective.textMatrix(g);
             Json segs = Json::array();
-            for (const auto& s : g.strokeSegments) segs.push_back(Json::array({pt(s[0]), pt(s[1])}));
+            Json arrowSegs=Json::array();
+            const bool separate=style.arrowInk && *style.arrowInk!=g.effectiveColor;
+            for(size_t i=0;i<g.strokeSegments.size();++i){
+                const auto& seg=g.strokeSegments[i];
+                (separate && i>=g.arrowStart?arrowSegs:segs).push_back(Json::array({pt(seg[0]),pt(seg[1])}));
+            }
             Json polys = Json::array();
             for (const auto& poly : g.fillPolygons) {
                 Json pts = Json::array();
@@ -1547,6 +1847,9 @@ struct DocumentModel {
                 })},
                 {"font_pt", std::round(fontPt * 100.0) / 100.0}
             };
+            if(!style.fontPS.empty())entry["font_ps"]=style.fontPS;
+            if(separate)entry["arrow_color"]=*style.arrowInk;
+            if(!arrowSegs.empty())entry["arrow_segments"]=std::move(arrowSegs);
             if (g.hasBadge && g.badgePolygon.size() >= 3) {
                 Json bPoly = Json::array();
                 for (const auto& bv : g.badgePolygon) bPoly.push_back(pt(bv));

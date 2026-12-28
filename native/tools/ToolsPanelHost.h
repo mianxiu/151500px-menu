@@ -149,6 +149,19 @@ struct MenuToolsPanel {
     ImVec2 dimensionDocSize{1000.f,800.f};
     float dimensionDocRes=72.f;
     DimensionMath::DocumentModel dimensionModel;
+    std::optional<DimensionMath::DocumentModel> dimensionLastFrame;
+    bool dimensionPerspectiveMode=false,dimensionCornerChanged=false;
+    int dimensionCorner=-1;
+    DimensionMath::GroupPerspective dimensionCornerFrame{};
+    ImGuiID dimensionEditGesture=0;
+    void dimensionPanelChanged();
+    struct DimensionGlyph {
+        int frame=-1;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> image;
+        float widthEm=0;
+    };
+    std::map<std::string,DimensionGlyph> dimensionGlyphs;
+    void drawDimensionFont(float width,float scale);
     std::vector<DimensionMath::DocumentModel> dimensionUndo,dimensionRedo;
     std::vector<DimensionExistingGroup> dimensionExistingGroups;
     std::vector<DimensionSavedRig> dimensionSavedRigs;
@@ -846,6 +859,9 @@ struct MenuToolsPanel {
         if(mode=="arrange")return arrangement.dirty && !pending && ready;
         if(mode=="search")return (searchDirty && !pending && !previewPending && ready) ||
             (previewHovered>=0 && now-previewAt<.25);
+        if(standaloneDimension)return viewDirty ||
+            (dimensionAutoSaveDirty && !dimensionPlaceStage && !dimensionDragKind && dimensionCorner<0 && !revision.empty()) ||
+            (fontSampleScope && fontSampleWork().hasPending(fontSampleScope));
         return viewDirty || listAutoApplyPending || fontCandidate!=fontPreview || (findDirty && !pending && ready) ||
             (fontSampleScope && fontSampleWork().hasPending(fontSampleScope)) ||
             (textDirty && !pending && ready && now-textChanged<.12) ||
@@ -1232,6 +1248,7 @@ struct MenuToolsPanel {
             }
         } else if(action=="text.fonts"){
             loadFonts(result.value("fonts",Json::array()));
+            if(standaloneDimension && fonts.empty())error="未读到 Photoshop 字体，可重新加载";
             rememberCachedFonts();
         } else if(action=="text.canvas"){
             const auto actualRevision=result.value("revision",std::string());
@@ -1517,7 +1534,9 @@ struct MenuToolsPanel {
                 applyFormatPainter();
             }
             if(keyboard && !io.KeyCtrl && !io.KeyShift && !(standaloneDimension && dimensionPopupWasOpen) && ImGui::IsKeyPressed(ImGuiKey_Escape,false)){
-                if(standaloneDimension && (dimensionPlaceStage>0 || dimensionDragKind>0 || dimensionEditNumberId!=0)){
+                if(standaloneDimension && dimensionPerspectiveMode){
+                    dimensionPerspectiveMode=false;dimensionCorner=-1;dimensionCornerChanged=false;
+                }else if(standaloneDimension && (dimensionPlaceStage>0 || dimensionDragKind>0 || dimensionEditNumberId!=0)){
                     dimensionPlaceStage=0;dimensionDragKind=0;dimensionEditNumberId=0;ImGui::ClearActiveID();
                 }else if(formatPainterArmed){formatPainterArmed=false;formatPainterLocked=false;formatPainterStatus="已取消格式刷";ImGui::ClearActiveID();}
                 else if(tableHeaderDrag.snapshot){tableHeaderDrag={};ImGui::ClearActiveID();}
@@ -1559,6 +1578,9 @@ struct MenuToolsPanel {
             }
             if(available && hostForeground && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) &&
                !tableHeaderDrag.snapshot && !tableCellDrag.snapshot && !composingText() &&
+               (!standaloneDimension || (!io.WantTextInput && !dimensionTextClickPending && !dimensionDragKind &&
+                dimensionCorner<0 && !dimensionEditNumberId && !revision.empty() &&
+                (!pending || pendingAction=="text.canvas" || pendingAction=="text.fonts"))) &&
                (standaloneDimension || canvasTextActive || sideTextActive || tableEditing || fallbackDraftActive || (textTab==3 && groupFieldActive) || !ImGui::IsAnyItemActive()) &&
                io.KeyCtrl && !io.KeyAlt && !io.KeySuper){
                 if(ImGui::IsKeyPressed(ImGuiKey_Z,false)){if(standaloneDimension)dimensionUndoRedo(io.KeyShift);else restoreDraft(io.KeyShift);}

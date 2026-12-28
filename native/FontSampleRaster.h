@@ -274,7 +274,7 @@ public:
         return true;
     }
     enum class Result { pixels, noFace, missingGlyph, unavailable };
-    Result render(const std::wstring& name,const std::wstring& sample,UINT width,UINT height,float em,std::vector<unsigned char>& pixels){
+    Result render(const std::wstring& name,const std::wstring& sample,UINT width,UINT height,float em,std::vector<unsigned char>& pixels,float* measuredWidth=nullptr){
         if(!initialize())return Result::unavailable;
         if(name.empty() || sample.empty() || width<8 || width>2048 || height<8 || height>256)return Result::unavailable;
         const auto& face=draftFace(name,true);
@@ -295,7 +295,7 @@ public:
             }
             if(len==2)++index;
         }
-        if(!hasInk)return Result::missingGlyph;
+        if(!hasInk || (measuredWidth && supported!=sample))return Result::missingGlyph;
         const auto first=supported.find_first_not_of(L" \t\u3000");
         if(first!=std::wstring::npos && first>0)supported.erase(0,first);
         Ptr<IDWriteTextFormat> format;
@@ -304,6 +304,11 @@ public:
            FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
            FAILED(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
            FAILED(write->CreateTextLayout(supported.data(),UINT32(supported.size()),format.Get(),float(width)-2,float(height),layout.GetAddressOf())))return Result::unavailable;
+        if(measuredWidth){
+            DWRITE_TEXT_METRICS m{};
+            if(FAILED(layout->GetMetrics(&m)) || m.width+4>width || m.height>height)return Result::unavailable;
+            *measuredWidth=m.width+4;
+        }
         if(!sampleInk || sampleWidth!=width || sampleHeight!=height){
             sampleInk.Reset();sampleTarget.Reset();sampleBitmap.Reset();
             const auto properties=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,

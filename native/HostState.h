@@ -119,6 +119,17 @@ static ULONGLONG pieStarted=0;
 static bool pieAnimating=false;
 static bool frameDirty=true;
 static ULONGLONG inputAnimationUntil=0;
+// A queue can stay signalled across a desktop switch even after the pump
+// finds no dispatchable messages. Limit only repeated wakes without a frame.
+struct IdleQueueGuard {
+    ULONGLONG start=0;
+    unsigned count=0;
+    bool burst(ULONGLONG now){
+        if(!count || now-start>=32){start=now;count=1;return false;}
+        return ++count>8;
+    }
+    void reset(){count=0;}
+};
 // Presentation-only timing: never participates in hover hits or dispatch.
 struct HoverTipState {
     int shown=-1,group=-1,pending=-1;

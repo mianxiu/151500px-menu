@@ -8,6 +8,8 @@ inline void MenuToolsPanel::resetDimensionForDocument(double docW,double docH,do
     dimensionDocSize={float(std::max(1.0,docW)),float(std::max(1.0,docH))};
     dimensionDocRes=float(std::max(1.0,docRes));
     dimensionModel=DimensionMath::DocumentModel{};
+    dimensionModel.style.canvasSize={dimensionDocSize.x,dimensionDocSize.y};
+    dimensionModel.style.textWidths=std::make_shared<DimensionMath::Style::TextWidths>();
     // V2.2: Fresh session starts cleanly in Direct 2D Mode (0 rigs, zero wireframe clutter!).
     dimensionModel.rigs.clear();
     dimensionModel.activeRigId=0;
@@ -25,6 +27,8 @@ inline void MenuToolsPanel::resetDimensionForDocument(double docW,double docH,do
     dimensionModel.style.arrowSize=std::round(std::clamp(15.0*base,10.0,56.0));
     dimensionModel.style.extGap=std::round(std::clamp(5.0*base,3.0,24.0));
     dimensionModel.style.extOvershoot=std::round(std::clamp(7.0*base,4.0,28.0));
+    dimensionLastFrame.reset();dimensionEditGesture=0;
+    dimensionPerspectiveMode=false;dimensionCorner=-1;dimensionCornerChanged=false;
     dimensionUndo.clear();
     dimensionRedo.clear();
     dimensionSelected=-1;
@@ -53,6 +57,7 @@ inline void MenuToolsPanel::resetDimensionForDocument(double docW,double docH,do
     dimensionAutoSaveChangedAt=0.0;
     dimensionAutoSaveStatus.clear();
     std::snprintf(dimensionGroupNameBuf,sizeof(dimensionGroupNameBuf),"%s",dimensionModel.groupName.c_str());
+    requireText("标注图层属性双击数值编辑整条铅笔字体搜索字形跟随自定边框底色恢复默认透视畸变近远端压缩倾斜颜色实线选中拖动选择目录加载刷新不可用已删除");
     requireText("Ø＋·透视盒圆柱体轴测多物体基准体底面直径高度椭圆扁率比组标识原位更新自动去重长度半径一键三轴调拉标注重置当前显示线框自定义字反转外拉方向切换引出轴按轴自动分色平行参考立侧斜贴合所属独立自由角度文字水平直接编辑目标只该新建已隐藏旧线本地预设存为跨文档复用可选无需建比例尺按文档部件缩放移动双击整体等比输入数值画布倍率确定取消缩小放大删除仅保留快捷右键菜单隐藏实时保存恢复草稿丢弃原稿正在修改实际尺寸距离放置后立即设为纯数字自动补单位工程电商极简建筑醒目胶囊参考虚线实点划无白黑底色菱形空圆加粗出头放入生成后锁组写入至误防");
     requireText(dimensionModel.groupName);
     dimensionDirty=false;
@@ -103,7 +108,7 @@ inline void MenuToolsPanel::dimensionMarkChanged(){
 inline void MenuToolsPanel::dimensionFlushAutoSave(bool force){
     if(!standaloneDimension || revision.empty() || !dimensionAutoSaveDirty)return;
     const double now=ImGui::GetCurrentContext()?ImGui::GetTime():0.0;
-    if(!force && (dimensionDragKind>0 || dimensionPlaceStage>0 || (now-dimensionAutoSaveChangedAt)<0.35))return;
+    if(!force && (dimensionCorner>=0 || dimensionDragKind>0 || dimensionPlaceStage>0 || (now-dimensionAutoSaveChangedAt)<0.35))return;
     const std::string gk=dimensionCurrentGroupKey();
     const Json src=dimensionModel.toJson();
     dimensionSavedDrafts[gk]=Json{{"source",src},{"tool_mode",dimensionToolMode},{"show_rig",dimensionShowRig},{"saved_at",""}};
@@ -182,7 +187,21 @@ inline bool MenuToolsPanel::dimensionNumber(const char* id,double& value,float w
         dimensionEditNumberId,dimensionEditNumberFocus,dimensionEditNumberBuf,sizeof(dimensionEditNumberBuf));
 }
 
+// Immediate-mode controls report changes after mutation. Save the previous model
+// once per active gesture, including keyboard edits and continuous number drags.
+inline void MenuToolsPanel::dimensionPanelChanged(){
+    const ImGuiID activeId=ImGui::GetActiveID();
+    if(dimensionLastFrame && (!activeId || dimensionEditGesture!=activeId)){
+        dimensionUndo.push_back(std::move(*dimensionLastFrame));
+        if(dimensionUndo.size()>64)dimensionUndo.erase(dimensionUndo.begin());
+        dimensionRedo.clear();
+    }
+    dimensionLastFrame.reset();dimensionEditGesture=activeId;
+    dimensionMarkChanged();
+}
+
 inline void MenuToolsPanel::dimensionCheckpoint(){
+    dimensionLastFrame.reset();dimensionEditGesture=0;
     dimensionUndo.push_back(dimensionModel);
     if(dimensionUndo.size()>64)dimensionUndo.erase(dimensionUndo.begin());
     dimensionRedo.clear();
@@ -193,6 +212,8 @@ inline void MenuToolsPanel::dimensionUndoRedo(bool redo){
     auto& src=redo?dimensionRedo:dimensionUndo;
     auto& dst=redo?dimensionUndo:dimensionRedo;
     if(src.empty())return;
+    dimensionLastFrame.reset();dimensionEditGesture=0;
+    dimensionTextClickPending=false;dimensionCorner=-1;dimensionCornerChanged=false;
     dst.push_back(dimensionModel);
     dimensionModel=std::move(src.back());
     src.pop_back();
@@ -364,7 +385,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
     if(viewportSize.x<8 || viewportSize.y<8)return;
     ImGui::InvisibleButton("##dimension-canvas",viewportSize,
         ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonMiddle|ImGuiButtonFlags_MouseButtonRight);
-    const bool over=ImGui::IsItemHovered() || ImGui::IsMouseHoveringRect(p,end);
+    const bool canvasOver=ImGui::IsItemHovered() || ImGui::IsMouseHoveringRect(p,end);
     const ImVec2 document{std::max(1.f,dimensionDocSize.x),std::max(1.f,dimensionDocSize.y)};
     const float margin=28.f*scale;
     const float baseFit=std::min((viewportSize.x-2*margin)/document.x,(viewportSize.y-2*margin)/document.y);
@@ -377,7 +398,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
     const bool zZoom=available && !typing && ImGui::IsKeyDown(ImGuiKey_Z) && !io.KeyCtrl && !io.KeyAlt;
 
     // Wheel zoom around cursor
-    if(available && over && io.MouseWheel!=0 && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)){
+    if(available && canvasOver && io.MouseWheel!=0 && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)){
         const float factor=std::pow(1.18f,io.MouseWheel);
         const float next=std::clamp(canvasZoom*factor,minZoom,maxZoom);
         const float ratio=next/canvasZoom;
@@ -385,7 +406,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             io.MousePos.y-viewportCenter.y+(viewportCenter.y+canvasPan.y-io.MousePos.y)*ratio};
         canvasZoom=next;applySourceCanvasZoom=false;
     }
-    if(available && over && (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) || (spacePan && ImGui::IsMouseClicked(ImGuiMouseButton_Left)))){
+    if(available && canvasOver && (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) || (spacePan && ImGui::IsMouseClicked(ImGuiMouseButton_Left)))){
         canvasPanning=true;panGestureStart=io.MousePos;panBefore=canvasPan;
     }
     if(!ImGui::IsMouseDown(ImGuiMouseButton_Middle) && !(spacePan && ImGui::IsMouseDown(ImGuiMouseButton_Left)))canvasPanning=false;
@@ -393,11 +414,11 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         canvasPan={panBefore.x+io.MousePos.x-panGestureStart.x,panBefore.y+io.MousePos.y-panGestureStart.y};
         navigationPointer=CanvasPointer::grabbing;
         canvasCursor=ImGuiMouseCursor_Hand;
-    }else if(over && spacePan){
+    }else if(canvasOver && spacePan){
         navigationPointer=CanvasPointer::hand;
         canvasCursor=ImGuiMouseCursor_Hand;
     }
-    if(zZoom && over && !canvasPanning && ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
+    if(zZoom && canvasOver && !canvasPanning && ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
         dimensionZoomScrub=true;
         dimensionZoomScrubStart=canvasZoom;
         dimensionZoomScrubPos=io.MousePos;
@@ -424,14 +445,110 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             }
         }
     }
-    if(zZoom && over){navigationPointer=CanvasPointer::zoom;canvasCursor=ImGuiMouseCursor_ResizeAll;}
+    if(zZoom && canvasOver){navigationPointer=CanvasPointer::zoom;canvasCursor=ImGuiMouseCursor_ResizeAll;}
 
     const float fit=lastBaseFit*canvasZoom;
     const ImVec2 top{viewportCenter.x-document.x*fit*.5f+canvasPan.x,viewportCenter.y-document.y*fit*.5f+canvasPan.y};
     const ImVec2 docEnd{top.x+document.x*fit,top.y+document.y*fit};
 
-    auto toScreen=[&](DimensionMath::Vec2 d)->ImVec2{return {top.x+float(d.x)*fit,top.y+float(d.y)*fit};};
-    auto toDoc=[&](ImVec2 s)->DimensionMath::Vec2{return {double(s.x-top.x)/fit,double(s.y-top.y)/fit};};
+    auto rawScreen=[&](DimensionMath::Vec2 d)->ImVec2{return {top.x+float(d.x)*fit,top.y+float(d.y)*fit};};
+    auto& perspective=dimensionModel.perspective;
+    auto toScreen=[&](DimensionMath::Vec2 d){return rawScreen(perspective.map(d));};
+    const DimensionMath::Vec2 rawMouse{double(io.MousePos.x-top.x)/fit,double(io.MousePos.y-top.y)/fit};
+    DimensionMath::Vec2 mouseDoc{};
+    const bool mapped=perspective.inverse(rawMouse,mouseDoc);
+    const bool canInteract=available && !canvasPanning && !zZoom && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup);
+    if(dimensionModel.items.empty())dimensionPerspectiveMode=false;
+    const bool interactive=canInteract && mapped && !dimensionPerspectiveMode;
+    const bool over=canvasOver && !dimensionPerspectiveMode && mapped;
+    DimensionMath::GroupPerspective frame;
+    int cornerHot=-1;
+    bool rejectedCorner=false;
+    if(dimensionPerspectiveMode){
+        frame=dimensionCorner>=0?dimensionCornerFrame:dimensionModel.perspectiveFrame();
+        if(canvasOver && canInteract){
+            for(int i=0;i<4;++i){
+                const auto v=rawScreen(frame.corners[i]);
+                if(std::hypot(io.MousePos.x-v.x,io.MousePos.y-v.y)<11.f*scale)cornerHot=i;
+            }
+            if(cornerHot>=0 && ImGui::IsMouseClicked(0)){
+                dimensionCorner=cornerHot;dimensionCornerFrame=frame;dimensionCornerChanged=false;
+                dimensionDragOriginDoc=rawMouse;
+            }
+        }
+        if(dimensionCorner>=0){
+            if(canInteract && (ImGui::IsMouseDown(0) || ImGui::IsMouseReleased(0))){
+                const auto delta=rawMouse-dimensionDragOriginDoc;
+                auto next=dimensionCornerFrame;
+                next.corners[dimensionCorner]=next.corners[dimensionCorner]+delta;
+                if(next.solve() && dimensionModel.acceptsPerspective(next)){
+                    if(dimensionCornerChanged || delta.length()*fit>=1){
+                        if(!dimensionCornerChanged)dimensionCheckpoint();
+                        dimensionCornerChanged=true;perspective=next;frame=next;
+                    }
+                }else{rejectedCorner=true;frame=dimensionCornerChanged?perspective:dimensionCornerFrame;}
+            }
+            if(!canInteract || !ImGui::IsMouseDown(0)){
+                if(dimensionCornerChanged)dimensionMarkChanged();
+                dimensionCorner=-1;dimensionCornerChanged=false;
+            }
+        }
+    }else dimensionCorner=-1;
+    const auto glyphFrame=ImGui::GetFrameCount();
+    for(auto it=dimensionGlyphs.begin();it!=dimensionGlyphs.end();){
+        // Publish finished advances only between frames so hit testing and drawing agree.
+        const auto& widths=dimensionModel.style.textWidths;
+        if(it->second.frame+1<glyphFrame){
+            if(widths)widths->erase(it->first);
+            it=dimensionGlyphs.erase(it);
+        }else{
+            if(widths && it->second.image && it->second.widthEm>0)
+                widths->try_emplace(it->first,it->second.widthEm);
+            ++it;
+        }
+    }
+    if(fontSampleScope)fontSampleWork().nextFrame(fontSampleScope,glyphFrame);
+    const float fontPx=std::clamp(float(dimensionModel.style.fontSize)*fit,9.f*scale,96.f*scale);
+    auto* bodyFont=menuFont(MenuTextRole::Body);
+    // Reuse the font picker workers. A label and its hit test use the same
+    // texture for the entire frame, even if a new font finishes mid-draw.
+    const auto labelGlyph=[&](const std::string& text)->DimensionGlyph*{
+        const auto& face=dimensionModel.style.fontPS;
+        if(face.empty())return nullptr;
+        const auto key=face+"\n"+text;
+        auto& glyph=dimensionGlyphs[key];
+        if(!glyph.image && glyph.frame!=glyphFrame && glyph.widthEm>=0){
+            if(!fontSampleScope)fontSampleScope=fontSampleWork().begin(GetWindow(window,GW_OWNER),window);
+            auto result=fontSampleWork().request(fontSampleScope,glyphFrame,key,wideText,wideText(text),1024,64,32.f,face);
+            if(result){
+                if(result->status==FontSampleRaster::Result::pixels &&
+                   loadPixels(1024,64,result->pixels.data(),glyph.image.GetAddressOf()))glyph.widthEm=result->measuredWidth/32.f;
+                else glyph.widthEm=-1;
+            }
+        }
+        glyph.frame=glyphFrame;
+        return glyph.image?&glyph:nullptr;
+    };
+    auto labelSize=[&](const std::string& text){
+        if(auto* glyph=labelGlyph(text))return ImVec2{glyph->widthEm*fontPx,fontPx};
+        return bodyFont->CalcTextSizeA(fontPx,FLT_MAX,0.f,text.c_str());
+    };
+    auto editRect=[&](const DimensionMath::ComputedDimension& g){
+        const auto pos=toScreen(g.textPos),sz=labelSize(g.displayText);
+        const auto m=perspective.textMatrix(g);
+        const float radius=10.f*scale;
+        const float offset=float((std::abs(m[0])*sz.x+std::abs(m[2])*sz.y)*.5)+radius+7.f*scale;
+        const float x=pos.x+offset+radius>end.x?pos.x-offset:pos.x+offset;
+        const float y=std::clamp(pos.y,p.y+radius,std::max(p.y+radius,end.y-radius));
+        return ImRect({x-radius,y-radius},{x+radius,y+radius});
+    };
+    auto labelContains=[&](const DimensionMath::ComputedDimension& g){
+        const auto m=perspective.textMatrix(g);
+        const auto tp=toScreen(g.textPos),sz=labelSize(g.displayText);
+        const double dx=io.MousePos.x-tp.x,dy=io.MousePos.y-tp.y,det=m[0]*m[3]-m[1]*m[2];
+        return std::abs(det)>.001 && std::abs((dx*m[3]-dy*m[2])/det)<=sz.x*.5+5*scale &&
+            std::abs((dy*m[0]-dx*m[1])/det)<=sz.y*.5+4*scale;
+    };
     auto rgba=[](int r,int g,int b,float a=1.f){return ImGui::ColorConvertFloat4ToU32({r/255.f,g/255.f,b/255.f,a});};
 
     auto& draw=*ImGui::GetWindowDrawList();
@@ -441,8 +558,6 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
     drawCanvasBackground(draw,upright.quad(top,docEnd),backgroundMode,thumbnail!=nullptr);
     draw.AddRect(top,docEnd,ImGui::GetColorU32(ImGuiCol_Border),0,0,menuControlBorder*scale);
 
-    const bool interactive=available && !canvasPanning && !zZoom && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup);
-    const DimensionMath::Vec2 mouseDoc=toDoc(io.MousePos);
     const float hitR=9.f*scale;
     const bool hasRigs=dimensionModel.hasRigs();
     if(!hasRigs)dimensionToolMode=1;
@@ -630,20 +745,16 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             const auto sg=DimensionMath::computeGeometry(srig,sit,dimensionModel.style);
             const ImVec2 ah=toScreen(sg.angleHandlePos);
             const double da=std::hypot(ah.x-io.MousePos.x,ah.y-io.MousePos.y);
-            if(da<hitR+4.f*scale){best=da;hoveredItem=dimensionSelected;hoveredPart=4;}
+            if(editRect(sg).Contains(io.MousePos)){hoveredItem=dimensionSelected;hoveredPart=6;}
+            else if(labelContains(sg)){hoveredItem=dimensionSelected;hoveredPart=5;}
+            else if(da<hitR+4.f*scale){best=da;hoveredItem=dimensionSelected;hoveredPart=4;}
         }
-        if(hoveredPart!=4){
-            auto* bodyFont=menuFont(MenuTextRole::Body);
-            const float fontPx=std::clamp(float(dimensionModel.style.fontSize)*fit,9.f*scale,96.f*scale);
+        if(hoveredPart!=4 && hoveredPart!=6 && hoveredPart!=5){
             for(int i=0;i<int(dimensionModel.items.size());++i){
                 const auto& it=dimensionModel.items[i];
                 const auto& itemRig=dimensionModel.rigForItem(it);
                 const auto g=DimensionMath::computeGeometry(itemRig,it,dimensionModel.style);
-                const ImVec2 tp=toScreen(g.textPos);
-                const ImVec2 ts=bodyFont->CalcTextSizeA(fontPx,FLT_MAX,0.f,g.displayText.c_str());
-                const ImRect textBox({tp.x-ts.x*.5f-6.f*scale,tp.y-ts.y*.5f-4.f*scale},
-                                     {tp.x+ts.x*.5f+6.f*scale,tp.y+ts.y*.5f+4.f*scale});
-                if(textBox.Contains(io.MousePos)){
+                if(labelContains(g)){
                     hoveredItem=i;hoveredPart=5;best=0.0;break;
                 }
                 const ImVec2 s1=toScreen(it.p1),s2=toScreen(it.p2);
@@ -651,13 +762,17 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
                 const double d2=std::hypot(s2.x-io.MousePos.x,s2.y-io.MousePos.y);
                 if(d1<best){best=d1;hoveredItem=i;hoveredPart=1;}
                 if(d2<best){best=d2;hoveredItem=i;hoveredPart=2;}
-                const ImVec2 q1=toScreen(g.q1),q2=toScreen(g.q2);
-                const float dx=q2.x-q1.x,dy=q2.y-q1.y,l2=dx*dx+dy*dy;
-                if(l2>1.f){
+                auto hitLine=[&](DimensionMath::Vec2 a,DimensionMath::Vec2 b){
+                    const ImVec2 q1=toScreen(a),q2=toScreen(b);
+                    const float dx=q2.x-q1.x,dy=q2.y-q1.y,l2=dx*dx+dy*dy;
+                    if(l2<=1.f)return;
                     const float t=std::clamp(((io.MousePos.x-q1.x)*dx+(io.MousePos.y-q1.y)*dy)/l2,0.f,1.f);
                     const double dm=std::hypot(io.MousePos.x-(q1.x+dx*t),io.MousePos.y-(q1.y+dy*t));
                     if(dm<best){best=dm;hoveredItem=i;hoveredPart=3;}
-                }
+                };
+                hitLine(g.q1,g.q2);
+                for(size_t j=g.extraLineStart;j<g.arrowStart;++j)
+                    hitLine(g.strokeSegments[j][0],g.strokeSegments[j][1]);
             }
         }
         // If user is directly hovering a dimension handle/text, let dimension take precedence over rig interior body
@@ -704,13 +819,23 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             dimensionDragRigSnapshot=rig;
             dimensionDragItemsSnapshot=dimensionModel.items;
             dimensionDragStartDist=std::max(12.0,(mouseDoc-dimensionDragPivotDoc).length());
-        }else if(hoveredItem>=0 && hoveredPart==5){
-            // Single-click a dimension text label -> opens inline real-distance input on release;
-            // dragging >= 4px smoothly moves the whole dimension instead!
+        }else if(hoveredItem>=0 && (hoveredPart==5 || hoveredPart==6)){
+            const bool edit=hoveredPart==6 || (dimensionSelected==hoveredItem && ImGui::IsMouseDoubleClicked(0));
             dimensionSelected=hoveredItem;
             if(dimensionModel.items[hoveredItem].rigId>0 && dimensionModel.findRig(dimensionModel.items[hoveredItem].rigId))
                 dimensionModel.activeRigId=dimensionModel.items[hoveredItem].rigId;
-            dimensionTextClickPending=true;
+            dimensionTextClickPending=!edit;
+            if(edit){
+                const auto& it=dimensionModel.items[hoveredItem];
+                const auto& ir=dimensionModel.rigForItem(it);
+                const auto g=DimensionMath::computeGeometry(ir,it,dimensionModel.style);
+                dimensionInlineKind=2;
+                dimensionInlineIndex=hoveredItem;
+                dimensionInlinePos=toScreen(g.textPos);
+                if(!it.customLabel.empty())std::snprintf(dimensionInlineBuf,sizeof(dimensionInlineBuf),"%s",it.customLabel.c_str());
+                else std::snprintf(dimensionInlineBuf,sizeof(dimensionInlineBuf),"%.*f",std::clamp(ir.decimals,0,2),g.measuredValue);
+                dimensionInlineOpen=true;dimensionInlineFocus=true;
+            }
             dimensionTextClickItem=hoveredItem;
             dimensionTextClickPos=io.MousePos;
             dimensionDragOriginDoc=mouseDoc;
@@ -813,36 +938,27 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         }
     }
 
-    // Disambiguate single-click on dimension text (open real-distance input) vs drag (move whole dimension)
+    // Selection alone never opens an editor or pushes history. Capture short
+    // drags even when the final movement and mouse-up arrive in one frame.
     if(dimensionTextClickPending){
-        if(!interactive || dimensionTextClickItem<0 || dimensionTextClickItem>=int(dimensionModel.items.size())){
+        if(!interactive || dimensionTextClickItem!=dimensionSelected || dimensionTextClickItem<0 ||
+           dimensionTextClickItem>=int(dimensionModel.items.size()))dimensionTextClickPending=false;
+        else if(std::hypot(io.MousePos.x-dimensionTextClickPos.x,io.MousePos.y-dimensionTextClickPos.y)>=2.f*scale){
+            dimensionCheckpoint();dimensionDragKind=8;dimensionDragIndex=dimensionTextClickItem;
             dimensionTextClickPending=false;
-        }else if(!ImGui::IsMouseDown(ImGuiMouseButton_Left)){
-            const auto& it=dimensionModel.items[dimensionTextClickItem];
-            const auto& ir=dimensionModel.rigForItem(it);
-            const auto g=DimensionMath::computeGeometry(ir,it,dimensionModel.style);
-            dimensionInlineKind=2;
-            dimensionInlineIndex=dimensionTextClickItem;
-            dimensionInlinePos=toScreen(g.textPos);
-            if(!it.customLabel.empty()){
-                std::snprintf(dimensionInlineBuf,sizeof(dimensionInlineBuf),"%s",it.customLabel.c_str());
-            }else{
-                std::snprintf(dimensionInlineBuf,sizeof(dimensionInlineBuf),"%.*f",std::clamp(ir.decimals,0,2),g.measuredValue);
-            }
-            dimensionInlineOpen=true;dimensionInlineFocus=true;
-            dimensionTextClickPending=false;
-        }else if(std::hypot(io.MousePos.x-dimensionTextClickPos.x,io.MousePos.y-dimensionTextClickPos.y)>=4.f*scale){
-            dimensionCheckpoint();
-            dimensionDragKind=8;
-            dimensionDragIndex=dimensionTextClickItem;
-            dimensionTextClickPending=false;
-        }
+        }else if(!ImGui::IsMouseDown(0))dimensionTextClickPending=false;
     }
 
     // Active drag updates
     double activeScalePct=0.0;
     if(dimensionDragKind>0){
         if(!interactive || !ImGui::IsMouseDown(ImGuiMouseButton_Left)){
+            if(interactive && dimensionDragKind==8 && ImGui::IsMouseReleased(0) &&
+               dimensionDragIndex>=0 && dimensionDragIndex<int(dimensionModel.items.size())){
+                auto& it=dimensionModel.items[dimensionDragIndex];
+                it.p1=dimensionDragItemP1+(mouseDoc-dimensionDragOriginDoc);
+                it.p2=dimensionDragItemP2+(mouseDoc-dimensionDragOriginDoc);
+            }
             dimensionDragKind=0;
             dimensionMarkChanged();
         }else if(dimensionDragKind==1 && hasRigs){
@@ -1114,7 +1230,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         }
     };
 
-    if(hasRigs && dimensionShowRig){
+    if(hasRigs && dimensionShowRig && !dimensionPerspectiveMode){
         for(const auto& r:dimensionModel.rigs){
             if(!r.visible || r.id==rig.id)continue;
             drawSingleRig(r,false);
@@ -1212,16 +1328,19 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         const ImU32 textCol=rgba(g.textColor[0],g.textColor[1],g.textColor[2],alpha);
         const ImU32 halo=selected?ImGui::GetColorU32(ImGuiCol_CheckMark,.45f):rgba(0,0,0,.35f);
         const float sw=std::max(1.f,float(dimensionModel.style.strokeWidth)*fit);
-        for(const auto& seg:g.strokeSegments){
+        const auto arrow=dimensionModel.style.arrowInk.value_or(g.effectiveColor);
+        const auto arrowCol=rgba(arrow[0],arrow[1],arrow[2],alpha);
+        for(size_t segIdx=0;segIdx<g.strokeSegments.size();++segIdx){
+            const auto& seg=g.strokeSegments[segIdx];
             const ImVec2 a=toScreen(seg[0]),b=toScreen(seg[1]);
             if(selected)draw.AddLine(a,b,halo,sw+3.0f*scale);
-            drawStyledSeg(a,b,col,sw);
+            drawStyledSeg(a,b,segIdx>=g.arrowStart?arrowCol:col,sw);
         }
         for(const auto& poly:g.fillPolygons){
             if(poly.size()<3)continue;
             std::vector<ImVec2> pts;pts.reserve(poly.size());
             for(const auto& v:poly)pts.push_back(toScreen(v));
-            draw.AddConvexPolyFilled(pts.data(),int(pts.size()),col);
+            draw.AddConvexPolyFilled(pts.data(),int(pts.size()),arrowCol);
         }
         if(g.hasBadge && g.badgePolygon.size()>=3){
             std::vector<ImVec2> bpts;bpts.reserve(g.badgePolygon.size());
@@ -1235,21 +1354,22 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             }
         }
         const ImVec2 tp=toScreen(g.textPos);
-        auto* bodyFont=menuFont(MenuTextRole::Body);
-        const float fontPx=std::clamp(float(dimensionModel.style.fontSize)*fit,9.f*scale,96.f*scale);
-        const ImVec2 ts=bodyFont->CalcTextSizeA(fontPx,FLT_MAX,0.f,g.displayText.c_str());
+        const ImVec2 ts=labelSize(g.displayText);
         const ImVec2 textMin{tp.x-ts.x*.5f,tp.y-ts.y*.5f};
         const int vtxStart=draw.VtxBuffer.Size;
-        if(!g.hasBadge){
-            draw.AddText(bodyFont,fontPx,{textMin.x+scale,textMin.y+scale},rgba(0,0,0,.35f),g.displayText.c_str());
-        }
-        draw.AddText(bodyFont,fontPx,textMin,textCol,g.displayText.c_str());
-        if(dimensionModel.style.textBold){
-            draw.AddText(bodyFont,fontPx,{textMin.x+0.7f*scale,textMin.y},textCol,g.displayText.c_str());
-        }
-        // Apply full 2x2 screen-space affine transform (rotation + 3D face shear) so preview matches PS 1:1!
-        const float xx=float(g.textMatrix[0]),xy=float(g.textMatrix[1]);
-        const float yx=float(g.textMatrix[2]),yy=float(g.textMatrix[3]);
+        auto* glyph=labelGlyph(g.displayText);
+        auto textAt=[&](float dx,float dy,ImU32 color){
+            if(glyph){
+                draw.AddImage((ImTextureID)(intptr_t)glyph->image.Get(),{textMin.x+dx,tp.y-fontPx+dy},
+                    {textMin.x+ts.x+dx,tp.y+fontPx+dy},{0,0},{glyph->widthEm/32.f,1},color);
+            }else draw.AddText(bodyFont,fontPx,{textMin.x+dx,textMin.y+dy},color,g.displayText.c_str());
+        };
+        if(!g.hasBadge)textAt(scale,scale,rgba(0,0,0,.35f));
+        textAt(0,0,textCol);
+        if(dimensionModel.style.textBold)textAt(.7f*scale,0,textCol);
+        const auto linear=perspective.textMatrix(g);
+        const float xx=float(linear[0]),xy=float(linear[1]);
+        const float yx=float(linear[2]),yy=float(linear[3]);
         if(std::abs(xx-1.f)>1e-3f || std::abs(xy)>1e-3f || std::abs(yx)>1e-3f || std::abs(yy-1.f)>1e-3f){
             for(int vi=vtxStart;vi<draw.VtxBuffer.Size;++vi){
                 auto& pos=draw.VtxBuffer[vi].pos;
@@ -1257,7 +1377,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
                 pos={tp.x+dx*xx+dy*yx,tp.y+dx*xy+dy*yy};
             }
         }
-        if(selected && !preview){
+        if(selected && !preview && !dimensionPerspectiveMode){
             for(const auto& ep:{it.p1,it.p2}){
                 const ImVec2 sp=toScreen(ep);
                 draw.AddCircleFilled(sp,5.f*scale,rgba(255,255,255,1.f),16);
@@ -1274,9 +1394,9 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         drawOneDimension(dimensionModel.items[i],i==dimensionSelected,false);
 
     // Draw in-progress placement preview
-    if(dimensionToolMode==1 && dimensionPlaceStage==1){
+    if(!dimensionPerspectiveMode && dimensionToolMode==1 && dimensionPlaceStage==1){
         const ImVec2 s1=toScreen(dimensionDraftItem.p1),s2=toScreen(dimensionDraftItem.p2);
-        const auto c=DimensionMath::axisColorRgb(dimensionDraftItem.axis,dimensionDraftItem.measureKind);
+        const auto c=dimensionModel.style.lineInk(dimensionDraftItem.axis,dimensionDraftItem.measureKind);
         const ImU32 col=rgba(c[0],c[1],c[2],1.f);
         draw.AddLine(s1,s2,rgba(0,0,0,.5f),3.5f*scale);
         draw.AddLine(s1,s2,col,2.f*scale);
@@ -1305,7 +1425,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
     }
 
     // Draw interactive whole-rig Move, Uniform-Scale, and Top-Right Delete handles + badge hover highlights
-    if(dimensionModel.hasRigs() && dimensionShowRig && dimensionModel.activeRig().visible){
+    if(!dimensionPerspectiveMode && dimensionModel.hasRigs() && dimensionShowRig && dimensionModel.activeRig().visible){
         const auto& liveRig=dimensionModel.activeRig();
         DimensionMath::Vec2 bmn{},bmx{};
         liveRig.bounds(bmn,bmx);
@@ -1355,9 +1475,33 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         }
     }
 
+    if(dimensionPerspectiveMode && frame.enabled){
+        const auto edge=rejectedCorner?rgba(241,80,67):rgba(45,133,240);
+        for(int i=0;i<4;++i)draw.AddLine(rawScreen(frame.corners[i]),rawScreen(frame.corners[(i+1)%4]),edge,1.5f*scale);
+        for(int i=0;i<4;++i){
+            const auto v=rawScreen(frame.corners[i]);
+            const float r=(dimensionCorner==i || cornerHot==i?7.f:5.f)*scale;
+            draw.AddRectFilled({v.x-r,v.y-r},{v.x+r,v.y+r},rgba(255,255,255),2.f*scale);
+            draw.AddRect({v.x-r,v.y-r},{v.x+r,v.y+r},edge,2.f*scale,0,2.f*scale);
+        }
+        if(cornerHot>=0 || dimensionCorner>=0)canvasCursor=ImGuiMouseCursor_ResizeAll;
+        if(rejectedCorner)MenuControls::tip("请保持四角不交叉，避免压缩过度",scale);
+    }else if(dimensionSelected>=0 && dimensionSelected<int(dimensionModel.items.size()) &&
+             !dimensionDragKind && !dimensionPlaceStage && !dimensionPerspectiveMode){
+        const auto& item=dimensionModel.items[dimensionSelected];
+        const auto box=editRect(DimensionMath::computeGeometry(dimensionModel.rigForItem(item),item,dimensionModel.style));
+        const auto mid=box.GetCenter();
+        const auto white=rgba(255,255,255);
+        draw.AddCircleFilled(mid,10*scale,hoveredPart==6?rgba(30,120,238):rgba(32,41,54,.93f),20);
+        draw.AddCircle(mid,10*scale,rgba(255,255,255,.86f),20,scale);
+        auto pen=[&](float x,float y){return ImVec2{mid.x+x*scale,mid.y+y*scale};};
+        draw.AddLine(pen(-3,3),pen(3,-3),white,3.2f*scale);
+        draw.AddLine(pen(3.8f,-3.8f),pen(5,-5),white,3.2f*scale);
+        draw.AddTriangleFilled(pen(-4.6f,2.5f),pen(-2.5f,4.6f),pen(-5.3f,5.3f),white);
+    }
     if(!canvasPanning && !zZoom && over){
-        if(hoveredRigDelete)canvasCursor=ImGuiMouseCursor_Hand;
-        else if(hoveredRigBadge>=0 || (hoveredItem>=0 && hoveredPart==5))canvasCursor=ImGuiMouseCursor_TextInput;
+        if(hoveredRigDelete || hoveredPart==6)canvasCursor=ImGuiMouseCursor_Hand;
+        else if(hoveredRigBadge>=0)canvasCursor=ImGuiMouseCursor_TextInput;
         else if(hoveredRigScale || dimensionDragKind==7)canvasCursor=ImGuiMouseCursor_ResizeNWSE;
         else if(hoveredRigMove || dimensionDragKind==6 || dimensionDragKind==8)canvasCursor=ImGuiMouseCursor_ResizeAll;
         else if(hoveredRig>=0 || hoveredOtherRigId>0 || dimensionDragKind==1)canvasCursor=ImGuiMouseCursor_Hand;
@@ -1369,7 +1513,8 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             else if(hoveredRigBadge>=0)MenuControls::tip("点击直接输入基准数值",scale);
             else if(hoveredRigScale)MenuControls::tip("拖动等比放大/缩小整个基准体（按 Shift 同步缩放标注）",scale);
             else if(hoveredRigMove)MenuControls::tip("拖动整体移动基准体（按 Shift 同步移动关联标注 · Delete 删除）",scale);
-            else if(hoveredItem>=0 && hoveredPart==5)MenuControls::tip("单击直接输入实际距离 · 按住拖动移动此标注 · 右键/Delete 删除",scale);
+            else if(hoveredPart==6)MenuControls::tip("编辑实际尺寸",scale);
+            else if(hoveredItem>=0 && hoveredPart==5)MenuControls::tip("拖动移动整条标注 · 双击或点铅笔编辑",scale);
         }
     }
     draw.PopClipRect();
@@ -1499,7 +1644,6 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
 }
 
 inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool canEdit){
-    const bool hasRigs=dimensionModel.hasRigs();
     const float lw=ImGui::CalcTextSize("底面直径 Ø").x+menuControlPadding*scale;
     const float fw=std::max(56.f*scale,width-lw-menuPanelGap*scale);
     ImGui::BeginDisabled(!canEdit);
@@ -1513,24 +1657,75 @@ inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool 
             dimensionSwitchTargetGroup(0);
         }
         if(isNew)ImGui::PopStyleColor();
+        const bool scrollGroups=dimensionExistingGroups.size()>4;
+        if(scrollGroups)ImGui::BeginChild("##dimension-groups",{width,4*(ImGui::GetFrameHeight()+ImGui::GetStyle().ItemSpacing.y)});
         for(const auto& g:dimensionExistingGroups){
             ImGui::PushID(4000+g.id);
             const bool activeGrp=(dimensionEditingGroupId==g.id);
             if(activeGrp)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_Header));
-            if(MenuControls::button(g.name.c_str(),scale,true,0.f,width)){
+            if(MenuControls::button(g.name.c_str(),scale,true,0.f,ImGui::GetContentRegionAvail().x)){
                 dimensionSwitchTargetGroup(g.id);
             }
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip(g.name.c_str(),scale);
             if(activeGrp)ImGui::PopStyleColor();
             ImGui::PopID();
         }
+        if(scrollGroups)ImGui::EndChild();
         MenuControls::detailLine(dimensionEditingGroupId>0
             ?"已隐藏该组旧线，提交时仅原位更新选中组"
             :"点上方已有组名可只编辑该组（自动隐藏旧线）",scale);
     }
 
+    const bool hasRigs=dimensionModel.hasRigs();
+    MenuControls::sectionHeading("标注图层",scale,!dimensionExistingGroups.empty());
+    if(dimensionModel.items.empty()){
+        MenuControls::detailLine(!dimensionModel.hasRigs()
+            ?"直接在画布点起点 → 终点 → 拖动放置即可标注（按 Shift 水平/垂直）"
+            :dimensionModel.activeRig().projection==DimensionMath::Projection::Cylinder
+            ?"点顶部「一键 Ø+H」或切到「2. 拉标注」在画布拉线"
+            :"点顶部「一键 L/W/H」或切到「2. 拉标注」在画布拉线",scale);
+    }else{
+        const auto& style=dimensionModel.style;
+        const bool scroll=dimensionModel.items.size()>7;
+        if(scroll)ImGui::BeginChild("##dimension-layers",{width,7*(ImGui::GetFrameHeight()+ImGui::GetStyle().ItemSpacing.y)});
+        const char* axisShort[]={"X","Y","Z","2D"};
+        const bool multiRig=dimensionModel.rigs.size()>1;
+        int removeIdx=-1;
+        for(int i=0;i<int(dimensionModel.items.size());++i){
+            const auto& it=dimensionModel.items[i];
+            const auto& itemRig=dimensionModel.rigForItem(it);
+            const auto g=DimensionMath::computeGeometry(itemRig,it,style);
+            ImGui::PushID(it.id);
+            const bool sel=(i==dimensionSelected);
+            const std::string tag=it.measureKind==1?"":it.measureKind==2?"":std::string(axisShort[std::clamp(it.axis,0,3)])+"  ";
+            const std::string rowLabel=(multiRig && it.rigId>0?(itemRig.name+" · "):std::string())+tag+g.displayText;
+            requireText(rowLabel);
+            const float delW=menuShortcutHeight*scale;
+            const float rowW=std::max(40.f*scale,ImGui::GetContentRegionAvail().x-delW-menuDenseGap*scale);
+            if(sel)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_Header));
+            if(MenuControls::button(rowLabel.c_str(),scale,true,0.f,rowW)){
+                dimensionSelected=i;
+                if(it.rigId>0 && dimensionModel.findRig(it.rigId))dimensionModel.activeRigId=it.rigId;
+                dimensionCustomLabelId=-1;
+            }
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip(rowLabel.c_str(),scale);
+            if(sel)ImGui::PopStyleColor();
+            ImGui::SameLine(0,menuDenseGap*scale);
+            if(MenuControls::iconButton("##del-item",126,scale,true,0,false,"删除此条标注"))removeIdx=i;
+            ImGui::PopID();
+        }
+        if(scroll)ImGui::EndChild();
+        if(removeIdx>=0){
+            dimensionCheckpoint();
+            dimensionModel.items.erase(dimensionModel.items.begin()+removeIdx);
+            if(dimensionSelected>removeIdx)--dimensionSelected;
+            if(dimensionSelected>=int(dimensionModel.items.size()))dimensionSelected=int(dimensionModel.items.size())-1;
+            dimensionCustomLabelId=-1;
+        }
+    }
+
     // 1. Optional 3D Perspective Rigs + Local Saved Presets
-    MenuControls::sectionHeading("3D 透视基准体（可选）",scale,!dimensionExistingGroups.empty());
+    MenuControls::sectionHeading("3D 透视基准体（可选）",scale);
     if(!hasRigs){
         MenuControls::detailLine("当前为直接标注模式（无需建基准体）",scale);
         const float addGap=menuDenseGap*scale;
@@ -1571,7 +1766,7 @@ inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool 
             const float rowW=std::max(40.f*scale,width-2*btnW-2*menuDenseGap*scale);
             if(MenuControls::iconButton("##rig-vis",r.visible?123:124,scale,true,0,false,r.visible?"隐藏此基准体":"显示此基准体")){
                 r.visible=!r.visible;
-                dimensionMarkChanged();
+                dimensionPanelChanged();
             }
             ImGui::SameLine(0,menuDenseGap*scale);
             const std::string label=r.name+" · "+DimensionMath::projectionLabel(r.projection);
@@ -1682,15 +1877,14 @@ inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool 
                 DimensionMath::DocumentModel::defaultPxPerUnit(nextUnit,dimensionDocRes));
         }
         const char* decNames[]={"整数","1位","2位"};
-        if(MenuControls::segments("##dim-direct-dec",decNames,dimensionModel.directRig.decimals,scale)){dimensionMarkChanged();}
+        if(MenuControls::segments("##dim-direct-dec",decNames,dimensionModel.directRig.decimals,scale)){dimensionPanelChanged();}
         if(dimensionModel.directRig.unit!=DimensionMath::Unit::px){
             double ppu=dimensionModel.directPxPerUnit();
             MenuControls::fieldLabel("像素比例尺",lw);
             if(dimensionNumber("##dim-direct-ppu",ppu,fw,0.05f,0.001,100000.0,"%.3f px/u",scale,3)){
                 dimensionModel.setDirectScale(dimensionModel.directRig.unit,dimensionModel.directRig.decimals,ppu);
-                dimensionMarkChanged();
+                dimensionPanelChanged();
             }
-            if(ImGui::IsItemDeactivatedAfterEdit())dimensionCheckpoint();
             char dpiBuf[64];
             std::snprintf(dpiBuf,sizeof(dpiBuf),"按文档 %.0f DPI 重置",dimensionDocRes);
             requireText(dpiBuf);
@@ -1710,28 +1904,26 @@ inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool 
             rig.unit=DimensionMath::Unit(uIdx);
         }
         const char* decNames[]={"整数","1位","2位"};
-        if(MenuControls::segments("##dim-dec",decNames,rig.decimals,scale)){dimensionMarkChanged();}
+        if(MenuControls::segments("##dim-dec",decNames,rig.decimals,scale)){dimensionPanelChanged();}
 
         std::string fmt=std::string("%.")+std::to_string(rig.decimals)+"f "+DimensionMath::unitLabel(rig.unit);
 
         if(rig.projection==DimensionMath::Projection::Cylinder){
             MenuControls::fieldLabel("底面直径 Ø",lw);
             if(dimensionNumber("##cyl-diam",rig.refLength[0],fw,1.f,0.01,1000000.0,fmt.c_str(),scale,rig.decimals)){
-                rig.refLength[1]=rig.refLength[0];dimensionMarkChanged();
+                rig.refLength[1]=rig.refLength[0];dimensionPanelChanged();
             }
-            if(ImGui::IsItemDeactivatedAfterEdit())dimensionCheckpoint();
             MenuControls::fieldLabel("圆柱高度 H",lw);
             if(dimensionNumber("##cyl-height",rig.refLength[2],fw,1.f,0.01,1000000.0,fmt.c_str(),scale,rig.decimals)){
-                dimensionMarkChanged();
+                dimensionPanelChanged();
             }
-            if(ImGui::IsItemDeactivatedAfterEdit())dimensionCheckpoint();
             char cylInfo[96];
             std::snprintf(cylInfo,sizeof(cylInfo),"顶/底透视比 %.0f%% · 椭圆扁率 %.0f%%",
                 rig.cylTopTaper()*100.0,rig.cylFlatness()*100.0);
             MenuControls::detailLine(cylInfo,scale);
         }else{
             if(rig.projection==DimensionMath::Projection::OrthoAxes){
-                if(MenuControls::check("三轴统一比例尺",rig.uniformScale)){dimensionMarkChanged();}
+                if(MenuControls::check("三轴统一比例尺",rig.uniformScale)){dimensionPanelChanged();}
             }
             const char* axisTitles[]={"X 基准长","Y 基准宽","Z 基准高"};
             for(int k=0;k<3;++k){
@@ -1741,14 +1933,13 @@ inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool 
                 ImGui::BeginDisabled(lockedAuto);
                 double val=rig.effectiveRefLength(k);
                 if(dimensionNumber("##ref-len",val,fw,1.f,0.01,1000000.0,fmt.c_str(),scale,rig.decimals)){
-                    rig.refLength[k]=val;dimensionMarkChanged();
+                    rig.refLength[k]=val;dimensionPanelChanged();
                 }
-                if(ImGui::IsItemDeactivatedAfterEdit())dimensionCheckpoint();
-                ImGui::EndDisabled();
+                    ImGui::EndDisabled();
                 ImGui::PopID();
             }
         }
-        if(MenuControls::check("显示基准线框",dimensionShowRig)){dimensionMarkChanged();}
+        if(MenuControls::check("显示基准线框",dimensionShowRig)){dimensionPanelChanged();}
         MenuControls::fieldLabel("部件缩放",lw);
         const float halfScaleW=std::max(36.f*scale,(fw-menuDenseGap*scale)*0.5f);
         if(MenuControls::button("－ 缩小",scale,true,0.f,halfScaleW)){
@@ -1776,14 +1967,63 @@ inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool 
     ImGui::EndDisabled();
 }
 
+inline void MenuToolsPanel::drawDimensionFont(float width,float scale){
+    auto& id=dimensionModel.style.fontPS;
+    const auto found=fontById.find(id);
+    const bool known=found!=fontById.end();
+    const auto label=known?fonts[found->second].family:(id.empty()?std::string("默认字体"):id);
+    requireText(label);
+    MenuControls::fieldLabel("字体",ImGui::CalcTextSize("自定义字").x+menuControlPadding*scale);
+    bool opened=false;
+    const int pick=MenuControls::listChoice("##dim-face",label.c_str(),families,&fontFilter,&opened,nullptr,{},scale,
+        pending?"正在读取字体…":"点此重新读取字体","搜索字体");
+    if(opened && !pending && fonts.empty() && !fontsRequested){
+        if(!restoreCachedFonts()){fontsRequested=true;submit("text.fonts",Json{{"revision",revision}});}
+    }
+    if(!opened && !pending && fonts.empty())fontsRequested=false;
+    if(pick>=0 && families[pick].second!=id){
+        dimensionCheckpoint();
+        id=families[pick].second;
+        const auto& faces=familyFaces.at(families[pick].first);
+        for(const auto& f:faces)if(f.first=="Regular" || f.first=="常规"){id=f.second;break;}
+    }
+    const auto current=fontById.find(id);
+    if(current!=fontById.end()){
+        const auto& face=fonts[current->second];
+        const auto& variant=familyFaces.at(face.family);
+        requireText(face.style);
+        MenuControls::fieldLabel("字形",ImGui::CalcTextSize("自定义字").x+menuControlPadding*scale);
+        int row=MenuControls::listChoice("##dim-variant",face.style.empty()?id.c_str():face.style.c_str(),
+            variant,&faceFilter,nullptr,nullptr,{},scale,"无其他字形","搜索字形",id.c_str());
+        if(row>=0 && id!=variant[row].second){dimensionCheckpoint();id=variant[row].second;}
+    }
+    if(!id.empty()){
+        if(!known && !fonts.empty())MenuControls::detailLine("字体目录中未找到该字体",scale,0,true);
+        if(MenuControls::button("恢复默认字体",scale,true,0,width)){dimensionCheckpoint();id.clear();}
+    }
+}
+
 inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool canEdit){
     auto& style=dimensionModel.style;
     const float lw=ImGui::CalcTextSize("自定义字").x+menuControlPadding*scale;
     const float fw=std::max(56.f*scale,width-lw-menuPanelGap*scale);
     ImGui::BeginDisabled(!canEdit);
 
-    // 3. Fast Dimensioning & List
-    MenuControls::sectionHeading("尺寸标注列表",scale,false);
+    MenuControls::sectionHeading("标注属性",scale,false);
+    const float half=(width-menuDenseGap*scale)*.5f;
+    ImGui::BeginDisabled(dimensionModel.items.empty() || dimensionDragKind!=0 || dimensionPlaceStage!=0);
+    if(MenuControls::button(dimensionPerspectiveMode?"完成透视":"调整透视",scale,true,0,half)){
+        dimensionPerspectiveMode=!dimensionPerspectiveMode;
+        dimensionTextClickPending=false;dimensionCorner=-1;
+    }
+    ImGui::SameLine(0,menuDenseGap*scale);
+    ImGui::BeginDisabled(!dimensionModel.perspective.enabled);
+    if(MenuControls::button("重置透视",scale,true,0,half)){
+        dimensionCheckpoint();dimensionModel.perspective={};
+        dimensionPerspectiveMode=false;dimensionCorner=-1;
+    }
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
     if(dimensionModel.hasRigs()){
         const auto& rig=dimensionModel.activeRig();
         if(rig.projection==DimensionMath::Projection::Cylinder){
@@ -1800,45 +2040,51 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             MenuControls::tip("拉尺寸时的轴向吸附：A 自动 · X/Y/Z 锁轴 · D 自由 2D",scale);
     }
 
-    if(dimensionModel.items.empty()){
-        MenuControls::detailLine(!dimensionModel.hasRigs()
-            ?"直接在画布点起点 → 终点 → 拖动放置即可标注（按 Shift 水平/垂直）"
-            :dimensionModel.activeRig().projection==DimensionMath::Projection::Cylinder
-            ?"点顶部「一键 Ø+H」或切到「2. 拉标注」在画布拉线"
-            :"点顶部「一键 L/W/H」或切到「2. 拉标注」在画布拉线",scale);
-    }else{
-        const char* axisShort[]={"X","Y","Z","2D"};
-        const bool multiRig=dimensionModel.rigs.size()>1;
-        int removeIdx=-1;
-        for(int i=0;i<int(dimensionModel.items.size());++i){
-            const auto& it=dimensionModel.items[i];
-            const auto& itemRig=dimensionModel.rigForItem(it);
-            const auto g=DimensionMath::computeGeometry(itemRig,it,style);
-            ImGui::PushID(it.id);
-            const bool sel=(i==dimensionSelected);
-            const std::string tag=it.measureKind==1?"":it.measureKind==2?"":std::string(axisShort[std::clamp(it.axis,0,3)])+"  ";
-            const std::string rowLabel=(multiRig && it.rigId>0?(itemRig.name+" · "):std::string())+tag+g.displayText;
-            requireText(rowLabel);
-            const float delW=menuShortcutHeight*scale;
-            const float rowW=std::max(40.f*scale,ImGui::GetContentRegionAvail().x-delW-menuDenseGap*scale);
-            if(sel)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_Header));
-            if(MenuControls::button(rowLabel.c_str(),scale,true,0.f,rowW)){
-                dimensionSelected=i;
-                if(it.rigId>0 && dimensionModel.findRig(it.rigId))dimensionModel.activeRigId=it.rigId;
-                dimensionCustomLabelId=-1;
-            }
-            if(sel)ImGui::PopStyleColor();
-            ImGui::SameLine(0,menuDenseGap*scale);
-            if(MenuControls::iconButton("##del-item",126,scale,true,0,false,"删除此条标注"))removeIdx=i;
-            ImGui::PopID();
-        }
-        if(removeIdx>=0){
+    auto layoutControls=[&](DimensionMath::Item* item){
+        using Layout=DimensionMath::LabelLayout;
+        using Side=DimensionMath::LabelSide;
+        static const std::vector<std::pair<std::string,std::string>> modes={
+            {"自动判断","auto"},{"箭头外翻","flip"},{"文字移至端外","end"},
+            {"延伸引线","leader"},{"原有居中","classic"}
+        };
+        static const auto overrides=[]{
+            auto rows=modes;
+            rows.emplace_back("跟随整组","inherit");
+            return rows;
+        }();
+        const auto& rows=item?overrides:modes;
+        const bool inherit=item && !item->labelFit;
+        auto fit=item?item->labelFit.value_or(style.labelFit):style.labelFit;
+        const int current=inherit?int(modes.size()):int(fit.layout);
+        ImGui::PushID(item?"dim-item-layout":"dim-group-layout");
+        MenuControls::fieldLabel(item?"本条排布":"整组排布",lw);
+        int pick=MenuControls::listChoice("##placement",rows[current].first.c_str(),rows,nullptr,nullptr,nullptr,{},scale,
+                                          "","",nullptr,{},fw);
+        if(pick>=0 && pick!=current){
             dimensionCheckpoint();
-            dimensionModel.items.erase(dimensionModel.items.begin()+removeIdx);
-            if(dimensionSelected>=int(dimensionModel.items.size()))dimensionSelected=int(dimensionModel.items.size())-1;
-            dimensionCustomLabelId=-1;
+            if(pick==int(modes.size()))item->labelFit.reset();
+            else{
+                fit.layout=Layout(pick);
+                if(item)item->labelFit=fit;
+                else style.labelFit=fit;
+            }
         }
-    }
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip("自动按文字、箭头和主线长度选排法。手动选择后固定使用。端线、斜线和圆点保持原样。",scale);
+        if((!item || item->labelFit) && (fit.layout==Layout::End || fit.layout==Layout::Leader)){
+            const char* sides[]={"自动","左端","右端"};
+            int side=int(fit.side);
+            MenuControls::fieldLabel("文字位置",lw);
+            if(MenuControls::segments("##side",sides,side,scale)){
+                dimensionCheckpoint();
+                if(item)item->labelFit->side=Side(side);
+                else style.labelFit.side=Side(side);
+            }
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                MenuControls::tip("自动优先放在画布内。竖线的左端对应上端，右端对应下端。",scale);
+        }
+        ImGui::PopID();
+    };
 
     // Selected item fine-tuning: Actual real-world distance FIRST + per-item rig + parallel face
     if(MenuControls::check("放置后立即输入实际距离",dimensionPromptOnPlace)){}
@@ -1852,12 +2098,11 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
         const bool enterActual=MenuControls::input("##dim-custom-lbl","输入如 185 或 18.5 cm",dimensionCustomLabelBuf,sizeof(dimensionCustomLabelBuf),MenuControls::Emphasis::Neutral,fw);
         if(ImGui::IsItemEdited()){
             it.customLabel=dimensionCustomLabelBuf;
-            dimensionMarkChanged();
+            dimensionPanelChanged();
         }
-        if(enterActual || ImGui::IsItemDeactivatedAfterEdit()){
-            if(it.customLabel!=dimensionCustomLabelBuf)dimensionCheckpoint();
+        if((enterActual || ImGui::IsItemDeactivatedAfterEdit()) && it.customLabel!=dimensionCustomLabelBuf){
             it.customLabel=dimensionCustomLabelBuf;
-            dimensionMarkChanged();
+            dimensionPanelChanged();
         }
         double typedActual=0.0;
         if(DimensionMath::parseBarePositiveNumber(dimensionCustomLabelBuf,typedActual)){
@@ -1865,6 +2110,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
                 dimensionCalibrateFromItem(dimensionSelected,typedActual);
             }
         }
+        layoutControls(&it);
         // Per-item perspective rig selector (shown whenever at least 1 3D rig exists!)
         if(dimensionModel.hasRigs()){
             MenuControls::fieldLabel("所属基准",lw);
@@ -1925,7 +2171,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             }
         }
         const char* kindNames[]={"长度","Ø 直径","R 半径"};
-        if(MenuControls::segments("##dim-mkind",kindNames,it.measureKind,scale)){dimensionMarkChanged();}
+        if(MenuControls::segments("##dim-mkind",kindNames,it.measureKind,scale)){dimensionPanelChanged();}
         if(MenuControls::button("反转外拉方向",scale,true)){dimensionCheckpoint();it.offset=-it.offset;}
         if(it.rigId!=0){
             ImGui::SameLine();
@@ -2034,24 +2280,41 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             MenuControls::tip(dimensionModel.groupName.c_str(),scale);
     }
     ImGui::BeginDisabled(dimensionEditingGroupId>0);
-    if(MenuControls::check("放入 SIZE 组",style.placeInSizeGroup)){dimensionMarkChanged();}
+    if(MenuControls::check("放入 SIZE 组",style.placeInSizeGroup)){dimensionPanelChanged();}
     ImGui::EndDisabled();
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip))
         MenuControls::tip(dimensionEditingGroupId>0
             ?"原位更新保持该组当前所在位置"
             :"新建标注默认放入顶层 SIZE 组，与 151500px 导出工具直接衔接",scale);
     ImGui::SameLine(0,menuPanelGap*scale);
-    if(MenuControls::check("生成后锁组",style.autoLockGroup)){dimensionMarkChanged();}
+    if(MenuControls::check("生成后锁组",style.autoLockGroup)){dimensionPanelChanged();}
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
         MenuControls::tip("生成后自动锁定该标注组防止误移动；重新打开标注工具仍可自动解锁原位编辑",scale);
-    if(MenuControls::check("按轴自动分色",style.axisColorCoding)){dimensionMarkChanged();}
-    if(!style.axisColorCoding){
-        float rgb[3]={style.color[0]/255.f,style.color[1]/255.f,style.color[2]/255.f};
-        MenuControls::fieldLabel("标注颜色",lw);
-        if(editorColor("##dim-color",rgb)){
-            for(int c=0;c<3;++c)style.color[c]=std::clamp(int(std::lround(rgb[c]*255.f)),0,255);
-            dimensionMarkChanged();
-        }
+    auto editInk=[&](const char* name,const char* id,DimensionMath::Ink& ink,bool reset=false){
+        MenuControls::fieldLabel(name,lw);
+        float col[3]={ink[0]/255.f,ink[1]/255.f,ink[2]/255.f};
+        const float reserve=ImGui::GetFrameHeight()*(reset?2:1)+ImGui::GetStyle().ItemSpacing.x*(reset?2:1);
+        const float hexW=std::max(40.f*scale,std::min(editorColors.hexWidth(),ImGui::GetContentRegionAvail().x-reserve));
+        if(!editorColor(id,col,false,nullptr,hexW))return false;
+        for(int c=0;c<3;++c)ink[c]=std::clamp(int(std::lround(col[c]*255.f)),0,255);
+        return true;
+    };
+    auto overrideInk=[&](const char* label,const char* key,std::optional<DimensionMath::Ink>& ink,DimensionMath::Ink automatic){
+        auto color=ink.value_or(automatic);
+        ImGui::PushID(key);
+        if(editInk(label,"##ink",color,true)){dimensionCheckpoint();ink=color;}
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!ink);
+        if(MenuControls::iconButton("恢复自动颜色",88,scale)){dimensionCheckpoint();ink.reset();}
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    };
+    if(MenuControls::check("按轴自动分色",style.axisColorCoding))dimensionPanelChanged();
+    if(style.axisColorCoding){
+        const char* axes[]={"X 轴","Y 轴","Z 轴","2D","直径半径"};
+        for(int k=0;k<5;++k)if(editInk(axes[k],axes[k],style.axisInks[k]))dimensionPanelChanged();
+    }else{
+        if(editInk("标注线","##dim-color",style.color))dimensionPanelChanged();
         // Quick 6-color swatch strip (Red, Ink Black, White, Drafting Blue, Orange, Green)
         static constexpr std::array<std::array<int,3>,6> swatches{{
             {232,69,60},{30,34,41},{250,250,250},{43,127,255},{242,138,48},{47,184,102}
@@ -2077,44 +2340,55 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             ImGui::PopID();
         }
     }
+    const DimensionMath::Item sample=dimensionModel.items.empty()?DimensionMath::Item{}:
+        dimensionModel.items[std::clamp(dimensionSelected,0,int(dimensionModel.items.size())-1)];
+    const auto colors=DimensionMath::computeGeometry(dimensionModel.rigForItem(sample),sample,style);
+    overrideInk("箭头","arrow",style.arrowInk,colors.effectiveColor);
+    overrideInk("文字","text",style.textInk,colors.textColor);
     const char* arrowNames[]={"实箭头","空箭头","端线","斜线","圆点","菱形","空圆"};
     int arrowIdx=int(style.arrow);
     if(MenuControls::segments("##dim-arrow",arrowNames,arrowIdx,scale)){
-        style.arrow=DimensionMath::ArrowStyle(arrowIdx);dimensionMarkChanged();
+        style.arrow=DimensionMath::ArrowStyle(arrowIdx);dimensionPanelChanged();
     }
     const char* lineNames[]={"实线","虚线","点划线"};
     int lineIdx=int(style.lineStyle);
     MenuControls::fieldLabel("线型",lw);
     if(MenuControls::segments("##dim-line-style",lineNames,lineIdx,scale)){
-        style.lineStyle=DimensionMath::LineStyle(lineIdx);dimensionMarkChanged();
+        style.lineStyle=DimensionMath::LineStyle(lineIdx);dimensionPanelChanged();
     }
     const char* badgeNames[]={"无底","白底","黑底","胶囊"};
     int badgeIdx=int(style.textBadge);
     MenuControls::fieldLabel("文字底色",lw);
     if(MenuControls::segments("##dim-text-badge",badgeNames,badgeIdx,scale)){
-        style.textBadge=DimensionMath::TextBadge(badgeIdx);dimensionMarkChanged();
+        style.textBadge=DimensionMath::TextBadge(badgeIdx);dimensionPanelChanged();
     }
+    if(style.textBadge!=DimensionMath::TextBadge::None){
+        overrideInk("底色","badge",style.badgeInk,colors.badgeFillColor);
+        overrideInk("底框","border",style.borderInk,colors.hasBadgeStroke?colors.badgeStrokeColor:colors.effectiveColor);
+    }
+    drawDimensionFont(width,scale);
     MenuControls::fieldLabel("线宽",lw);
-    if(dimensionNumber("##dim-sw",style.strokeWidth,fw,0.25f,0.5,30.0,"%.1f px",scale,1))dimensionMarkChanged();
+    if(dimensionNumber("##dim-sw",style.strokeWidth,fw,0.25f,0.5,30.0,"%.1f px",scale,1))dimensionPanelChanged();
     MenuControls::fieldLabel("字号",lw);
-    if(dimensionNumber("##dim-fs",style.fontSize,fw,1.f,8.0,200.0,"%.0f px",scale,0))dimensionMarkChanged();
+    if(dimensionNumber("##dim-fs",style.fontSize,fw,1.f,8.0,200.0,"%.0f px",scale,0))dimensionPanelChanged();
     MenuControls::fieldLabel("箭头大小",lw);
-    if(dimensionNumber("##dim-as",style.arrowSize,fw,0.5f,4.0,64.0,"%.0f px",scale,0))dimensionMarkChanged();
+    if(dimensionNumber("##dim-as",style.arrowSize,fw,0.5f,4.0,64.0,"%.0f px",scale,0))dimensionPanelChanged();
     MenuControls::fieldLabel("延长出头",lw);
-    if(dimensionNumber("##dim-ov",style.extOvershoot,fw,0.5f,0.0,60.0,"%.0f px",scale,0))dimensionMarkChanged();
+    if(dimensionNumber("##dim-ov",style.extOvershoot,fw,0.5f,0.0,60.0,"%.0f px",scale,0))dimensionPanelChanged();
     const char* textOriNames[]={"水平","平行线","贴合面"};
     int oriIdx=int(style.textOrientation);
+    layoutControls(nullptr);
     MenuControls::fieldLabel("文字方向",lw);
     if(MenuControls::segments("##dim-text-ori",textOriNames,oriIdx,scale)){
         style.textOrientation=DimensionMath::TextOrientation(oriIdx);
         style.textHorizontal=(style.textOrientation==DimensionMath::TextOrientation::Horizontal);
-        dimensionMarkChanged();
+        dimensionPanelChanged();
     }
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
         MenuControls::tip("贴合面：文字自动随标注线与所在 3D 平行面旋转斜切（PS 原生可编辑文字）",scale);
-    if(MenuControls::check("断开主线",style.textBreakLine))dimensionMarkChanged();
+    if(MenuControls::check("断开主线",style.textBreakLine))dimensionPanelChanged();
     ImGui::SameLine(0,menuPanelGap*scale);
-    if(MenuControls::check("加粗文字",style.textBold))dimensionMarkChanged();
+    if(MenuControls::check("加粗文字",style.textBold))dimensionPanelChanged();
 
     ImGui::EndDisabled();
 }
@@ -2133,6 +2407,8 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
         }else ImGui::TextUnformatted("正在读取 Photoshop 画布与标注状态…");
         return;
     }
+    if(dimensionEditGesture!=ImGui::GetActiveID())dimensionEditGesture=0;
+    if(!dimensionLastFrame && !dimensionDragKind && dimensionCorner<0)dimensionLastFrame=dimensionModel;
     const float iconWidth=figmaDisplayIconWidth*scale;
     const float toolbarHeight=figmaDisplayWidgetHeight*scale;
     const bool hasRigs=dimensionModel.hasRigs();
@@ -2294,12 +2570,14 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
         if(MenuControls::iconSegments("##dim-bg",bgLabels,bgIcons,backgroundMode,scale,true)){}
         joinToolbar(ImGui::CalcTextSize("撤销重做").x+4*ImGui::GetStyle().FramePadding.x+gap);
         ImGui::BeginGroup();
-        ImGui::BeginDisabled(dimensionUndo.empty());
+        ImGui::BeginDisabled(dimensionUndo.empty() || dimensionDragKind || dimensionCorner>=0);
         if(MenuControls::button("撤销",scale,false,toolbarHeight))dimensionUndoRedo(false);
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("撤销 · Ctrl+Z",scale);
         ImGui::EndDisabled();
         ImGui::SameLine();
-        ImGui::BeginDisabled(dimensionRedo.empty());
+        ImGui::BeginDisabled(dimensionRedo.empty() || dimensionDragKind || dimensionCorner>=0);
         if(MenuControls::button("重做",scale,false,toolbarHeight))dimensionUndoRedo(true);
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("重做 · Ctrl+Shift+Z / Ctrl+Y",scale);
         ImGui::EndDisabled();
         ImGui::EndGroup();
         if(toolbarInTitle){
@@ -2326,7 +2604,7 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
         ?std::floor(std::min(body.x*.26f,256.f*scale))
         :std::floor(std::min(body.x*.34f,264.f*scale));
     const float canvasW=std::max(1.f,body.x-rightW-gap-(splitPanels?leftW+gap:0.f));
-    const bool canEditPanels=available && hostForeground && (!pending || pendingAction=="text.canvas");
+    const bool canEditPanels=available && hostForeground && (!pending || pendingAction=="text.canvas" || pendingAction=="text.fonts");
 
     if(splitPanels){
         ImGui::BeginChild("##dimension-left-panel",{leftW,body.y},ImGuiChildFlags_None);
@@ -2338,6 +2616,74 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
             ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
     }
 
+    const auto settingsColumn=[&](){
+        const float footerGap=ImGui::GetStyle().ItemSpacing.y;
+        const float tipH=menuFont(MenuTextRole::Secondary)->LegacySize+4.f*scale;
+        const float btnH=std::max(h,ImGui::GetFrameHeight());
+        const float footerH=tipH+btnH+2.f*footerGap+menuDenseGap*scale+6.f*scale;
+        ImGui::BeginGroup();
+        ImGui::BeginChild("##dimension-right-panel",{rightW,std::max(h,body.y-footerH)},ImGuiChildFlags_None);
+        const float rightInnerW=std::max(120.f*scale,ImGui::GetContentRegionAvail().x-menuCompactGap*scale);
+        if(!splitPanels){
+            drawDimensionLeftPanel(scale,rightInnerW,canEditPanels);
+            ImGui::Dummy({0.f,menuDenseGap*scale});
+        }
+        drawDimensionRightPanel(scale,rightInnerW,canEditPanels);
+        ImGui::EndChild();
+        const auto sepAt=ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddLine(sepAt,{sepAt.x+rightW,sepAt.y},ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
+        ImGui::Dummy({0.f,menuDenseGap*scale});
+        if(!error.empty()){
+            MenuControls::detailLine(error.c_str(),scale,0,true);
+        }else if(dimensionAutoSaveDirty){
+            MenuControls::detailLine("正在实时保存部件修改…",scale);
+        }else if(!dimensionAutoSaveStatus.empty()){
+            char summary[160];
+            std::snprintf(summary,sizeof(summary),"%s · 共 %zu 条",
+                dimensionAutoSaveStatus.c_str(),dimensionModel.items.size());
+            requireText(summary);
+            MenuControls::detailLine(summary,scale);
+        }else{
+            char summary[120];
+            if(dimensionModel.rigs.empty()){
+                std::snprintf(summary,sizeof(summary),"直接标注 · 共 %zu 条 · 原生矢量+文字组",
+                    dimensionModel.items.size());
+            }else if(dimensionModel.rigs.size()>1){
+                std::snprintf(summary,sizeof(summary),"%zu 个基准体 · 共 %zu 条标注 · 原生矢量+文字组",
+                    dimensionModel.rigs.size(),dimensionModel.items.size());
+            }else{
+                std::snprintf(summary,sizeof(summary),"共 %zu 条标注 · 原生矢量线 + 可编辑文字组",
+                    dimensionModel.items.size());
+            }
+            MenuControls::detailLine(summary,scale);
+        }
+        const bool validWarp=dimensionModel.acceptsPerspective(dimensionModel.perspective);
+        const bool canCommit=available && hostForeground && !pending && !revision.empty() &&
+            !dimensionModel.items.empty() && validWarp && !dimensionDragKind && dimensionCorner<0;
+        const char* commitLabel=dimensionEditingGroupId>0?"更新标注图层组":"写入标注图层组";
+        const float cancelW=ImGui::CalcTextSize("取消").x+2*ImGui::GetStyle().FramePadding.x;
+        const float commitW=std::max(80.f*scale,rightW-cancelW-menuDenseGap*scale);
+        if(MenuControls::primaryButton(commitLabel,commitW,canCommit,
+            !validWarp?"透视超出范围，请调整四角或重置透视":
+            dimensionModel.items.empty()?"请先添加至少一条尺寸标注（可点顶部一键生成）":nullptr)){
+            Json payload=dimensionModel.toCommitPayload(dimensionDocRes,dimensionEditingGroupId>0);
+            payload["revision"]=revision;
+            if(dimensionEditingGroupId>0)payload["existing_group_id"]=dimensionEditingGroupId;
+            submit("dimension.apply",std::move(payload));
+        }
+        ImGui::SameLine(0,menuDenseGap*scale);
+        if(MenuControls::button("取消",scale,false,btnH,cancelW)){
+            dimensionFlushAutoSave(true);
+            send("hide");reset();
+        }
+        ImGui::EndGroup();
+    };
+    if(!splitPanels){
+        settingsColumn();
+        if(!active)return;
+        ImGui::SameLine();
+    }
+    // A narrow window keeps both lists on the left in a single scrolling column.
     ImGui::BeginChild("##dimension-canvas-host",{canvasW,body.y},ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
     if(canvasState==CanvasState::limited || canvasState==CanvasState::failed){
         ImGui::BeginDisabled(pending || !hostForeground);
@@ -2348,8 +2694,9 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
         MenuControls::detailLine("正在静默读取 Photoshop 画布背景…",scale);
     }else{
         const bool isCyl=hasRigs && dimensionModel.activeRig().projection==DimensionMath::Projection::Cylinder;
-        const char* statusHint=!hasRigs?
-            (dimensionPlaceStage==0?"直接标注：单击起点（无需建基准体 · 顶部/左侧可随时＋透视盒/圆柱 · 空格平移）":
+        const char* statusHint=dimensionPerspectiveMode?"拖动四角调整整组透视 · 实际尺寸不变 · Esc 退出调整":
+            !hasRigs?
+            (dimensionPlaceStage==0?"单击起点开始标注 · 拖动文字移动整条标注 · 双击或点铅笔编辑":
              dimensionPlaceStage==1?"单击终点确定长度（按 Shift 水平/垂直/45° · 右键或 Esc 取消）":
              "移动虚线调角度（Alt 自由斜面）· 单击放置 · 文字自动随角度调整"):
             dimensionToolMode==0?
@@ -2361,70 +2708,17 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
             "移动虚线调节平行面角度（靠近面轴自动吸附，Alt 自由斜面）· 单击放置 · 文字自动贴合面";
         MenuControls::detailLine(statusHint,scale);
     }
-    drawDimensionCanvas(scale,pasteboardColor,available && hostForeground && (!pending || pendingAction=="text.canvas"));
+    drawDimensionCanvas(scale,pasteboardColor,canEditPanels);
     ImGui::EndChild();
-    ImGui::SameLine();
-    const auto edge=ImGui::GetCursorScreenPos();
-    ImGui::GetWindowDrawList()->AddLine({edge.x-gap*.5f,edge.y},{edge.x-gap*.5f,edge.y+body.y},
-        ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
+    if(splitPanels){
+        ImGui::SameLine();
+        const auto edge=ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddLine({edge.x-gap*.5f,edge.y},{edge.x-gap*.5f,edge.y+body.y},
+            ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
 
-    const float footerGap=ImGui::GetStyle().ItemSpacing.y;
-    const float tipH=menuFont(MenuTextRole::Secondary)->LegacySize+4.f*scale;
-    const float btnH=std::max(h,ImGui::GetFrameHeight());
-    const float footerH=tipH+btnH+2.f*footerGap+menuDenseGap*scale+6.f*scale;
-    ImGui::BeginGroup();
-    ImGui::BeginChild("##dimension-right-panel",{rightW,std::max(h,body.y-footerH)},ImGuiChildFlags_None);
-    const float rightInnerW=std::max(120.f*scale,ImGui::GetContentRegionAvail().x-menuCompactGap*scale);
-    if(!splitPanels){
-        drawDimensionLeftPanel(scale,rightInnerW,canEditPanels);
-        ImGui::Dummy({0.f,menuDenseGap*scale});
+        settingsColumn();
     }
-    drawDimensionRightPanel(scale,rightInnerW,canEditPanels);
-    ImGui::EndChild();
-    const auto sepAt=ImGui::GetCursorScreenPos();
-    ImGui::GetWindowDrawList()->AddLine(sepAt,{sepAt.x+rightW,sepAt.y},ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
-    ImGui::Dummy({0.f,menuDenseGap*scale});
-    if(!error.empty()){
-        MenuControls::detailLine(error.c_str(),scale,0,true);
-    }else if(dimensionAutoSaveDirty){
-        MenuControls::detailLine("正在实时保存部件修改…",scale);
-    }else if(!dimensionAutoSaveStatus.empty()){
-        char summary[160];
-        std::snprintf(summary,sizeof(summary),"%s · 共 %zu 条",
-            dimensionAutoSaveStatus.c_str(),dimensionModel.items.size());
-        requireText(summary);
-        MenuControls::detailLine(summary,scale);
-    }else{
-        char summary[120];
-        if(dimensionModel.rigs.empty()){
-            std::snprintf(summary,sizeof(summary),"直接标注 · 共 %zu 条 · 原生矢量+文字组",
-                dimensionModel.items.size());
-        }else if(dimensionModel.rigs.size()>1){
-            std::snprintf(summary,sizeof(summary),"%zu 个基准体 · 共 %zu 条标注 · 原生矢量+文字组",
-                dimensionModel.rigs.size(),dimensionModel.items.size());
-        }else{
-            std::snprintf(summary,sizeof(summary),"共 %zu 条标注 · 原生矢量线 + 可编辑文字组",
-                dimensionModel.items.size());
-        }
-        MenuControls::detailLine(summary,scale);
-    }
-    const bool canCommit=available && hostForeground && !pending && !revision.empty() && !dimensionModel.items.empty();
-    const char* commitLabel=dimensionEditingGroupId>0?"更新标注图层组":"写入标注图层组";
-    const float cancelW=ImGui::CalcTextSize("取消").x+2*ImGui::GetStyle().FramePadding.x;
-    const float commitW=std::max(80.f*scale,rightW-cancelW-menuDenseGap*scale);
-    if(MenuControls::primaryButton(commitLabel,commitW,canCommit,
-        dimensionModel.items.empty()?"请先添加至少一条尺寸标注（可点顶部一键生成）":nullptr)){
-        Json payload=dimensionModel.toCommitPayload(dimensionDocRes,dimensionEditingGroupId>0);
-        payload["revision"]=revision;
-        if(dimensionEditingGroupId>0)payload["existing_group_id"]=dimensionEditingGroupId;
-        submit("dimension.apply",std::move(payload));
-    }
-    ImGui::SameLine(0,menuDenseGap*scale);
-    if(MenuControls::button("取消",scale,false,btnH,cancelW)){
-        dimensionFlushAutoSave(true);
-        send("hide");reset();
-    }
-    ImGui::EndGroup();
+    if(!active)return;
     dimensionPopupWasOpen=ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup);
     dimensionFlushAutoSave(false);
 }

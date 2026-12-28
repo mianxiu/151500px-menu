@@ -22,7 +22,7 @@ module.exports = function createLabels(ps, session, options={}) {
   const layerSearch=createLayerSearch(ps,session,captureSelection);
   const canvasOptions={...options,canvasReference:createCanvasReference(ps,options)};
   const textTools=createTextTools(ps,session,captureSelection,creationTree,canvasOptions);
-  const dimensionTools=createDimensionTools(ps,session,captureSelection,canvasOptions);
+  const dimensionTools=createDimensionTools(ps,session,captureSelection,{...canvasOptions,readFonts:textTools.fonts});
   const arrangement=createArrangement(ps,session,captureSelection);
   const layerMove=createLayerMove(ps,session,captureSelection,creationTree);
   const layerView=createLayerView(ps,session,captureSelection,

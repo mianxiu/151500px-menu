@@ -3276,23 +3276,31 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     }
     {
         const bool wasAuto=shapeAutoExpanded;
+        const int savedAnchor=pieAnchorX;
         shapeAutoExpanded=true;
         for(bool right:{false,true}){
             shapePanelRight=right;
+            pieAnchorX=right?int(std::lround(200*scale)):int(std::floor(io.DisplaySize.x-pieRightInset*scale));
             RECT channel{},paint{};
             for(int selection:{0,1,0}){
                 shapeEditor.channel=selection;
                 numberFrame(ImGuiKey_None,false);
                 RECT overlap{},sort={holdRows[2].left,holdRows[2].top,capsRows[6].right,holdRows[2].bottom};
                 InflateRect(&sort,LONG(std::floor(menuPanelGap*scale))-1,LONG(std::floor(menuPanelGap*scale))-1);
-                if(IsRectEmpty(&shapeEditor.channelBounds) || IntersectRect(&overlap,&sort,&shapeEditor.channelBounds) ||
-                   IntersectRect(&overlap,&sort,&shapeModeBounds) ||
+                const auto titleExtent=menuFont(MenuTextRole::Body)->CalcTextSizeA(menuFont(MenuTextRole::Body)->LegacySize,FLT_MAX,0,panelTitle());
+                const RECT titleBox={LONG(std::floor(pieCenter.x-std::max(19*scale,titleExtent.x*.5f))),LONG(std::floor(pieCenter.y-40*scale)),
+                    LONG(std::ceil(pieCenter.x+std::max(19*scale,titleExtent.x*.5f))),LONG(std::ceil(pieCenter.y+19*scale))};
+                if(IsRectEmpty(&shapeEditor.channelBounds) || IsRectEmpty(&shapeEditor.bounds) ||
+                   IntersectRect(&overlap,&sort,&shapeEditor.bounds) || IntersectRect(&overlap,&titleBox,&shapeEditor.bounds) ||
+                   (!IsRectEmpty(&dimensionToolRow) && (IntersectRect(&overlap,&dimensionToolRow,&shapeEditor.bounds) ||
+                    IntersectRect(&overlap,&dimensionToolRow,&titleBox) || IntersectRect(&overlap,&dimensionToolRow,&sort))) ||
                    (!IsRectEmpty(&channel) && (!EqualRect(&channel,&shapeEditor.channelBounds) ||
                     !IsRectEmpty(&paint) && paint.top!=shapeEditor.bounds.top)))
-                    throw std::runtime_error("Paint channel moved or overlapped sort after changing channel");
+                    throw std::runtime_error("Paint channel moved or overlapped sort/title/dimension after changing channel");
                 channel=shapeEditor.channelBounds;paint=shapeEditor.bounds;
             }
         }
+        pieAnchorX=savedAnchor;
         shapeAutoExpanded=wasAuto;
     }
     const int rightAnchor=int(std::floor(ImGui::GetMainViewport()->Size.x-pieRightInset*scale));
@@ -3344,18 +3352,19 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     const POINT retiredMaskButton={(shapeModeBounds.left+shapeModeBounds.right)/2,
         LONG(shapeModeBounds.top-(menuControlHeight*.5f+menuCompactGap)*scale)};
     pointer(retiredMaskButton.x,retiredMaskButton.y);
-    if(shapeHoverEntry!=-1 || shapePanelOpen || !PtInRect(&shapeEditor.channelBounds,retiredMaskButton) ||
+    if(shapeHoverEntry!=-1 || shapePanelOpen ||
        testedActions.size()!=switchActions || testedMaskEvents.size()!=switchEvents)
         throw std::runtime_error("Retired mask entry still reacts to pointer movement");
     capsReady=priorCaps;individualSmartReady=priorSmart;gradientClipboardAvailable=priorGradientClipboard;numberFrame(ImGuiKey_None,false);
     const auto ordinarySelection=holdRows[0];
     expandCurrentShapeFill();numberFrame(ImGuiKey_None,false);
     RECT panelOverlap{};
-    if(!shapeAutoExpanded || shapeHoverMode!=0 || IsRectEmpty(&shapeEditor.bounds) || !IsRectEmpty(&shapeModeRows[0]) ||
-       IsRectEmpty(&shapeModeRows[1]) || IsRectEmpty(&shapeModeRows[2]) ||
+    if(!shapeAutoExpanded || shapeHoverMode!=0 || IsRectEmpty(&shapeEditor.bounds) || !IsRectEmpty(&shapeModeBounds) ||
+       IsRectEmpty(&shapeEditor.channelBounds) || IsRectEmpty(&shapeEditor.strokeWidthBounds) ||
        IsRectEmpty(&shapeEditor.maskBounds) || IntersectRect(&panelOverlap,&shapeEditor.bounds,&shapeEditor.maskBounds) ||
+       (!IsRectEmpty(&dimensionToolRow) && IntersectRect(&panelOverlap,&dimensionToolRow,&shapeEditor.bounds)) ||
        !EqualRect(&ordinarySelection,&holdRows[0]) || shapeEditor.draft!=switchDraft || testedMaskEvents.size()!=switchEvents)
-        throw std::runtime_error("Default fill must show current paint beside ordinary actions with no edits");
+        throw std::runtime_error("Default fill must show unified Figma paint panel beside ordinary actions with no edits");
     capsReady=individualSmartReady=true;
     const auto maskFont=uiFontSize;
     // Constrain the menu to a 1080p work area as well as its normal height.
@@ -3367,13 +3376,19 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             pieAnchorX=right?int(std::lround(200*scale)):int(std::floor(io.DisplaySize.x-pieRightInset*scale));
             shapePanelRight=right;numberFrame(ImGuiKey_None,false);
             const auto paint=shapeEditor.bounds,mask=shapeEditor.maskBounds,button=capsRows[10];
-            if(IsRectEmpty(&paint) || IsRectEmpty(&mask) || IsRectEmpty(&button) ||
+            const auto titleExtent=menuFont(MenuTextRole::Body)->CalcTextSizeA(menuFont(MenuTextRole::Body)->LegacySize,FLT_MAX,0,panelTitle());
+            const RECT titleBox={LONG(std::floor(pieCenter.x-std::max(19*scale,titleExtent.x*.5f))),LONG(std::floor(pieCenter.y-40*scale)),
+                LONG(std::ceil(pieCenter.x+std::max(19*scale,titleExtent.x*.5f))),LONG(std::ceil(pieCenter.y+19*scale))};
+            if(IsRectEmpty(&paint) || IsRectEmpty(&mask) || IsRectEmpty(&button) || IsRectEmpty(&dimensionToolRow) ||
                mask.left!=paint.left || std::abs(mask.top-paint.bottom-quickGroupGap*scale)>1 ||
                button.right!=paint.right || button.top<mask.top || IntersectRect(&panelOverlap,&mask,&button) ||
+               IntersectRect(&panelOverlap,&paint,&titleBox) || IntersectRect(&panelOverlap,&dimensionToolRow,&paint) ||
+               IntersectRect(&panelOverlap,&dimensionToolRow,&titleBox) || IntersectRect(&panelOverlap,&dimensionToolRow,&holdRows[0]) ||
+               IntersectRect(&panelOverlap,&dimensionToolRow,&quickRows[0]) ||
                std::max(mask.bottom,button.bottom)>ImGui::GetMainViewport()->Pos.y+ImGui::GetMainViewport()->Size.y ||
                holdActionAt({(mask.left+mask.right)/2,(mask.top+mask.bottom)/2})!=100 ||
                holdActionAt({(button.left+button.right)/2,(button.top+button.bottom)/2})!=50)
-                throw std::runtime_error(std::string("Mask and Smart Object missed ")+(right?"right":"left")+
+                throw std::runtime_error(std::string("Mask, Smart Object, Dimension or Title overlapped ")+(right?"right":"left")+
                     " panel at "+size+" / "+std::to_string(height));
         }
     }
@@ -3728,12 +3743,46 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         throw std::runtime_error("Shape editor did not render through production window path");
     if(shapeTipRows[8].top!=shapeTipRows[9].top || shapeTipRows[8].right!=shapeTipRows[9].left)
         throw std::runtime_error("Black and white swatches no longer share their own row");
-    const int channels[]={0,shapeFillEyeTip,1,shapeStrokeEyeTip,shapeEyedropTip,10};
-    for(size_t i=0;i<std::size(channels);++i){
-        const RECT r=shapeTipRows[channels[i]];
-        if(IsRectEmpty(&r) || r.top!=shapeTipRows[0].top || r.right-r.left>figmaDisplayIconWidth*scale+1 ||
-           (i && std::abs(r.left-shapeTipRows[channels[i-1]].right)>1))
-            throw std::runtime_error("Fill, stroke, eyedropper and swap lost their shared toolbar");
+    {
+        const RECT fillRow=shapeTipRows[0],swapBtn=shapeTipRows[10],fillEye=shapeTipRows[shapeFillEyeTip];
+        const RECT strokeRow=shapeTipRows[1],strokeW=shapeEditor.strokeWidthBounds,strokeEye=shapeTipRows[shapeStrokeEyeTip];
+        const RECT dropper=shapeTipRows[shapeEyedropTip];
+        if(IsRectEmpty(&fillRow) || IsRectEmpty(&swapBtn) || IsRectEmpty(&fillEye) ||
+           IsRectEmpty(&strokeRow) || IsRectEmpty(&strokeW) || IsRectEmpty(&strokeEye) || IsRectEmpty(&dropper) ||
+           fillRow.top!=fillEye.top || fillRow.top!=swapBtn.top ||
+           strokeRow.top!=strokeEye.top || std::abs(strokeRow.top-fillRow.bottom)>1 ||
+           std::abs(fillEye.left-strokeEye.left)>1 || strokeW.right>=strokeEye.left ||
+           dropper.top<strokeRow.bottom)
+            throw std::runtime_error("Figma-style Fill/Stroke two-row header lost alignment or inline controls");
+    }
+    {
+        // Inline stroke width editing while Fill is active must auto-enable stroke and emit live preview.
+        const auto wEvents=testedMaskEvents.size();
+        const RECT wRect=shapeEditor.strokeWidthBounds;
+        GImGui->Time+=io.MouseDoubleClickTime+.1f;
+        io.AddMouseViewportEvent(ImGui::GetMainViewport()->ID);
+        io.AddMousePosEvent((wRect.left+wRect.right)*.5f,(wRect.top+wRect.bottom)*.5f);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left,false);numberFrame(ImGuiKey_None,false);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left,true);numberFrame(ImGuiKey_None,false);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left,false);numberFrame(ImGuiKey_None,false);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left,true);numberFrame(ImGuiKey_None,false);
+        if(!ImGui::TempInputIsActive(shapeEditor.strokeWidthInputID))
+            throw std::runtime_error("Inline stroke width did not enter numeric input on double-click");
+        io.AddInputCharactersUTF8("6.5");numberFrame(ImGuiKey_None,false);
+        numberFrame(ImGuiKey_Enter,true);numberFrame(ImGuiKey_Enter,false);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left,false);numberFrame(ImGuiKey_None,false);
+        if(shapeEditor.channel!=0 || shapeEditor.draft["stroke"]["enabled"]!=true ||
+           std::abs(shapeEditor.draft["stroke"]["width"].get<double>()-6.5)>.01 ||
+           testedMaskEvents.size()<=wEvents || testedMaskEvents.back()["action"]!="mask.preview.update")
+            throw std::runtime_error("Inline stroke width edit did not auto-enable stroke or emit live preview");
+        // X switches channel; Shift+X swaps Fill and Stroke.
+        numberFrame(ImGuiKey_X,true);numberFrame(ImGuiKey_X,false);
+        if(shapeEditor.channel!=1)throw std::runtime_error("X shortcut did not switch to Stroke");
+        const auto beforeSwapFill=shapeEditor.draft["fill"]["rgb"],beforeSwapStroke=shapeEditor.draft["stroke"]["rgb"];
+        io.AddKeyEvent(ImGuiMod_Shift,true);numberFrame(ImGuiKey_X,true);numberFrame(ImGuiKey_X,false);io.AddKeyEvent(ImGuiMod_Shift,false);
+        if(shapeEditor.draft["fill"]["rgb"]!=beforeSwapStroke || shapeEditor.draft["stroke"]["rgb"]!=beforeSwapFill)
+            throw std::runtime_error("Shift+X shortcut did not swap Fill and Stroke");
+        testedMaskEvents.resize(wEvents);shapeEditor.prepare(shapeFixture);shapePanelOpen=true;numberFrame(ImGuiKey_None,false);
     }
     for(int i=15;i<=21;++i)if(shapeTipRows[i].right || shapeTipRows[i].bottom)
         throw std::runtime_error("Removed harmony mode retained a hidden hit target");
@@ -4161,10 +4210,11 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         expandCurrentShapeFill();
         pointer(-1000,-1000);
         numberFrame(ImGuiKey_None,false);
-        if(shapePanelOpen || !gradientOffered || gradientLaunching || !IsRectEmpty(&shapeModeRows[1]) ||
-           IsRectEmpty(&shapeModeRows[0]) || IsRectEmpty(&shapeModeRows[2]) || testedActions.size()!=actions+1 ||
+        if(shapePanelOpen || !gradientOffered || gradientLaunching || !IsRectEmpty(&shapeModeBounds) ||
+           IsRectEmpty(&shapeEditor.bounds) || IsRectEmpty(&shapeEditor.channelBounds) ||
+           testedActions.size()!=actions+1 ||
            testedActions.back()!="gradient.offer" || testedMaskEvents.size()!=updates)
-            throw std::runtime_error("Current gradient must offer the dock before hover, without starting an edit");
+            throw std::runtime_error("Current gradient must offer the dock with compact Fill/Stroke header before hover, without starting an edit");
         testedActions.resize(actions);
         shapeDirectGradient=false;
     }
@@ -5001,6 +5051,129 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         const auto bareGeom=DimensionMath::computeGeometry(menuTools.dimensionModel.rigForItem(directItem),directItem,menuTools.dimensionModel.style);
         if(bareGeom.displayText!="185 mm")
             throw std::runtime_error("Bare numeric actual-distance input did not auto-append unit: "+bareGeom.displayText);
+        {
+            IdleQueueGuard idle;
+            for(int n=0;n<8;++n)if(idle.burst(120))throw std::runtime_error("Early idle pacing");
+            if(!idle.burst(121) || idle.burst(153))throw std::runtime_error("Idle wake guard burst");
+            idle.reset();
+            if(idle.burst(153))throw std::runtime_error("Idle pacing leaked into active frame");
+            auto group=menuTools.dimensionModel;
+            auto& style=group.style;
+            style.arrow=DimensionMath::ArrowStyle::OpenArrow;
+            style.axisColorCoding=true;style.axisInks[3]={10,20,30};
+            style.fontPS="ArialMT";
+            style.textInk=DimensionMath::Ink{4,5,6};
+            style.arrowInk=DimensionMath::Ink{7,8,9};
+            style.textBadge=DimensionMath::TextBadge::Light;
+            style.badgeInk=DimensionMath::Ink{20,30,40};
+            style.borderInk=DimensionMath::Ink{50,60,70};
+            auto frame=group.perspectiveFrame();
+            const auto initial=frame.corners;
+            frame.corners[0].x+=frame.size.x*.12;
+            frame.corners[2].y+=frame.size.y*.16;
+            if(!frame.enabled || !frame.solve() || !group.acceptsPerspective(frame))
+                throw std::runtime_error("Dimension perspective rejected a valid quad");
+            for(int k=0;k<4;++k){
+                DimensionMath::Vec2 p;
+                if((frame.map(initial[k])-frame.corners[k]).length()>1e-6 ||
+                   !frame.inverse(frame.corners[k],p) || (p-initial[k]).length()>1e-6)
+                    throw std::runtime_error("Dimension perspective inverse hit test mismatch");
+            }
+            group.perspective=frame;
+            DimensionMath::DocumentModel savedGroup;
+            if(!savedGroup.fromJson(group.toJson()) || !savedGroup.perspective.enabled)
+                throw std::runtime_error("Cannot reopen dimension perspective");
+            const Json row=savedGroup.toCommitPayload()["rendered"][0];
+            if(row.at("font_ps")!="ArialMT" || row.at("text")!=bareGeom.displayText ||
+               row.at("color")!=Json::array({10,20,30}) || row.at("arrow_color")!=Json::array({7,8,9}) ||
+               row.at("text_color")!=Json::array({4,5,6}) || row.at("badge_fill")!=Json::array({20,30,40}) ||
+               row.at("badge_stroke")!=Json::array({50,60,70}) || row.at("arrow_segments").empty() ||
+               row.at("text_matrix")==Json::array({1,0,0,1}))
+                throw std::runtime_error("Dimension transformed appearance or measurement changed");
+            std::swap(frame.corners[0],frame.corners[1]);
+            if(frame.solve())throw std::runtime_error("Crossed dimension perspective accepted");
+            const auto before=menuTools.dimensionModel.style.fontSize;
+            menuTools.dimensionLastFrame=menuTools.dimensionModel;
+            menuTools.dimensionModel.style.fontSize=before+3;
+            menuTools.dimensionPanelChanged();
+            menuTools.dimensionUndoRedo(false);
+            if(menuTools.dimensionModel.style.fontSize!=before)throw std::runtime_error("Dimension style undo");
+            menuTools.dimensionUndoRedo(true);
+            if(menuTools.dimensionModel.style.fontSize!=before+3)throw std::runtime_error("Dimension style redo");
+            menuTools.dimensionUndoRedo(false);
+        }
+        {
+            using namespace DimensionMath;
+            DocumentModel model;
+            model.rigs.clear();
+            auto& style=model.style;
+            style.canvasSize={500,400};
+            model.items.push_back({1,0,{200,200},{340,200},3,3,-40.,0,false,{0,-1},"185"});
+            auto& line=model.items.front();
+            auto layout=[&](double length){
+                line.p2=line.p1+Vec2{length,0.};
+                return computeGeometry(model.rigForItem(line),line,style);
+            };
+            auto g=layout(140.);
+            if (g.arrowsOutside || (g.textPos-(g.q1+g.q2)*.5).length()>.01)
+                throw std::runtime_error("Long dimension lost center");
+            g=layout(110.);
+            if (!g.arrowsOutside || g.placement!=LabelLayout::OutsideArrows ||
+                g.fillPolygons.size()!=2 || g.fillPolygons[0][1].x>=g.q1.x || g.fillPolygons[1][1].x<=g.q2.x ||
+                (g.textPos-(g.q1+g.q2)*.5).length()>.01)
+                throw std::runtime_error("Dimension arrow flip");
+            g=layout(60.);
+            if (g.placement!=LabelLayout::End || g.textPos.x<=g.q2.x || g.arrowsOutside)
+                throw std::runtime_error("Dimension end text");
+            line.p1.x=410.;
+            g=layout(12.);
+            if (g.placement!=LabelLayout::Leader || !g.arrowsOutside || g.textPos.x>=g.q1.x ||
+                g.arrowStart!=g.extraLineStart+4 || g.textPos.y==g.q1.y)
+                throw std::runtime_error("Short dimension leader near right edge");
+            const auto measured=g.measuredValue;
+            style.labelFit={LabelLayout::End,LabelSide::Right};
+            line.labelFit=LabelFit{LabelLayout::Leader,LabelSide::Left};
+            g=layout(-12.);
+            if (g.textPos.x>=g.q2.x || std::abs(measured-g.measuredValue)>.001)
+                throw std::runtime_error("Reversed dimension end or value");
+            line.labelFit->side=LabelSide::Right;
+            g=layout(-12.);
+            if (g.textPos.x<=g.q1.x || g.displayText!="185 mm")
+                throw std::runtime_error("Manual right leader");
+            style.arrow=ArrowStyle::OpenDot;
+            style.arrowInk=Ink{20,30,40};
+            g=layout(20.);
+            const auto payload=model.toCommitPayload();
+            const auto& row=payload.at("rendered").at(0);
+            if (row.at("stroke_segments").size()!=g.arrowStart || row.at("arrow_segments").size()!=24 ||
+                std::abs(row.at("text_pos")[0].get<double>()-g.textPos.x)>.01)
+                throw std::runtime_error("Dimension leader export lost geometry");
+            DocumentModel restored;
+            auto saved=model.toJson();
+            if (!restored.fromJson(saved) || restored.style.labelFit.layout!=LabelLayout::End ||
+                !restored.items.front().labelFit || restored.items.front().labelFit->layout!=LabelLayout::Leader ||
+                restored.items.front().labelFit->side!=LabelSide::Right)
+                throw std::runtime_error("Dimension layout round trip");
+            saved["items"][0]["label_fit"]=Json::array({3,99});
+            if (restored.fromJson(saved)) throw std::runtime_error("Invalid dimension side accepted");
+            saved["items"][0].erase("label_fit");
+            saved["style"].erase("label_fit");
+            if (!restored.fromJson(saved) || restored.style.labelFit.layout!=LabelLayout::Classic ||
+                restored.items.front().labelFit)
+                throw std::runtime_error("Legacy dimension layout changed");
+        }
+        {
+            menuTools.dimensionCheckpoint();
+            menuTools.dimensionModel.items.front().labelFit=DimensionMath::LabelFit{
+                DimensionMath::LabelLayout::Leader,DimensionMath::LabelSide::Left};
+            menuTools.dimensionUndoRedo(false);
+            if(menuTools.dimensionModel.items.front().labelFit)throw std::runtime_error("Dimension placement undo");
+            menuTools.dimensionUndoRedo(true);
+            if(!menuTools.dimensionModel.items.front().labelFit ||
+               menuTools.dimensionModel.items.front().labelFit->side!=DimensionMath::LabelSide::Left)
+                throw std::runtime_error("Dimension placement redo");
+            menuTools.dimensionUndoRedo(false);
+        }
         if(!menuTools.dimensionCalibrateFromItem(0,185.0))
             throw std::runtime_error("dimensionCalibrateFromItem failed");
         const auto calibGeom=DimensionMath::computeGeometry(menuTools.dimensionModel.rigForItem(menuTools.dimensionModel.items[0]),menuTools.dimensionModel.items[0],menuTools.dimensionModel.style);
@@ -5043,6 +5216,25 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             const auto vp=ImGui::GetMainViewport();
             ImGui::SetNextWindowPos(vp->Pos);ImGui::SetNextWindowSize(vp->Size);
             ImGui::Begin("##dim-self-test",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoBackground);
+            if(pass==0){
+                const auto id=ImGui::GetID("##dim-test-drag");
+                ImGui::SetActiveID(id,ImGui::GetCurrentWindow());
+                const auto before=menuTools.dimensionModel.style.strokeWidth;
+                const auto steps=menuTools.dimensionUndo.size();
+                for(int k=0;k<5;++k){
+                    menuTools.dimensionLastFrame=menuTools.dimensionModel;
+                    menuTools.dimensionModel.style.strokeWidth+=.25;
+                    menuTools.dimensionPanelChanged();
+                }
+                ImGui::ClearActiveID();
+                if(menuTools.dimensionUndo.size()!=steps+1 || !menuTools.needsIdleTick())
+                    throw std::runtime_error("Dimension style drag must create one step and wake autosave");
+                menuTools.dimensionUndoRedo(false);
+                if(menuTools.dimensionModel.style.strokeWidth!=before)
+                    throw std::runtime_error("Dimension drag undo lost the original width");
+            }
+            menuTools.dimensionPerspectiveMode=pass==2;
+            if(pass==2)menuTools.dimensionModel.perspective=menuTools.dimensionModel.perspectiveFrame();
             menuTools.draw(scale,{vp->Pos.x+vp->Size.x*.5f,vp->Pos.y+vp->Size.y*.5f},true,true,IM_COL32(42,42,42,255));
             ImGui::End();
             ImGui::Render();finishPlatformFrame();

@@ -112,8 +112,33 @@ static bool runSharedSurfaceTrial() {
     const auto primaryAfter=primaryIntact && noQuit?
         drawSharedSurfaceFrame(hostSurface,"Primary surface"):HostWindowRenderer::Frame{};
     const bool primaryFrame=SUCCEEDED(primaryAfter.presented) && primaryAfter.vertices>0;
+    // A busy owner queue used to restart the frame wait indefinitely.
+    // Drive the deadline with a synthetic clock; exercise the actual DXGI
+    // replacement on this hidden primary HWND and render through it.
+    FrameSlotDeadline deadline;
+    bool bounded=true;
+    for(unsigned tick=0;tick<=FrameSlotDeadline::limitMs;++tick)
+        if(deadline.remaining(5000+tick)!=FrameSlotDeadline::limitMs-tick)bounded=false;
+    bounded=bounded && deadline.remaining(6000)==0 && deadline.allowRepair(6000) &&
+        !deadline.allowRepair(6001) && deadline.allowRepair(9000);
+    deadline.reset();
+    bounded=bounded && deadline.remaining(10000)==FrameSlotDeadline::limitMs;
+    const auto oldLatency=hostSurface.frameLatency;
+    const auto oldOpacity=hostSurface.opacity;
+    context->OMSetRenderTargets(0,nullptr,nullptr);
+    canvasGlyphTarget.detach();
+    const bool retained=!hostSurface.renewChain(nullptr) && hostSurface.frameLatency==oldLatency &&
+        hostSurface.swapChain==primaryChain && hostSurface.target==primaryTarget;
+    const bool replaced=primaryFrame && retained && hostSurface.renewChain(device) &&
+        hostSurface.frameLatency && hostSurface.frameLatency!=oldLatency && !hostSurface.frameGranted &&
+        hostSurface.swapChain!=primaryChain && hostSurface.target!=primaryTarget &&
+        hostSurface.opacity==oldOpacity && surfaceUsesDevice(hostSurface,device) &&
+        ImGui::GetCurrentContext()==primary && ImGui::GetIO().Fonts==atlas && atlas->TexRef.GetTexID()==texture;
+    const bool granted=replaced && WaitForSingleObject(hostSurface.frameLatency,1000)==WAIT_OBJECT_0;
+    const auto recovered=granted?drawSharedSurfaceFrame(hostSurface,"Recovered surface"):HostWindowRenderer::Frame{};
+    const bool recoveredFrame=granted && recovered.presented==S_OK && recovered.vertices>0;
     const bool passed=sharedDevice && sharedAtlas && peerFrame && released && reusedFrame && isolatedInput &&
-        peerClosed && primaryFrame && mapDock.value("passed",false);
+        peerClosed && primaryFrame && mapDock.value("passed",false) && bounded && recoveredFrame;
     std::cout<<Json{{"type","shared-surfaces.self-test"},{"passed",passed},{"graphics",graphicsInfo()},
         {"same_owner",sameOwner},{"distinct_surfaces",distinct},{"shared_device",sharedDevice},
         {"shared_atlas",sharedAtlas},{"secondary_frame",peerFrame},{"secondary_released",released},
@@ -121,6 +146,7 @@ static bool runSharedSurfaceTrial() {
         {"primary_vertices_before_peer",primaryBefore.vertices},
         {"primary_origin",{primaryOrigin.x,primaryOrigin.y}},
         {"isolated_input",isolatedInput},{"map_dock",mapDock},
+        {"frame_deadline",bounded},{"frame_replaced",replaced},{"frame_granted",granted},{"frame_recovered",recoveredFrame},
         {"primary_frame_after_close",primaryFrame}}.dump()<<std::endl;
     return passed;
 }

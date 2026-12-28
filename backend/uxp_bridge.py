@@ -443,6 +443,11 @@ class UxpTransport:
                     raise RuntimeError('两层续排需要正常重启 Photoshop 加载 UXP 0.3.316 或更新版本')
                 if (payload.get('arrangement_inspect') or payload.get('command')=='layer.arrange') and version(heartbeat.get('probe_version'))<(0,3,313):
                     raise RuntimeError('混合与阵列需要正常重启 Photoshop 加载 UXP 0.3.313 或更新版本')
+                if (payload.get('command')=='dimension.apply' and version(heartbeat.get('probe_version'))<(0,3,328)
+                        and isinstance(payload.get('dimension'),dict)
+                        and any(isinstance(item,dict) and ('font_ps' in item or 'arrow_color' in item)
+                                for item in payload['dimension'].get('rendered') or ())):
+                    raise RuntimeError('请更新并重新加载 Photoshop 插件后再写入自定义字体或箭头颜色')
                 if (payload.get('dimension_inspect') or payload.get('dimension_canvas') or payload.get('command')=='dimension.apply') and version(heartbeat.get('probe_version'))<(0,3,285):
                     raise RuntimeError('尺寸标注需要更新并重新加载 UXP 0.3.285')
                 if (payload.get('text_inspect') or payload.get('command')=='text.replace') and version(heartbeat.get('probe_version'))<(0,3,58):

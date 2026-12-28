@@ -323,7 +323,7 @@ class MenuTools:
                 progress('正在核对文档和图层')
             stage='read'
             if getattr(self,'table_only',False) and action not in ('text.read','text.canvas','text.table','text.table.layout'):raise ValueError('独立表格不支持此操作')
-            if getattr(self,'dimension_only',False) and action not in ('dimension.read','dimension.apply','dimension.preset.save','dimension.preset.delete','text.canvas'):raise ValueError('尺寸标注不支持此操作')
+            if getattr(self,'dimension_only',False) and action not in ('dimension.read','dimension.apply','dimension.preset.save','dimension.preset.delete','text.canvas','text.fonts'):raise ValueError('尺寸标注不支持此操作')
             if bool(getattr(self,'arrangement',None)) != action.startswith('arrange.'):
                 raise ValueError('工具会话与阵列操作不匹配')
             if action.startswith('arrange.'):
@@ -419,9 +419,11 @@ class MenuTools:
                             result['fonts']=disk_fonts
                             self._schedule_font_catalog_refresh(session_id)
             elif action=='text.fonts':
-                saved=self.text.snapshot
-                if not saved or set(params)!={'revision'} or params['revision']!=saved['revision'] or saved.get('fonts_available') is not True:
-                    raise ValueError('请重新读取文字后选择字体')
+                dim_mode=getattr(self,'dimension_only',False)
+                saved=self.dimension.snapshot if dim_mode else self.text.snapshot
+                if (not saved or set(params)!={'revision'} or params['revision']!=saved['revision']
+                        or (not dim_mode and saved.get('fonts_available') is not True)):
+                    raise ValueError('请重新读取标注后选择字体' if dim_mode else '请重新读取文字后选择字体')
                 session_id=saved['target']['session']
                 if self._font_catalog_cache and self._font_catalog_cache[0]==session_id:
                     await guard()

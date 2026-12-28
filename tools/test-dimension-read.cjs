@@ -110,6 +110,49 @@ async function pngReference(failure='',beta=false){
 
 async function run(){
   {
+    const {api,ps,events}=fixture({legacy:true});
+    const s=await api.inspect(), made=[];
+    ps.app.fonts={getByName:()=>({postScriptName:'ArialMT',family:'Arial',style:'Regular'})};
+    ps.action.batchPlay=async cmds=>cmds.map(c=>{
+      if(c._obj==='make'){
+        made.push(c.using);
+        return {layerID:500+made.length};
+      }
+      if(c._target?.[0]?._property==='textKey'){
+        assert.equal(c._target[1]._id,503);
+        return {textKey:{textStyleRange:[{textStyle:{fontPostScriptName:'Substituted'}}]}};
+      }
+      assert.ok(['selectNoLayers','set'].includes(c._obj),c._obj);
+      return {};
+    });
+    const item={name:'2D',color:[3,4,5],arrow_color:[90,20,10],stroke_width:1,
+      stroke_segments:[[[0,1],[4,1]]],arrow_segments:[[[0,1],[1,2]]],
+      font_ps:'ArialMT',font_pt:12,text:'123 mm',text_pos:[2,1],text_matrix:[1,.1,.2,.9]};
+    await assert.rejects(()=>api.apply({target:s.target,expires_at_ms:Date.now()+5000,
+      dimension:{revision:s.revision,rendered:[item]}}),/标注字体读回不符/);
+    assert.deepEqual(events.slice(-2),['suspend','restore']);
+    assert.deepEqual(made.slice(0,2).map(c=>c.strokeStyle.strokeStyleContent.color.red),[3,90]);
+    assert.equal(made[2].textStyleRange[0].textStyle.fontPostScriptName,'ArialMT');
+    assert.equal(made[2].textKey,'123 mm');
+    assert.deepEqual(made[2].transform,{_obj:'transform',xx:1,xy:.1,yx:.2,yy:.9,tx:0,ty:0});
+  }
+  {
+    const {make,ps,events}=fixture({legacy:true});
+    const api=make({readFonts:async refresh=>{
+      assert.equal(refresh,true);
+      return [['Arial','Regular','ArialMT']];
+    }});
+    const s=await api.inspect();
+    const write=font_ps=>api.apply({target:s.target,expires_at_ms:Date.now()+5000,
+      dimension:{revision:s.revision,rendered:[{font_ps}]}});
+    await assert.rejects(()=>write('MissingPS'),/未找到所选标注字体/);
+    assert.ok(!events.includes('suspend'));
+    ps.core.executeAsModal=fn=>fn({hostControl:{suspendHistory:async()=>{throw Error('verified face');}}});
+    await assert.rejects(()=>write('ArialMT'),/verified face/);
+    ps.app.fonts={getByName:()=>({postScriptName:'ActivePS',family:'Source',style:'Regular'})};
+    await assert.rejects(()=>write('ActivePS'),/verified face/);
+  }
+  {
     const {ps,api}=fixture(),doc=ps.app.activeDocument;
     Object.assign(doc,{width:1600,height:2000});
     ps.imaging.getPixels=async opts=>{

@@ -119,3 +119,9 @@ class LegacyTransportTests(unittest.TestCase):
   with patch('backend.uxp_bridge.publish_request',side_effect=self.publish):
    with self.assertRaises(UxpResultUnknown):self.call(native)
   self.assertFalse(self.preview.execution_check());self.assertIsNotNone(self.transport.pending.value)
+ def test_legacy_shape_preview_preserves_stroke_when_toggling_fill(self):
+  source=(Path(__file__).resolve().parents[1]/'jsx/legacy_shape_preview.jsx').read_text('utf-8')
+  block=source.split("if(prepared.raw.vector && (strokeChanged || p.fill.enabled!==applied.fill.enabled)){",1)[1].split("to.putObject(s('strokeStyle'),s('strokeStyle'),newStroke);",1)[0]
+  self.assertNotIn('if(strokeChanged)',block)
+  for token in ("strokeEnabled","strokeStyleContent","strokeStyleLineWidth"):
+   self.assertIn(token,block)

@@ -1391,6 +1391,11 @@ static bool textLanguageIntent(int key,const KeyMachine& state) {
     return key==VK_F2 && !state.held[VK_CONTROL] && !state.held[VK_MENU] &&
         !state.held[state.prefix] && !state.held[VK_LWIN] && !state.held[VK_RWIN];
 }
+// A consumed key starts editing only when it actually dispatched RenameLayer.
+// Photoshop still owns a passed-through F2, independently of the shortcut map.
+static bool renameInputIntent(int key,bool down,bool repeat,bool blocked,Action action,const KeyMachine& state) {
+    return down && !repeat && (blocked ? action==RenameLayer : textLanguageIntent(key,state));
+}
 static bool languageActivityKey(int key,const KeyMachine& state) {
     return (key==VK_RETURN || key==VK_ESCAPE || key==VK_TAB) &&
         !state.held[VK_CONTROL] && !state.held[VK_MENU] && !state.held[state.prefix] &&
@@ -2616,20 +2621,20 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             keys.onlyShift() && !keys.held[config.prefix] && tabGuardBound(localConfig);
         if(chromeCheck)emit(TabChromeCheck);
         if(!processScope)pendingEditEnd=0;
-        const bool inputEvent=input.vkCode=='F' || input.vkCode==VK_RETURN || input.vkCode==VK_ESCAPE || input.vkCode==VK_TAB || input.vkCode==VK_F2;
+        const bool renameIntent=renameInputIntent(input.vkCode,down,repeat,blocked,action,keys);
+        const bool inputEvent=renameIntent || input.vkCode=='F' || input.vkCode==VK_RETURN ||
+            input.vkCode==VK_ESCAPE || input.vkCode==VK_TAB || input.vkCode==VK_F2;
         const bool psInput=inputEvent && photoshopInputFocus(foreground,hasLiveGui?&liveGui:nullptr);
         if(inputEvent && !psInput)pendingEditEnd=0;
         if(psInput && (!down || !repeat)) {
-            if(!blocked) {
+            if(renameIntent) {
+                advanceInput();emit(LanguageProtect);
+            } else if(!blocked) {
                 if(languageEditEndEvent(input.vkCode,down,keys,pendingEditEnd)){advanceInput();emit(LanguageEditEnd);}
-                else if(down && textLanguageIntent(input.vkCode,keys)){advanceInput();emit(LanguageProtect);}
                 else if(down && languageActivityKey(input.vkCode,keys)){
                     advanceInput();emit(LanguageActivity);
                 }
                 else if(down && input.vkCode=='F' && !keys.modified())emit(LanguageActivity,foreground);
-            } else if(down && action==RenameLayer && textLanguageIntent(input.vkCode,keys)) {
-                // F2 triggers Photoshop inline layer rename; also notify IME so Chinese input is restored.
-                advanceInput();emit(LanguageProtect);
             }
         }
         if(delegatedPanel && !blocked){
@@ -4449,8 +4454,36 @@ static int selfTest() {
         state.event(VK_F5,false,true,c,false,a,1040);c.textInput=false;
         check(!routeKey(state,VK_F5,true,false,true,c,false,a,1050) && a==None);
         check(state.event(VK_F2,true,true,c,false,a,1060) && a==RenameLayer);
-        check(textLanguageIntent(VK_F2,state));
+        check(renameInputIntent(VK_F2,true,false,true,a,state));
+        check(!renameInputIntent(VK_F2,true,true,true,a,state));
         check(state.event(VK_F2,false,true,c,false,a,1080) && a==None);
+        check(!renameInputIntent(VK_F2,false,false,true,a,state));
+        // Reassign F2 to a different action, then rename with an arbitrary key
+        // and a modified chord. Keep the language observation separate from routing.
+        c.bindings[0]={ConvertSmartObject,{VK_F2},1};
+        c.bindings[1]={RenameLayer,{VK_F3},1};
+        check(state.event(VK_F2,true,true,c,false,a,1090) && a==ConvertSmartObject);
+        check(!renameInputIntent(VK_F2,true,false,true,a,state));
+        check(state.event(VK_F2,false,true,c,false,a,1100) && a==None);
+        check(state.event(VK_F3,true,true,c,false,a,1110) && a==RenameLayer);
+        check(renameInputIntent(VK_F3,true,false,true,a,state));
+        check(state.event(VK_F3,true,true,c,false,a,1120) && a==None);
+        check(!renameInputIntent(VK_F3,true,true,true,a,state));
+        check(state.event(VK_F3,false,true,c,false,a,1130) && a==None);
+        c.textInput=true;
+        check(!state.event(VK_F3,true,true,c,false,a,1140) && a==None);
+        check(!renameInputIntent(VK_F3,true,false,false,a,state));
+        state.event(VK_F3,false,true,c,false,a,1150);
+        c.textInput=false;
+        c.bindings[1]={RenameLayer,{VK_CONTROL,VK_F3},2};
+        state.event(VK_CONTROL,true,true,c,false,a,1160);
+        check(state.event(VK_F3,true,true,c,false,a,1170) && a==RenameLayer);
+        check(renameInputIntent(VK_F3,true,false,true,a,state));
+        check(!renameInputIntent(VK_F2,true,false,false,None,state));
+        state.event(VK_F3,false,true,c,false,a,1180);
+        state.event(VK_CONTROL,false,true,c,false,a,1190);
+        check(renameInputIntent(VK_F2,true,false,false,None,state));
+        check(!renameInputIntent(VK_F2,false,false,false,None,state));
         CapsClaimShared claimTest{};
         check(tabDecision(true,false,false)==TabConsumed && !tabCanRecover(TabConsumed));
         check(tabDecision(false,true,true)==TabNativeChord && !tabCanRecover(TabNativeChord));

@@ -322,6 +322,23 @@ class MenuToolsTests(unittest.IsolatedAsyncioTestCase):
     def request(self,action='layers.search',request=1,epoch=7,args=None):
         return {'menu_epoch':epoch,'params':{'request':request,'action':action,'args':args or {}}}
 
+    async def test_dimension_fonts_require_current_revision_and_session(self):
+        self.tools.dimension_only=True
+        self.tools.dimension.snapshot={'revision':'dim1','target':{'session':'s'}}
+        rows=[['Arial','Regular','ArialMT']]
+        call=Mock(return_value={'session':'old','fonts':rows})
+        self.app.bridge=SimpleNamespace(transport=SimpleNamespace(call=call))
+        self.tools._cache_fonts=AsyncMock()
+        def request(n, revision='dim1'):
+            return self.tools.request(self.request('text.fonts',request=n,args={'revision':revision}))
+        self.assertIn('error',await request(1,'old'))
+        call.assert_not_called()
+        self.assertIn('error',await request(2))
+        self.tools._cache_fonts.assert_not_awaited()
+        call.return_value={'session':'s','fonts':rows}
+        self.assertEqual((await request(3))['fonts'],rows)
+        self.tools._cache_fonts.assert_awaited_once_with('s',rows)
+
     async def test_dimension_read_does_not_wait_for_a_gradient_view(self):
         target={'session':'s','document_id':1,'active_layer_id':2,'layer_ids':[2]}
         read=Mock(return_value={'dimension':{'target':target,'revision':'d','document':[1024,512,72],

@@ -199,6 +199,24 @@ def validate_dimension_payload(params):
             'text_pos': text_pos,
             'text_angle': text_angle,
         }
+        font = item.get('font_ps')
+        if font is not None:
+            if (not isinstance(font, str) or not font.strip() or len(font.encode('utf-8')) > 200
+                    or any(ord(ch) < 32 or ord(ch) == 127 for ch in font)):
+                raise ValueError('标注字体名称无效')
+            entry['font_ps'] = font
+        if 'arrow_color' in item:
+            entry['arrow_color'] = _rgb(item['arrow_color'], '标注箭头')
+        if 'arrow_segments' in item:
+            arrows = item['arrow_segments']
+            if ('arrow_color' not in entry or not isinstance(arrows, list) or not arrows
+                    or len(arrows) + len(raw_segs) > _MAX_SEGMENTS):
+                raise ValueError('标注箭头线段无效')
+            entry['arrow_segments'] = []
+            for seg in arrows:
+                if not isinstance(seg, list) or len(seg) != 2:
+                    raise ValueError('标注箭头端点无效')
+                entry['arrow_segments'].append([_point2(seg[0], '箭头起点'), _point2(seg[1], '箭头终点')])
         line_style = item.get('line_style', 'solid')
         if line_style not in ('solid', 'dashed', 'dashdot'):
             raise ValueError(f'第 {index + 1} 条标注线型无效')

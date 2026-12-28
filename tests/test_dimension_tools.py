@@ -98,6 +98,24 @@ class DimensionToolsTests(unittest.TestCase):
         self.assertIsNone(decode_dimension_xmp('<x:xmpmeta/>'))
         self.assertIsNone(decode_dimension_xmp(f'{DIMENSION_XMP_NS} m15100:dimensionSource="!!invalid!!"'))
 
+    def test_dimension_face_and_separate_arrow_strokes(self):
+        def render(**fields):
+            return validate_dimension_payload({
+                'revision': 's:dim:1', 'group_name': '尺寸标注', 'source': _sample_source(),
+                'rendered': [{**_sample_rendered()[0], **fields}],
+            })['rendered'][0]
+        fields = dict(font_ps='ArialMT', arrow_color=[7, 99, 250],
+                      arrow_segments=[[[40, 50], [30, 40]]], text_matrix=[.9, .1, .2, 1.2])
+        row = render(**fields)
+        for key, value in fields.items():
+            self.assertEqual(row[key], value)
+        for bad in (dict(font_ps=' '), dict(font_ps='A\nB'), dict(font_ps='a'*201),
+                    dict(arrow_color=[256, 0, 0]), dict(arrow_segments=fields['arrow_segments']),
+                    dict(arrow_color=[3, 4, 5], arrow_segments=[[[0, 1]]]),
+                    dict(text_matrix=[1, 1, 1, 1])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                render(**bad)
+
     def test_validate_dimension_payload(self):
         from backend.commands import validate_command
         self.assertIsNotNone(validate_command('dimension.apply'))
