@@ -31,16 +31,19 @@ function sameDescriptor(left,right) {
 const documentLayerCount=doc=>({_obj:'get',_target:[{_ref:'property',_property:'numberOfLayers'},
   {_ref:'document',_id:doc}],_options:{dialogOptions:'dontDisplay'}});
 
-async function readLayerEffects(ps,doc,ids,includeVectorMask=false,includePosition=false,includePaint=false,extraFields=[],onRoute=null) {
+async function readLayerEffects(ps,doc,ids,includeVectorMask=false,includePosition=false,includePaint=false,extraFields=[],onRoute=null,previewRead=false) {
   const fields=includeVectorMask?['layerID','layerEffects','hasVectorMask','AGMStrokeStyleInfo']:['layerID','layerEffects'];
   if(includePosition)fields.push('itemIndex','parentLayerID');
   if(includePaint)fields.push('adjustment','parentLayerID','layerLocking','background');
   fields.push(...extraFields);
+  // A single bounded property query in a suspended preview can run in
+  // this dispatch. Keep larger reads and the full-layer fallback async.
+  const options=previewRead && ids.length===1?{synchronousExecution:true}:{};
   let values,route='multiGet';
   try {values=await ps.action.batchPlay(ids.map(id=>({_obj:'multiGet',
     _target:{_ref:[{_ref:'layer',_id:id},{_ref:'document',_id:doc.id}]},
     extendedReference:[fields],
-    options:{failOnMissingProperty:false,failOnMissingElement:true},_options:{dialogOptions:'dontDisplay'}})),{});}
+    options:{failOnMissingProperty:false,failOnMissingElement:true},_options:{dialogOptions:'dontDisplay'}})),options);}
   catch(_) {} // Read-only compatibility fallback; no modifying command is retried.
   if(!values || Array.isArray(values) && values.some(v=>v?._obj==='error')){
     route='get-layer';

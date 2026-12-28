@@ -15,6 +15,39 @@ from tests.test_gradient_map import BASE as MAP_BASE, REVISION as MAP_REVISION
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_arrangement_recovery_requires_original_revision_document_count_group_and_exit(self):
+        from backend.gradient_map import MODAL_EXIT
+        pulse=self.folder/'probe-last.json'
+        heartbeat=json.loads(pulse.read_text('utf-8'))
+        heartbeat['probe_version']='0.3.312'
+        pulse.write_text(json.dumps(heartbeat),'utf-8')
+        with patch('backend.uxp_bridge.publish_request') as publish:
+            with self.assertRaisesRegex(RuntimeError,'0.3.313'):
+                self.bridge.transport.call('inspect',arrangement_inspect=True)
+            publish.assert_not_called()
+        heartbeat['probe_version']='0.3.313'
+        pulse.write_text(json.dumps(heartbeat),'utf-8')
+        target={'session':'one','document_id':1,'active_layer_id':2,'layer_ids':[2,3]}
+        payload=dict(revision='one-arr-1',items=[dict(source=2),dict(source=2)],params=dict(mode='blend'))
+        with patch('backend.uxp_bridge.publish_request',wraps=publish_request) as publish:
+            with self.assertRaises(UxpResultUnknown):
+                await self.bridge.execute_arrangement(target,payload)
+            journal=self.bridge.transport.pending
+            self.assertEqual(journal.value['arrangement']['target'],target)
+            restored=PendingUxp(journal.path,journal.storage)
+            proof=dict(count=2,revision='one-arr-1',group_id=9,document_id=1,verified=True)
+            self.receipt(result=proof,probe_version='0.3.313')
+            self.assertIsNone(restored.read_result())
+            for key,bad in [('count',1),('count',True),('revision','other'),('document_id',2),
+                            ('group_id',2),('verified',False)]:
+                self.receipt(result={**proof,key:bad},probe_version='0.3.313',execution_exit=MODAL_EXIT)
+                self.assertIsNone(restored.read_result())
+                self.assertTrue(restored.read_result(allow_unknown=True)['result_unknown'])
+            self.receipt(result=proof,probe_version='0.3.313',execution_exit=MODAL_EXIT)
+            self.assertEqual(restored.read_result()['result'],proof)
+            await asyncio.wait_for(asyncio.shield(self.bridge._receipt_watch),2)
+            publish.assert_called_once()
+
     async def test_automatic_receipt_check_without_status_or_replay(self):
         from backend.gradient_map import MODAL_EXIT
         from tests.test_gradient_editor import BASE

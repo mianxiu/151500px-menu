@@ -7,7 +7,7 @@ Photoshop operations are neither cancelled nor replayed.
 import asyncio
 from collections import deque
 import copy
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from http.client import IncompleteRead
 import hashlib
@@ -465,6 +465,7 @@ class ApplicationUpdates:
         self.speed_bps=0
         self.download_source=''
         self.closing=threading.Event()
+        self._automatic_read=None
         self.on_checked = None
         self.install_preparing = False
 
@@ -564,20 +565,64 @@ class ApplicationUpdates:
             if not (folder/'151500px-menu.exe').is_file():raise ValueError('暂存应用缺失')
         return folder
 
-    def start(self, operation):
+    def start(self, operation, *, automatic=False):
+        if self.closing.is_set():raise RuntimeError('后台正在退出')
+        if automatic and operation!='check':raise ValueError('仅允许自动检查版本')
         if self.worker and not self.worker.done():raise RuntimeError('正在检查或下载更新，请等待完成')
         if self.install_preparing or self.snapshot()['phase']=='installing':raise RuntimeError('应用更新正在安装')
+        if automatic:
+            with self.lock:
+                previous={key:self.data[key] for key in ('phase','message')}
+                previous['last_attempt']=self.data.get('last_attempt',0)
         self.change(phase='checking' if operation=='check' else 'downloading',message='正在检查 GitHub 正式版本' if operation=='check' else '正在下载统一安装包')
         self.progress=0
         self.speed_bps=0
         self.download_source=''
         async def work():
-            try:await asyncio.to_thread(self.check if operation=='check' else self.download)
+            try:
+                if automatic:
+                    if not self.closing.is_set():
+                        await self._automatic_check()
+                    if self.closing.is_set() and self.data.get('phase')=='checking':
+                        self.change(**previous)
+                else:
+                    await asyncio.to_thread(self.check if operation=='check' else self.download)
             except Exception as error:
+                if automatic and self.closing.is_set() and self.data.get('phase')=='checking':
+                    self.change(**previous)
+                    return
                 self.speed_bps=0
                 self.change(phase='error',message='更新检查或下载失败；当前应用未更改',error=update_error(error))
         self.worker=asyncio.create_task(work())
         return {'message':self.data['message']}
+
+    async def _automatic_check(self):
+        # urllib can block inside name resolution or a proxy. Only this metadata
+        # read may outlive shutdown. The thread never writes state or calls UI.
+        self.change(last_attempt=time.time())
+        with self.lock:
+            cache=copy.deepcopy(self.data)
+        result=Future()
+        def fetch():
+            if not result.set_running_or_notify_cancel():
+                return
+            try:
+                result.set_result(self._read_release(cache))
+            except Exception as error:
+                result.set_exception(error)
+        pending=self._automatic_read=asyncio.wrap_future(result)
+        try:
+            threading.Thread(target=fetch,name='release-metadata',daemon=True).start()
+            try:
+                release,etag=await pending
+            except asyncio.CancelledError:
+                if not self.closing.is_set():
+                    raise
+                return
+            if not self.closing.is_set():
+                self._record_release(release,etag)
+        finally:
+            self._automatic_read=None
 
     def _open_url(self, req, timeout, extra_hosts=(), *, direct=False):
         if direct:
@@ -594,6 +639,7 @@ class ApplicationUpdates:
         candidates += [(mirror_url(m, MANIFEST), (mirror_host(m),), False) for m in MIRRORS]
         last_error=None
         for url, hosts, direct in candidates:
+            if self.closing.is_set():raise RuntimeError('后台正在退出')
             try:
                 with self._open_url(Request(url,headers=headers), timeout=12 if not hosts else 10,
                                     extra_hosts=hosts, direct=direct) as response:
@@ -619,6 +665,7 @@ class ApplicationUpdates:
         routes = (False, True) if local_https_proxy() else (False,)
         last_error = None
         for direct in routes:
+            if self.closing.is_set():raise RuntimeError('后台正在退出')
             try:
                 with self._open_url(Request(url, headers=headers), timeout=10 if direct else 12,
                                     extra_hosts=(), direct=direct) as response:
@@ -634,16 +681,22 @@ class ApplicationUpdates:
 
     def check(self, *, refresh=False):
         self.change(last_attempt=time.time())
-        refresh = refresh or self.data.get('checked_for',self.current) != self.current
+        with self.lock:
+            cache=copy.deepcopy(self.data)
+        self._record_release(*self._read_release(cache,refresh))
+
+    def _read_release(self, cache, refresh=False):
+        refresh = refresh or cache.get('checked_for',self.current) != self.current
         headers={'User-Agent':'PhotoshopMenu/'+self.current,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}
         if refresh:headers['Cache-Control']='no-cache'
-        elif self.data.get('etag') and self.data.get('release'):headers['If-None-Match']=self.data['etag']
+        elif cache.get('etag') and cache.get('release'):headers['If-None-Match']=cache['etag']
         try:
             release, etag = self._fetch_official_api_release(API, headers)
         except HTTPError as error:
-            if error.code==304 and not refresh and self.data.get('release'):
-                release=select_release(self._release_document(self.data['release']),self.current);etag=self.data.get('etag','')
-                release['official_metadata']=self.data['release'].get('official_metadata') is True
+            if self.closing.is_set():raise
+            if error.code==304 and not refresh and cache.get('release'):
+                release=select_release(self._release_document(cache['release']),self.current);etag=cache.get('etag','')
+                release['official_metadata']=cache['release'].get('official_metadata') is True
             elif error.code in (403,429,500,502,503,504):
                 # This small public Release asset does not use the REST API.
                 # Validate the same repo/version/asset identities as API data.
@@ -654,10 +707,14 @@ class ApplicationUpdates:
                     raise RuntimeError(f'GitHub API 请求失败（{error.code}），Release 备用清单也未能读取：'+detail) from None
             else:raise
         except (URLError, TimeoutError, OSError, IncompleteRead) as primary_error:
+            if self.closing.is_set():raise
             try:
                 release=self._fetch_manifest_release();etag=''
             except Exception:
                 raise primary_error from None
+        return release,etag
+
+    def _record_release(self, release, etag):
         available = release['available']
         message = '发现新版，可以下载更新' if available else current_message(self.current, release['version'])
         self.change(release=release,etag=etag,last_checked=time.time(),checked_for=self.current,phase='available' if available else 'current',
@@ -1002,11 +1059,12 @@ class ApplicationUpdates:
         while True:
             # No automatic retries for failed downloads or installations.
             if self.check_due(time.time()):
-                self.start('check')
+                self.start('check',automatic=True)
             await asyncio.sleep(60)
 
     async def close(self):
         self.closing.set()
+        if self._automatic_read is not None:self._automatic_read.cancel()
         if self.schedule:self.schedule.cancel();await asyncio.gather(self.schedule,return_exceptions=True)
         if self.worker:await asyncio.gather(self.worker,return_exceptions=True)
 

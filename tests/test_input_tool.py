@@ -107,6 +107,71 @@ class ToolObservationTests(unittest.TestCase):
                 'created_at_ms':now,'settled_read':{'id':request['id'],'completed_at_ms':now-5000},**observation})
         return request
 
+    def test_idle_cleanup_after_live_feed_resumes_retains_unknown_and_never_republishes(self):
+        request=self.live_pending()
+        receipt=self.folder/'input-tool-response.json'
+        state=self.folder/'input-tool-state.json'
+        original_receipt=receipt.read_bytes()
+        original_state=state.read_bytes()
+        receipt.unlink()
+        state.unlink()
+        write=self.root/'uxp-pending.json'
+        write.write_bytes(b'unknown write')
+        with patch('backend.input_tool.publish_request') as publish, patch('backend.input_tool.time.monotonic',return_value=10) as clock:
+            with self.assertRaisesRegex(ToolReadError,'尚未确认'):
+                self.reader.read(publish=False,wait=False,identity=self.identity)
+            receipt.write_bytes(original_receipt)
+            state.write_bytes(original_state)
+            clock.return_value=15.99
+            self.assertFalse(self.reader.retire_if_due())
+            clock.return_value=16
+            self.assertTrue(self.reader.retire_if_due())
+            self.assertIsNone(self.reader.retire_after)
+            self.assertFalse(self.reader.retire_if_due())
+            publish.assert_not_called()
+        self.assertFalse(self.reader.path.exists())
+        self.assertEqual(write.read_bytes(),b'unknown write')
+        history=json.loads(next((self.root/'ime-readonly-archive').glob('*.json')).read_bytes())
+        self.assertEqual(history['request'],request)
+        self.assertEqual(history['state'],'unknown')
+        self.assertFalse(history['marked_successful'])
+        self.assertTrue(history['original_read_settled'])
+        self.assertEqual(bytes.fromhex(next(f['bytes_hex'] for f in history['files'] if f['name']==receipt.name)),original_receipt)
+
+    def test_idle_cleanup_waits_for_authenticated_watermark_and_does_not_spin(self):
+        self.live_pending(token='wrong')
+        self.reader.identity=self.identity
+        self.reader.retire_after=1
+        raw=self.reader.path.read_bytes()
+        with patch('backend.input_tool.publish_request') as publish, patch('backend.input_tool.time.monotonic',return_value=10) as clock:
+            self.assertFalse(self.reader.retire_if_due())
+            self.assertEqual(self.reader.path.read_bytes(),raw)
+            self.assertEqual(self.reader.retire_after,15)
+            self.live_pending()
+            clock.return_value=14.9
+            self.assertFalse(self.reader.retire_if_due())
+            clock.return_value=15
+            with patch('backend.input_tool.atomic_json',side_effect=OSError('archive unavailable')):
+                self.assertFalse(self.reader.retire_if_due())
+            self.assertTrue(self.reader.path.exists())
+            clock.return_value=20
+            self.assertTrue(self.reader.retire_if_due())
+            publish.assert_not_called()
+
+    def test_idle_cleanup_skips_a_fresh_request_and_a_reconciled_slot(self):
+        self.live_pending()
+        self.reader.identity=self.identity
+        self.reader.retire_after=0
+        current=self.pending(session=self.heartbeat['session'])
+        with patch('backend.input_tool.publish_request') as publish:
+            self.assertFalse(self.reader.retire_if_due())
+            self.assertEqual(json.loads(self.reader.path.read_bytes()),current)
+            self.reader.path.unlink()
+            self.reader.retire_after=0
+            self.assertTrue(self.reader.retire_if_due())
+            self.assertIsNone(self.reader.retire_after)
+            publish.assert_not_called()
+
     def test_independent_read_archives_late_same_session_receipt_before_publishing(self):
         old=self.live_pending()
         prior={path.name:path.read_bytes() for path in [self.reader.path,*(self.folder.glob('input-tool-*.json'))]}

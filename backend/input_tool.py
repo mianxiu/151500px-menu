@@ -65,6 +65,7 @@ class ToolObservation:
         self.retirement_scope=None;self.retirement_retry_after=0
         self.recheck_generation=0
         self.blocked_live_session=None
+        self.retire_after=None
 
     def snapshot(self):
         return {**self.report,'last_failure':dict(self.last_failure) if self.last_failure else None,
@@ -239,11 +240,28 @@ class ToolObservation:
 
     def finish_for_restart(self):
         """After the observers stop, retire only a provably settled read. Never publish."""
+        return self._retire_settled()
+
+    def retire_if_due(self):
+        """The live tool feed can make both focus workers stop looking for a late receipt."""
+        due=self.retire_after
+        if due is None or time.monotonic() < due:
+            return False
+        return self._retire_settled(periodic=True)
+
+    def _retire_settled(self, *, periodic=False):
         if not self.lock.acquire(blocking=False):
             return False
         try:
+            if periodic and (self.retire_after is None or time.monotonic() < self.retire_after):
+                return False
             if not self.path.exists():
+                self.retire_after=None
                 return True
+            if periodic:
+                self.retire_after=time.monotonic()+5
+                if not self.identity:
+                    return False
             try:
                 self.read(publish=False, wait=False, identity=self.identity, new_request=True)
             except (RuntimeError, OSError, ValueError, TypeError):
@@ -283,9 +301,13 @@ class ToolObservation:
         with self.lock:
             try:
                 value=self._read(publish,wait,identity,new_request=new_request)
+                self.retire_after=None
                 self.report={'state':'ready' if value else 'idle','observed_at_ms':round(time.time()*1000)}
                 return value
             except (RuntimeError,OSError,ValueError,TypeError) as error:
+                if self.retire_after is None and self.identity and getattr(error,'reason',None) in (
+                        'request-unconfirmed','previous-read-unconfirmed','pending-session-changed'):
+                    self.retire_after=time.monotonic()+6
                 self.report={'state':'failed','reason':getattr(error,'reason','transport-unavailable'),
                              'error_type':type(error).__name__,'observed_at_ms':round(time.time()*1000)}
                 if isinstance(error,ToolReadError) and error.details:self.last_failure={**error.details,'observed_at_ms':self.report['observed_at_ms']}

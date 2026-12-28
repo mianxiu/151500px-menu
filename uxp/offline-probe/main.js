@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.308';
+const probeVersion = '0.3.315';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -293,7 +293,7 @@ async function readCommand(folder) {
   activity.command_checks++;
   try {
     const raw=await commandText(folder);
-    if(raw.length>32768 || raw===consumedGroupRaw)return null;
+    if(raw.length>65536 || raw===consumedGroupRaw)return null;
     const command=JSON.parse(raw);
     if(!command || command.known_style_paste!==undefined)return null;
     // Only remember an exact, already consumed group command. A checkpoint
@@ -302,10 +302,11 @@ async function readCommand(folder) {
       consumedGroupRaw=raw;
       return null;
     }
+    const arrange=command.operation==='set_label' && command.command==='layer.arrange';
     const move=command.operation==='set_label' && command.command==='layer.moveToTarget' ||
       command.operation==='inspect' && command.layer_move!==undefined;
     const largeGradient=command.operation==='set_label' && ['gradient.pasteLayers','gradient.effect','shape.paint','shape.preview','shape.legacy.preview'].includes(command.command);
-    const limit=move?32768:largeGradient?16384:4096;
+    const limit=arrange?65536:move?32768:largeGradient?16384:4096;
     if(raw.length>limit)return null;
     if(command.token!==token || command.session && command.session!==session ||
        !['inspect','capture','set_label','new_document'].includes(command.operation) ||
@@ -1053,6 +1054,13 @@ async function probe(reason) {
       // not serialize two extra progress files ahead of each live update.
       if(request.gradient_view_v1 && !progressRestoring && ['verify','write','prepare','ready'].includes(stage))return;
       const now=Date.now(),key=stage+':'+progressFrame;
+      // The backend already reports an older ready frame as pending. Avoid
+      // writing transient status files between rapid redraws. Keep the
+      // actual frame receipt, ready, slow stages and recovery checkpoints.
+      if(request.command==='shape.preview' && !request.preview_trace && !progressRestoring &&
+         !request.paint?.mask && (request.paint?.fill?.kind==='gradient' || request.paint?.stroke?.kind==='gradient') &&
+         progressFrame>0 && now>=progressAt && now-progressAt<120 &&
+         ['verify','write','redraw'].includes(stage))return;
       if(key===progressLast && now-progressAt<100 && done!==total)return;
       progressLast=key;progressAt=now;
       try{await record(folder,'preview-progress-'+request.id+'.json',{id:request.id,session,token,
@@ -1131,6 +1139,9 @@ async function probe(reason) {
         response.gradient_map=await labels.gradientMap.observe(request.gradient_map_target);
       else if(request.operation==='inspect'&&request.gradient_map_probe!==undefined)
         response.gradient_map_probe=await mapProbe().read(folder,request);
+      else if(request.operation==='inspect'&&request.arrangement_inspect===true){
+        response.arrangement=await labels.inspectArrangement();
+      }
       else if(request.operation==='inspect'&&request.dimension_inspect===true){
         response.dimension=await labels.inspectDimension();
       }
@@ -1289,7 +1300,7 @@ async function probe(reason) {
     }
     // This executes after the awaited modal function (including its finally)
     // returned or rejected. Content rollback can still be unknown independently.
-    if(request.operation==='set_label' && ['shape.preview','layer.frame','text.proof',mapWriteCommand,'gradient.map','gradient.effect'].includes(request.command))
+    if(request.operation==='set_label' && ['shape.preview','layer.frame','text.proof',mapWriteCommand,'gradient.map','gradient.effect','layer.arrange'].includes(request.command))
       response.execution_exit={schema:1,engine:'uxp-modal',exited:true};
     response.completed_at_ms = Date.now();
     timings.operation_ms=Date.now()-operationStarted;

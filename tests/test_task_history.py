@@ -12,6 +12,11 @@ from backend.photoshop_bridge import PhotoshopBridge
 
 
 class HistoryTests(unittest.IsolatedAsyncioTestCase):
+    def test_history_window_must_retain_at_least_one_row(self):
+        for limit in (True,0,-1,2.5):
+            with self.assertRaises(ValueError):
+                TaskStore(limit=limit)
+
     async def test_burst_writes_only_the_latest_snapshot_and_close_flushes(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'tasks.json'
@@ -225,6 +230,36 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((first['state'], first['target']), ('running', target))
             finally:
                 with self.assertRaises(RuntimeError):await bridge.close()
+
+    async def test_pending_identity_survives_churn_restart_and_late_proof(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'tasks.json'
+            store = TaskStore(limit=2,path=path)
+            store.channel='uxp-local-files'
+            first=store.create('shape.paint','形状',target={'document_id':17})
+            store.update(first,'running')
+            second=store.create('gradient.effect','渐变')
+            store.update(second,'running')
+            store.update(second,'result-unknown',request_id='request-2')
+            for _ in range(8):
+                task=store.create('color','标色')
+                store.update(task,'running')
+                store.update(task,'succeeded')
+            self.assertEqual(store.get(first)['state'],'running')
+            self.assertEqual(store.get(second)['state'],'result-unknown')
+            self.assertEqual(len(store.snapshot()['items']),4)
+            await store.close()
+            restored=TaskStore(limit=2,path=path)
+            self.assertEqual(restored.get(first)['state'],'result-unknown')
+            self.assertEqual(restored.get(first)['target']['document_id'],17)
+            self.assertEqual(restored.get(second)['request_id'],'request-2')
+            restored.confirm_uxp_result(second,'failed',error='confirmed failure')
+            await restored.close()
+            again=TaskStore(limit=2,path=path)
+            self.assertEqual(again.get(second)['state'],'failed')
+            self.assertEqual(again.get(first)['state'],'result-unknown')
+            self.assertEqual(len(again.snapshot()['items']),3)
+            await again.close()
 
     async def test_bounded_history_survives_restart(self):
         with tempfile.TemporaryDirectory() as folder:

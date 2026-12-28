@@ -69,6 +69,7 @@ static void contextItems() {
     if (panelKind==1) {
         colorGrid();ImGui::Separator();
         if (ImGui::MenuItem("尺寸标注…",nullptr,false,canExecute())) {pinned=true;pieReady=false;menuTools.open("dimension");}
+        if (ImGui::MenuItem("混合与阵列…",nullptr,false,canExecute())) {pinned=true;pieReady=false;menuTools.open("arrange");}
         if (ImGui::BeginMenu("图层操作")) {
             for (int i=0;i<4;++i) if (ImGui::MenuItem(rowLabel(i),nullptr,false,rowEnabled(i))) send(rowAction(i));
             ImGui::EndMenu();
@@ -85,6 +86,7 @@ static void contextItems() {
         ImGui::EndMenu();
     }
     if (panelKind==2 && canExecute() && ImGui::MenuItem("尺寸标注…")) {pinned=true;pieReady=false;menuTools.open("dimension");}
+    if (panelKind==2 && canExecute() && ImGui::MenuItem("混合与阵列…")) {pinned=true;pieReady=false;menuTools.open("arrange");}
     if (panelKind==2 && capsReady && layerAware && layerCount==1 && !layerBackground &&
         ImGui::MenuItem("编辑叠加渐变…",nullptr,false,capsEnabled(2))) send("gradient.effect.open");
     if (gradientMapMenuTarget() && ImGui::MenuItem(gradientMapMenuLabel)) send("gradient.map.open");

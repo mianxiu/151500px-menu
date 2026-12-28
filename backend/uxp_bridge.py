@@ -437,6 +437,8 @@ class UxpTransport:
                     raise RuntimeError('画布表格需要加载 UXP 0.3.161')
                 if (payload.get('new_text') or payload.get('text',{}).get('new_text')) and version(heartbeat.get('probe_version'))<(0,3,163):
                     raise RuntimeError('画布新建文字需要加载 UXP 0.3.163')
+                if (payload.get('arrangement_inspect') or payload.get('command')=='layer.arrange') and version(heartbeat.get('probe_version'))<(0,3,313):
+                    raise RuntimeError('混合与阵列需要正常重启 Photoshop 加载 UXP 0.3.313 或更新版本')
                 if (payload.get('dimension_inspect') or payload.get('dimension_canvas') or payload.get('command')=='dimension.apply') and version(heartbeat.get('probe_version'))<(0,3,285):
                     raise RuntimeError('尺寸标注需要更新并重新加载 UXP 0.3.285')
                 if (payload.get('text_inspect') or payload.get('command')=='text.replace') and version(heartbeat.get('probe_version'))<(0,3,58):
@@ -654,6 +656,7 @@ class UxpTransport:
                 limit=16384 if (operation=='set_label' and payload.get('command')=='gradient.pasteLayers' and
                                 version(heartbeat.get('probe_version'))>=(0,3,145)) else 4096
                 if payload.get('command')=='gradient.effect':limit=16384
+                if payload.get('command')=='layer.arrange':limit=65536
                 if (payload.get('command') in ('shape.paint','shape.preview','shape.legacy.preview') and
                         version(heartbeat.get('probe_version'))>=(0,3,308)):limit=16384
                 if 'layer_move' in payload or payload.get('command')=='layer.moveToTarget':limit=32768
@@ -1627,6 +1630,29 @@ class UxpBridge(PhotoshopBridge):
         except BaseException:
             if proof_frame:proof_frame[0].close()
             raise
+
+    async def execute_arrangement(self,target,params,before_dispatch=None):
+        if self.execution_guard:self.execution_guard()
+        def write(_action):
+            if self.focus_guard:self.focus_guard()
+            self.transport.task_id=self._active_task_id
+            self._uxp_worker_active=True
+            try:
+                response=self.transport.call('set_label',command='layer.arrange',target=self._captured_target,arrangement=params)
+                proof=response.get('result')
+                if (not isinstance(proof,dict) or proof.get('verified') is not True
+                        or response.get('execution_exit')!={'schema':1,'engine':'uxp-modal','exited':True}
+                        or proof.get('revision')!=params['revision'] or proof.get('document_id')!=target['document_id']
+                        or type(proof.get('count')) is not int or proof['count']!=len(params['items'])
+                        or type(proof.get('group_id')) is not int or proof['group_id']<=0
+                        or proof['group_id'] in target['layer_ids']):
+                    raise UxpResultUnknown('阵列图层核对失败，请检查 Photoshop，不自动重发')
+                value=validate(response.get('layer_context'),self._captured_app)
+                self.layer_context=value if fresh(value) else unavailable()
+                return json.dumps(proof)
+            finally:self._uxp_worker_active=False
+        return await self._execute_task('layer.arrange',before_dispatch,
+            capture=lambda:self._bind_menu_target(target,multi_layers=True),execute=write)
 
     async def execute_dimension(self,target,params,before_dispatch=None):
         if self.execution_guard:self.execution_guard()

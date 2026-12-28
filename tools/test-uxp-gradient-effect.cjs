@@ -43,7 +43,14 @@ function fixture(historyIds=[88,89,90]) {
           transparency:[transparency(0,100),transparency(4096,41)]}}}};
   let suspended=null;
   const events=[],propertyReads=[],flags={};
-  const ps={app,constants:{DocumentMode:{RGB:'RGBColor'},BitsPerChannelType:{EIGHT:8,SIXTEEN:16}},action:{async batchPlay(descriptors) {
+  const ps={app,constants:{DocumentMode:{RGB:'RGBColor'},BitsPerChannelType:{EIGHT:8,SIXTEEN:16}},action:{async batchPlay(descriptors,options={}) {
+    if(options.synchronousExecution){
+      assert.ok(suspended);
+      assert.equal(descriptors.length,1);
+      assert.ok(['get','multiGet'].includes(descriptors[0]._obj));
+      if(descriptors[0]._obj==='multiGet')flags.previewReads=(flags.previewReads || 0)+1;
+    }
+    if(descriptors[0]._obj==='set' && ps.core.redrawDocument)assert.notEqual(options.immediateRedraw,true);
     if(descriptors[0]._obj==='make'){
       assert.ok(suspended && native.hasVectorMask===false);
       const [make,change,remove]=descriptors;
@@ -167,9 +174,10 @@ function fixture(historyIds=[88,89,90]) {
       target,expires_at_ms:Date.now()+5000,effect_gradient:{revision:observed.revision,gradient},...options},io)};
 }
 
-async function verifyDurableReceipt(rollbackLost) {
-  const f=fixture(),files=new Map(),phases=[];
-  f.flags.shadowsChanged=true;
+async function verifyDurableReceipt(rollbackLost,live=false) {
+  const f=fixture(),files=new Map(),phases=[],progress=[],frames=[];
+  f.flags.shadowsChanged=!live;
+  if(live)f.ps.core.redrawDocument=async()=>{};
   f.native().layerEffects.dropShadow={_obj:'dropShadow',color:{...color(17),red:17.125},
     opacity:unit('percentUnit',48)};
   f.native().layerEffects.innerShadowMulti=Array.from({length:9},()=>({_obj:'innerShadow',enabled:false,
@@ -183,13 +191,15 @@ async function verifyDurableReceipt(rollbackLost) {
     createFile:async name=>({write:async text=>{
       files.set(name,text);
       if(name.startsWith('result-'))phases.push(JSON.parse(text).phase);
+      if(name.startsWith('preview-progress-'))progress.push(JSON.parse(text));
+      if(name.startsWith('mask-preview-status-'))frames.push(JSON.parse(text));
     }}),
     getEntry:async name=>{
       if(!files.has(name))throw Error('Missing mock entry');
       return {read:async()=>files.get(name)};
     }
   };
-  const uxp={host:{version:'24.0.1'},storage:{localFileSystem:{
+  const uxp={host:{version:live?'25.5.1':'24.0.1'},storage:{localFileSystem:{
     getDataFolder:async()=>folder,
     getPluginFolder:async()=>({getEntry:async()=>({read:async()=>manifest})})
   }}};
@@ -201,6 +211,8 @@ async function verifyDurableReceipt(rollbackLost) {
       assert.equal(name,'./probe-config.js');
       return token;
     }};
+  let now=Date.now();
+  if(live)environment.Date=class extends Date { static now(){return now;} };
   const source=fs.readFileSync(require.resolve('../uxp/offline-probe/main.js'),'utf8');
   vm.runInNewContext(source,environment);
   await new Promise(resolve=>setImmediate(resolve));
@@ -211,9 +223,35 @@ async function verifyDurableReceipt(rollbackLost) {
     await environment.module.exports.commands.probe();
     return JSON.parse(files.get('probe-response.json'));
   }
-  const inspection=await submit({id:'grfl-observation',operation:'inspect',effect_gradient_target:target});
+  const inspection=await submit({id:'grfl-observation',operation:'inspect',effect_gradient_target:target,effect_stack_v1:live});
   assert.equal(inspection.effect_gradient.available,true);
   const {revision,gradient}=inspection.effect_gradient;
+  if(live){
+    const id='2'.repeat(32);
+    const paint={revision,fill:gradient,stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
+    const oldRead=folder.getEntry;
+    let seq=0;
+    folder.getEntry=async name=>{
+      if(name!=='mask-preview-'+id+'.json')return oldRead(name);
+      if(++seq>5)throw Error('unexpected preview read');
+      if(seq===3)now+=150; // A slow edit must still publish progress.
+      const fill=clone(gradient);
+      fill.options.angle=30+seq;
+      const packet={id,session,token,seq,phase:seq===5?'cancel':'preview',lease_until_ms:now+4000,
+        paint:{...paint,fill,effect_stack:[{...inspection.effect_gradient.stack[0],gradient:fill}]}};
+      return {read:async()=>JSON.stringify(packet)};
+    };
+    const result=await submit({id,operation:'set_label',command:'shape.preview',target,paint,effect_stack_v1:true,effect_index:0});
+    assert.equal(result.phase,'completed',result.error);
+    assert.ok(result.result.rollback_verified && result.result.cancelled);
+    assert.deepEqual(f.native(),before);
+    assert.deepEqual(frames.map(x=>x.seq),[1,2,3,4]);
+    assert.ok(frames.every(x=>x.redraw_completed && x.session===session && x.id===id));
+    assert.deepEqual(progress.filter(x=>x.stage==='ready').map(x=>x.frame),[1,2,3,4]);
+    const intermediate=progress.filter(x=>x.frame>1 && ['verify','write','redraw'].includes(x.stage));
+    assert.deepEqual(intermediate.map(x=>[x.frame,x.stage]),[[3,'verify']]);
+    return;
+  }
   const id='1'.repeat(32),request={id,operation:'set_label',command:'gradient.effect',target,
     effect_gradient:{revision,gradient:{...gradient,stops:gradient.stops.map((stop,i)=>
       i===0?{...stop,rgb:[47,stop.rgb[1],stop.rgb[2]]}:stop)}}};
@@ -255,7 +293,63 @@ async function verifyDurableReceipt(rollbackLost) {
   assert.deepEqual(f.events,['suspend','set','rollback']);
 }
 
+// A stack of genuine independent sources exercises the readback fast path
+// differently from duplicating the same source in a new stack.
+async function verifyContinuousDrag(count,compat=false) {
+  const f=fixture(),fx=f.native().layerEffects;
+  if(count>1){
+    fx.gradientFillMulti=Array.from({length:count},(_,i)=>{
+      const item=clone(fx.gradientFill);
+      item.angle._value=i+12;
+      item.gradient.name='original '+i;
+      if(i===count-1)item.enabled=false;
+      return item;
+    });
+    delete fx.gradientFill;
+  }
+  const initial=clone(f.native());
+  f.flags.compat=compat;
+  f.ps.core.redrawDocument=async()=>{};
+  const obs=await f.labels.observeEffectGradient(f.target,true);
+  assert.equal(obs.stack.length,count);
+  const paint={revision:obs.revision,fill:obs.gradient,stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
+  const key={id:'continuous',session:'test',token:'tok'};
+  let sent=0,seen=0;
+  const outcome=await f.labels.setLabel({...key,command:'shape.preview',target:f.target,
+    expires_at_ms:Date.now()+5000,paint,effect_index:0,effect_stack_v1:true},{
+    read:async()=>{
+      const seq=++sent,gradient=clone(obs.gradient),stack=clone(obs.stack);
+      gradient.options.angle=Number((-40+seq*3.71).toFixed(2));
+      stack[0]={...stack[0],gradient,opacity:92,mode:'linearBurn'};
+      const packet={...key,seq,phase:seq===21?'cancel':'preview',lease_until_ms:Date.now()+4000,
+        paint:{...paint,fill:gradient,effect_stack:stack}};
+      assert.ok(JSON.stringify(packet).length<=16384);
+      return packet;
+    },
+    applied:async receipt=>{
+      assert.equal(receipt.seq,++seen);
+      assert.equal(receipt.redraw_completed,true);
+      const current=f.native().layerEffects;
+      const list=current.gradientFillMulti || [current.gradientFill];
+      assert.equal(list.length,count);
+      assert.equal(list[0].angle._value,Number((-40+seen*3.71).toFixed(2)));
+      assert.equal(list[0].mode._value,'linearBurn');
+      assert.equal(list[0].opacity._value,92);
+      if(count>1)assert.deepEqual(list.slice(1),initial.layerEffects.gradientFillMulti.slice(1));
+      assert.deepEqual(current.dropShadow,initial.layerEffects.dropShadow);
+    }
+  });
+  assert.equal(seen,20);
+  assert.equal(f.flags.previewReads,40);
+  assert.equal(f.events.filter(e=>e==='set').length,20);
+  assert.equal(f.events.filter(e=>e==='rollback').length,1);
+  assert.ok(outcome.cancelled && outcome.rollback_verified);
+  assert.deepEqual(f.native(),initial);
+}
+
 async function main() {
+  for(const count of [1,5,12,32])await verifyContinuousDrag(count);
+  await verifyContinuousDrag(5,true);
   {
     const f=fixture();
     const observe=names=>f.labels.observeEffectGradient(f.target,true,true,names);
@@ -838,10 +932,43 @@ async function main() {
   assert.equal((await legacy.write(v,edit(v))).verified,true);
 
   // PS 24.1+ / 25.x live preview for layer gradient overlay via ps.core.redrawDocument.
+  for(const change of ['document','selection','lock','sibling','shadow','stroke','ancestor','order']){
+    const f=fixture(),initial=clone(f.native());
+    f.ps.core.redrawDocument=async()=>{};
+    const obs=await f.labels.observeEffectGradient(f.target,true);
+    const stroke={kind:'solid',enabled:false,width:0,rgb:[0,0,0]};
+    const paint={revision:obs.revision,fill:obs.gradient,stroke};
+    const frame=edit(obs);
+    const stack=[{...obs.stack[0],gradient:frame,opacity:92,mode:'linearBurn'},...Array(4).fill(obs.stack[0])];
+    const key={id:'moving',session:'test',token:'tok'};
+    let reads=0,acks=0;
+    await assert.rejects(f.labels.setLabel({...key,command:'shape.preview',target:f.target,
+      expires_at_ms:Date.now()+5000,paint,effect_index:0,effect_stack_v1:true},{
+      read:async()=>({...key,seq:++reads,phase:reads===1?'preview':'commit',lease_until_ms:Date.now()+4000,
+        paint:{...paint,fill:frame,effect_stack:stack}}),
+      applied:async()=>{
+        acks++;
+        if(change==='document')f.app.activeDocument={...f.doc,id:19};
+        if(change==='selection')f.doc.activeLayers=[f.sibling];
+        if(change==='lock')f.anchor.allLocked=true;
+        if(change==='sibling')f.native().layerEffects.gradientFillMulti[4].gradient.name='outside';
+        if(change==='shadow')f.native().layerEffects.dropShadow.angle++;
+        if(change==='stroke')f.native().AGMStrokeStyleInfo.strokeEnabled=false;
+        if(change==='ancestor')f.parent.positionLocked=true;
+        if(change==='order')f.parent.layers.reverse();
+      }
+    }));
+    assert.equal(acks,1);
+    assert.equal(reads,2);
+    assert.equal(f.events.filter(e=>e==='set').length,1);
+    assert.equal(f.events.filter(e=>e==='rollback').length,1);
+    assert.ok(!f.events.includes('commit'));
+    assert.deepEqual(f.native(),initial);
+  }
   {
     const noRedraw=fixture();
     assert.equal((await noRedraw.labels.observeEffectGradient(noRedraw.target,true)).live_preview,undefined);
-    for(const multiple of [false,true])for(const mode of ['cancel','commit']){
+    for(const multiple of [false,true])for(const mode of ['cancel','commit','expiry']){
       const f=fixture();
       const redraws=[];
       f.ps.core.redrawDocument=async opts=>{redraws.push(opts.documentID);f.events.push('redraw');};
@@ -870,6 +997,20 @@ async function main() {
           : {id:'p1',session:'test',token:'tok',seq:2,phase:'commit',lease_until_ms:Date.now()+4000,
               paint:{revision:freshObs.revision,fill:frame2,stroke,effect_stack:stack(frame2,93)}}
       ];
+      if(mode==='expiry')packets[1].lease_until_ms=Date.now()-1;
+      if(multiple){
+        const last=packets.pop();
+        for(let n=1;n<=32;n++){
+          const p=clone(packets[0]);
+          p.seq=1+3*n;
+          p.paint.fill.options.angle=p.paint.effect_stack[0].gradient.options.angle=73.82+n;
+          p.paint.effect_stack[0].opacity=n%2?92:91;
+          p.paint.effect_stack[3].gradient.options.angle=-.48-n;
+          packets.push(p);
+          if(n%8===0)packets.push(clone(p));
+        }
+        packets.push({...last,seq:100});
+      }
       let idx=0;
       const receipts=[];
       const io={
@@ -881,14 +1022,25 @@ async function main() {
         target:f.target,expires_at_ms:Date.now()+5000,paint:basePaint,effect_index:0,effect_stack_v1:true,
         gradient_view_v1:true},io),/预览能力未确认/);
       idx=0;
-      const outcome=await f.labels.setLabel({command:'shape.preview',id:'p1',session:'test',token:'tok',
-        target:f.target,expires_at_ms:Date.now()+5000,paint:basePaint,effect_index:0,effect_stack_v1:true},io);
+      // Count scheduled waits rather than timing CI. Only the four repeated
+      // sequence numbers should need a delay while new frames are queued.
+      const timer=global.setTimeout,waits=[];
+      let outcome;
+      try {
+        global.setTimeout=(fn,ms,...args)=>{waits.push(ms);return timer(fn,ms,...args);};
+        outcome=await f.labels.setLabel({command:'shape.preview',id:'p1',session:'test',token:'tok',
+          target:f.target,expires_at_ms:Date.now()+5000,paint:basePaint,effect_index:0,effect_stack_v1:true},io);
+      } finally {global.setTimeout=timer;}
+      assert.equal(waits.length,multiple?4:0);
+      assert.ok(waits.every(ms=>ms>0));
+      assert.equal(f.flags.previewReads,2*((multiple?33:1)+(mode==='commit'?1:0)));
       assert.equal(outcome.verified,true);
-      assert.equal(receipts.length,1);
+      assert.deepEqual(receipts.map(v=>v.seq),multiple?Array.from({length:33},(_,i)=>1+3*i):[1]);
       assert.equal(receipts[0].redraw_method,'core.redrawDocument');
       assert.equal(receipts[0].redraw_completed,true);
       assert.ok(redraws.length>=2 && redraws.every(id=>id===7));
-      if(mode==='cancel'){
+      if(mode!=='commit'){
+        assert.equal(outcome.preview.reason,mode==='expiry'?'lease-expired':'cancel');
         assert.equal(outcome.cancelled,true);
         assert.equal(outcome.rollback_verified,true);
         assert.deepEqual(f.native(),initial);
@@ -959,6 +1111,7 @@ async function main() {
   console.log('UXP gradient overlay fixed target, protected style, single history and rollback passed');
 }
 main().then(async()=>{
+  await verifyDurableReceipt(false,true);
   await verifyDurableReceipt(false);
   await verifyDurableReceipt(true);
   console.log('UXP production overlay dispatcher preserves both durable failure diagnostics across a frozen host error');

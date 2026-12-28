@@ -1,5 +1,12 @@
 ﻿# Invoked by the verified desktop runner in an empty Photoshop session.
 param([Parameter(Mandatory)]$Photoshop)
+# A second build can reuse the same version. Check the installed script
+# digests against the backend bundle before creating any test document.
+$ready = Invoke-RestMethod 'http://127.0.0.1:15151/api/status' -TimeoutSec 5
+if ($ready.uxp.matches_builtin -ne $true -or $ready.uxp.error -or
+    $ready.photoshop.uxp_ready -ne $true -or $ready.photoshop.uxp_version -ne $ready.uxp.version) {
+    throw 'The active Photoshop UXP installation does not match the bundled scripts. Reload after updating UXP.'
+}
 $setupJsx = @'
 if (app.documents.length !== 0) throw 'Unexpected document';
 var doc = app.documents.add(UnitValue(1200,"px"), UnitValue(800,"px"), 72, "PSQA-Accept", NewDocumentMode.RGB, DocumentFill.WHITE);

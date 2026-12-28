@@ -1086,6 +1086,15 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         if(!dragRelease.pending || dragRelease.dirty || dragRelease.released)
             throw std::runtime_error("Gradient release waited for the drag timer after ACK");
         {
+            GradientPanel recovered=closable;
+            recovered.live=recovered.terminal=recovered.pending=true;
+            recovered.receive({{"phase","editing"},{"live",true}});
+            if(recovered.editable())throw std::runtime_error("Late state reopened a pending Apply");
+            recovered.receive({{"phase","editing"},{"live",false},{"retry_apply",true},{"message","Restored"}});
+            if(!recovered.editable() || recovered.pending || recovered.live || recovered.noticeText!="Restored")
+                throw std::runtime_error("Verified rollback left Apply or draft controls disabled");
+        }
+        {
             GradientPanel viewport=closable;
             viewport.span=256;viewport.start=1700;
             viewport.select(1,0,false,false);viewport.remove();
@@ -1139,15 +1148,21 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             HWND cover=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"Gradient covering window test",
                 WS_POPUP,100,100,10,10,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
             if(!workspace || !cover)throw std::runtime_error("Gradient stack fixture unavailable");
-            MONITORINFO monitor{sizeof(monitor)};
-            if(!GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor))
-                throw std::runtime_error("Gradient stack fixture has no monitor");
             constexpr UINT placement=SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW;
-            const auto work=monitor.rcWork;
+            std::vector<RECT> workAreas;
+            EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR id,HDC,LPRECT,LPARAM data)->BOOL{
+                MONITORINFO monitor{sizeof(monitor)};
+                if(GetMonitorInfoW(id,&monitor))reinterpret_cast<std::vector<RECT>*>(data)->push_back(monitor.rcWork);
+                return TRUE;
+            },reinterpret_cast<LPARAM>(&workAreas));
+            if(workAreas.empty())throw std::runtime_error("Gradient stack fixture has no monitor");
             POINT fixtureAt{};
             bool clear=false;
-            for(const LONG y:{work.top+20,(work.top+work.bottom)/2,work.bottom-65}){
-                for(const LONG x:{work.left+20,(work.left+work.right)/2,work.right-65}){
+            // Find a real uncovered patch even with floating panels near the
+            // usual corner and centre positions. Never move other windows.
+            for(const auto& work:workAreas)
+            for(LONG y=work.top+20;!clear && y+10<work.bottom;y+=std::max<LONG>(30,(work.bottom-work.top)/8)){
+                for(LONG x=work.left+20;x+50<work.right;x+=std::max<LONG>(60,(work.right-work.left)/10)){
                     SetWindowPos(workspace,HWND_TOP,x,y,0,0,placement);
                     const RECT footprint{x,y,x+10,y+10};
                     clear=true;
@@ -1902,9 +1917,12 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 const float hitY=groups[1]->Pos.y+split.rows.front().y+y+hit.height*.5f;
                 if(hitY<groups[1]->InnerClipRect.Min.y || hitY>=groups[1]->InnerClipRect.Max.y)
                     throw std::runtime_error("Split test glyph center is outside its visible input");
-                return ImVec2{groups[1]->Pos.x+split.rows.front().x+x+.1f,hitY};
+                // ImGui floors mouse coordinates. Keep the chosen pixel on
+                // this caret even with 4 px text and fractional glyph widths.
+                return ImVec2{std::round(groups[1]->Pos.x+split.rows.front().x+x),std::round(hitY)};
             };
             const auto dragStart=splitPointAt(1),dragEnd=splitPointAt(3),splitPoint=splitPointAt(2);
+            io.MouseClickedTime[0]=-DBL_MAX;
             io.AddMouseViewportEvent(ImGui::GetMainViewport()->ID);
             io.AddMousePosEvent(dragStart.x,dragStart.y);boxFrame();
             io.AddMouseButtonEvent(0,true);boxFrame();io.AddMousePosEvent(dragEnd.x,dragEnd.y);boxFrame();
@@ -3598,17 +3616,42 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     for(size_t n=beforeSample;n<testedMaskEvents.size();++n)if(testedMaskEvents[n]["action"]!="mask.preview.update")throw std::runtime_error("Sample implicitly committed");
     if(!beginShapeEyedrop())throw std::runtime_error("Cannot resume sampling");
     shapeCanvasSample=true;
-    POINT sampleClient=glassCorner;
+    // The bottom corner can lie outside a 1080p desktop or in the gap
+    // between two monitors. Still check the transparent corner above, but
+    // exercise the actual drag at a visible pixel after the layout refresh.
+    POINT dragPixel=glassCorner;
+    if(!MonitorFromPoint(dragPixel,MONITOR_DEFAULTTONULL) || !shapeScreenSamplePoint(dragPixel)){
+        MONITORINFO screen{sizeof(screen)};
+        if(!GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&screen))
+            throw std::runtime_error("No screen for sample drag");
+        const auto work=screen.rcWork;
+        bool found=false;
+        for(LONG y=work.top+12;y<work.bottom && !found;y+=48)
+            for(LONG x=work.left+12;x<work.right;x+=48)
+                if(shapeScreenSamplePoint({x,y})){dragPixel={x,y};found=true;break;}
+        if(!found)throw std::runtime_error("No visible sampling surface");
+    }
+    POINT sampleClient=dragPixel;
     if(!ScreenToClient(window,&sampleClient))throw std::runtime_error("Cannot translate sample point");
     const auto sampleClick=MAKELPARAM(sampleClient.x,sampleClient.y);
-    const auto screenColor=readScreenSample(glassCorner);
+    const auto screenColor=readScreenSample(dragPixel);
+    if(screenColor==CLR_INVALID)throw std::runtime_error("Sample drag pixel not readable");
     const auto beforeScreenDrag=shapeEditor.draft;
-    if(!shapeEyedropMessage(WM_LBUTTONDOWN,0,sampleClick) ||
-       shapeDragColor!=screenColor || !shapeRing || shapeEditor.draft!=beforeScreenDrag ||
-       !shapeEyedropMessage(WM_MOUSEMOVE,MK_LBUTTON,sampleClick) ||
+    if(!shapeEyedropMessage(WM_LBUTTONDOWN,0,sampleClick) || !shapeEyedropDown)
+        throw std::runtime_error("Sample drag press lost ownership");
+    if(shapeDragColor!=screenColor || !shapeRing || shapeEditor.draft!=beforeScreenDrag)
+        throw std::runtime_error("Sample drag lost its cursor, read a different pixel or edited before release");
+    if(!shapeEyedropMessage(WM_MOUSEMOVE,MK_LBUTTON,sampleClick) ||
        !shapeEyedropMessage(WM_RBUTTONDOWN,0,sampleClick) ||
        shapeRing || shapeDragColor!=CLR_INVALID || shapeEditor.draft!=beforeScreenDrag)
         throw std::runtime_error("Eyedropper drag preview or cancellation changed the draft");
+    if(!beginShapeEyedrop() || !shapeEyedropMessage(WM_LBUTTONDOWN,0,sampleClick))
+        throw std::runtime_error("Cannot start guarded drag");
+    ++menuEpoch;
+    const bool staleUp=shapeEyedropMessage(WM_LBUTTONUP,0,sampleClick);
+    --menuEpoch;
+    if(!staleUp || shapeEyedropActive || shapeRing || shapeEditor.draft!=beforeScreenDrag)
+        throw std::runtime_error("Stale sample drag touched new menu");
     if(!beginShapeEyedrop())throw std::runtime_error("Cannot resume screen sampling");
     shapeCanvasSample=true;
     if(screenColor==CLR_INVALID || !shapeEyedropMessage(WM_LBUTTONDOWN,0,sampleClick) ||
@@ -5081,6 +5124,24 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         resetMenu();testedActions.resize(beforeSync);
         std::cout<<"Menu context sync state and retry recovery self-test passed\n";
     }
+    {
+        ArrangementPanel panel;
+        const Json a={{"id",1},{"x",100},{"y",125},{"width",42},{"height",21},{"opacity",100},{"rgb",nullptr}};
+        const Json b={{"id",2},{"x",300},{"y",200},{"width",60},{"height",40},{"opacity",20},{"rgb",nullptr}};
+        panel.receive("arrange.read",Json{{"revision","test:1"},{"layers",Json::array({a,b})}});
+        panel.useSpine=true;panel.morph=true;
+        const Json params=panel.params();
+        if(params.at("mode")!="blend" || params.at("path").at(2)!=Json::array({300,200}))
+            throw std::runtime_error("Blend source lost endpoint");
+        panel.receive("arrange.read",Json{{"revision","test:2"},{"layers",Json::array({a,b})},{"saved",params},{"vector_sources",true}});
+        if(panel.params()!=params || !panel.morph || !panel.vectorSources)throw std::runtime_error("Reopening arrangement lost its source");
+        panel.dirty=false;panel.sent=params;
+        panel.receive("arrange.plan",Json{{"revision","test:1"},{"items",Json::array({a})}});
+        if(!panel.items.empty())throw std::runtime_error("Old plan crossed target boundary");
+        panel.receive("arrange.plan",Json{{"revision","test:2"},{"items",Json::array({a})}});
+        if(panel.items.size()!=1 || panel.accepted!=params)throw std::runtime_error("Live arrangement preview missing");
+        std::cout<<"Arrangement parameters, reopen, preview ownership and stale plan passed\n";
+    }
     std::cout<<"Blank right-click client cancellation passed: canvas/layers/home/general, late Caps release, dirty draft, sampler pair and busy protection\n";
-    std::cout<<"Dear ImGui self-test passed: original radial/focus/input/cancel matrix; shape local draft, types, single release, stale cursor, pinned commit; production SHOWWINDOW content and 100 hidden frames\n";
+    std::cout<<"Dear ImGui self-test passed: original radial/focus/input/cancel matrix; shape local draft, types, single release, stale cursor, pinned commit; production SHOWWINDOW content and 100 hidden frames"<<std::endl;
 }

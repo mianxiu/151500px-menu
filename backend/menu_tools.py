@@ -13,6 +13,7 @@ from .layer_search import LayerSearch, require_available
 from .settings import atomic_json
 from .text_tools import TextTools
 from .dimension_tools import DimensionTools
+from .arrangement import Arrangement
 from . import text_canvas,typeset_settings
 
 
@@ -169,7 +170,7 @@ class MenuTools:
         epoch=args.get('menu_epoch')
         if epoch is not None and (type(epoch) is not int or epoch<=0):raise ValueError('无效的菜单会话')
         mode=params.get('mode','search')
-        if mode not in ('search','split','typeset','table','new-text','dimension'):raise ValueError('未知的Caps工具')
+        if mode not in ('search','split','typeset','table','new-text','dimension','arrange'):raise ValueError('未知的Caps工具')
         require_available(self.app)
         if self.pending or self.app.panel_lock.locked():raise RuntimeError('工具正在处理，本次未接受')
         return await self._open(mode,epoch,input_guard=args.get('input_guard'))
@@ -199,6 +200,7 @@ class MenuTools:
             self.epoch=epoch
             self.table_only=mode=='table'
             self.dimension_only=mode=='dimension'
+            self.arrangement=Arrangement(self.app) if mode=='arrange' else None
             self.new_text=mode=='new-text'
             self.last_request=0
             self.search=LayerSearch(self.app)
@@ -291,7 +293,7 @@ class MenuTools:
         epoch=args.get('menu_epoch');value=args.get('params',{})
         if (type(epoch) is not int or epoch<=0 or not isinstance(value,dict) or set(value)!={'request','action','args'} or
                 type(value['request']) is not int or not 1<=value['request']<=2147483647 or
-                value['action'] not in ('layers.search','layers.focus','layers.edit-text','text.read','text.fonts','text.canvas','text.split','text.find','text.preview','text.proof','text.apply','text.write','text.multi.apply','text.vector','text.table','text.table.layout','dimension.read','dimension.apply','dimension.preset.save','dimension.preset.delete') or not isinstance(value['args'],dict)):
+                value['action'] not in ('layers.search','layers.focus','layers.edit-text','text.read','text.fonts','text.canvas','text.split','text.find','text.preview','text.proof','text.apply','text.write','text.multi.apply','text.vector','text.table','text.table.layout','dimension.read','dimension.apply','dimension.preset.save','dimension.preset.delete','arrange.read','arrange.plan','arrange.apply') or not isinstance(value['args'],dict)):
             raise ValueError('无效的Caps工具请求')
         async def guard(_target=None):
             if epoch != self.epoch:raise RuntimeError('工具会话已改变，本次未执行')
@@ -321,7 +323,11 @@ class MenuTools:
             stage='read'
             if getattr(self,'table_only',False) and action not in ('text.read','text.canvas','text.table','text.table.layout'):raise ValueError('独立表格不支持此操作')
             if getattr(self,'dimension_only',False) and action not in ('dimension.read','dimension.apply','dimension.preset.save','dimension.preset.delete','text.canvas'):raise ValueError('尺寸标注不支持此操作')
-            if action=='dimension.read':
+            if bool(getattr(self,'arrangement',None)) != action.startswith('arrange.'):
+                raise ValueError('工具会话与阵列操作不匹配')
+            if action.startswith('arrange.'):
+                result=await self.arrangement.dispatch(action,params,guard)
+            elif action=='dimension.read':
                 result=await self.dimension.read(params)
                 await guard()
                 if getattr(self.app,'runtime',None):
@@ -545,7 +551,7 @@ class MenuTools:
             if read_trace:
                 logging.info('Typeset epoch=%s request=%s action=%s stage=sent elapsed_ms=%d',
                              epoch,value['request'],action,(time.monotonic()-started)*1000)
-            if action in ('text.split','text.apply','text.write','text.multi.apply','text.vector','text.table','layers.focus','dimension.apply'):
+            if action in ('text.split','text.apply','text.write','text.multi.apply','text.vector','text.table','layers.focus','dimension.apply','arrange.apply'):
                 await self.app.broadcast({'type':'notice','scope':'operation','ok':True,'message':result['message']})
             return result
         except Exception as error:
@@ -557,7 +563,7 @@ class MenuTools:
             if read_trace:
                 logging.info('Typeset epoch=%s request=%s action=%s stage=%s elapsed_ms=%d outcome=%s',
                              epoch,value['request'],action,stage,(time.monotonic()-started)*1000,state.get('canvas_state',type(error).__name__))
-            if value['action'] in ('text.split','text.apply','text.write','text.multi.apply','text.vector','text.table','layers.focus','dimension.apply'):
+            if value['action'] in ('text.split','text.apply','text.write','text.multi.apply','text.vector','text.table','layers.focus','dimension.apply','arrange.apply'):
                 await self.app.broadcast({'type':'notice','scope':'operation','ok':False,'message':str(error)})
             return {'message':str(error),'error':str(error)}
         finally:self.pending=False

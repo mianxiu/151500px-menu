@@ -37,6 +37,7 @@ sealed partial class ControlHost : Form
     Map state = new Map();
     bool busy, reading, loading, english;
     string taskKey = "", packageToken, packageKind;
+    Map packagePreview;
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [STAThread]
     static int Main(string[] args)
@@ -69,6 +70,7 @@ sealed partial class ControlHost : Form
                 form.state["settings"]=new Map { {"menu_width",640}, {"menu_height",480} };
                 form.Build();
                 form.TestPhotoshopAndUpdateState();
+                form.TestTaskAndPackageState();
                 foreach (var page in new[]{"overview","settings","plugins","updates"}) {
                     form.ShowSection(page);
                     if (form.currentPage!=page || !form.sections.ContainsKey(page) ||
@@ -242,8 +244,8 @@ sealed partial class ControlHost : Form
             Command("清理测试文档","stability.cleanup",()=>Flag("stability","cleanup_available"));
             Export("导出测试报告","stability.export");
             Page("tasks","最近任务"); taskList=Select("任务"); taskList.Width=320;
-            taskList.SelectedIndexChanged+=(sender,e)=>{if(!loading)PaintTask();};
-            Command("取消任务","tasks.cancel",()=>TaskId()!=null,()=>new {id=TaskId()});
+            taskList.SelectedIndexChanged+=(sender,e)=>{if(!loading){PaintTask();UpdateButtons();}};
+            Command("取消任务","tasks.cancel",CanCancelTask,()=>new {id=TaskId()});
             Command("核对 UXP 任务结果","tasks.reconcile",()=>Uxp);
             Export("导出任务诊断","tasks.list");
             Page("logs","日志");Button("刷新日志",async()=>SetReport("logs",Convert.ToString(ControlClient.Get(await client.Call("logs.read"),"text"))));
@@ -348,7 +350,7 @@ sealed partial class ControlHost : Form
     {
         using(var dialog=new OpenFileDialog {Filter="ZIP|*.zip"}) {
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-            packageToken=null;string kind=Uxp?"uxp":"plugins";
+            packageToken=null;packagePreview=null;string kind=Uxp?"uxp":"plugins";
             RememberPackage(kind,await client.Preview(kind,dialog.FileName));
         }
     }
@@ -357,10 +359,11 @@ sealed partial class ControlHost : Form
         packageToken=Convert.ToString(ControlClient.Get(info,"token"));packageKind=kind;
         notice.Text=T("待安装") + "  " + Convert.ToString(ControlClient.Get(info,"manifest","id"))+"  "+Convert.ToString(ControlClient.Get(info,"manifest","version"));
         if(String.IsNullOrEmpty(packageToken))throw new IOException(T("未取得包预览"));
+        packagePreview=info;
     }
     async Task InstallPackage()
     {
-        var token=packageToken;packageToken=null;
+        var token=packageToken;packageToken=null;packagePreview=null;
         await client.Call(packageKind=="uxp"?"uxp.install":"plugin.install",new {token,photoshop_exe=photoshopPath.Text});
     }
     static IEnumerable<Map> Rows(Map map,string key)
@@ -395,6 +398,63 @@ sealed partial class ControlHost : Form
         return keys.Where(state.ContainsKey).ToDictionary(key=>key,key=>state[key]);
     }
     string TaskId() { return taskList.SelectedItem==null?null:((KeyValuePair<string,string>)taskList.SelectedItem).Value; }
+    bool CanCancelTask()
+    {
+        var tasks=Value("tasks") as Map;
+        var id=TaskId();
+        if(tasks==null || String.IsNullOrEmpty(id))return false;
+        var row=Rows(tasks,"items").FirstOrDefault(item=>Equals(ControlClient.Get(item,"id"),id));
+        if(row==null || Equals(ControlClient.Get(row,"restored"),true))return false;
+        var phase=Convert.ToString(ControlClient.Get(row,"state"));
+        return phase=="queued" || phase=="capturing";
+    }
+    void TestTaskAndPackageState()
+    {
+        var row=new Map{{"id","qa1"},{"label","test"},{"state_label","test"}};
+        state["tasks"]=new Map{{"items",new[]{row}}};
+        foreach(var phase in new[]{"queued","capturing","cancel-requested","running","result-unknown","failed","succeeded"}){
+            row["state"]=phase;PaintTask();
+            if(CanCancelTask()!=(phase=="queued" || phase=="capturing"))throw new InvalidDataException("Invalid cancel state "+phase);
+        }
+        row["state"]="queued";row["restored"]=true;PaintTask();
+        if(CanCancelTask())throw new InvalidDataException("Restored history became executable");
+        state.Remove("tasks");
+        state["photoshop"]=new Map{{"execution_backend","com-jsx"}};
+        var entry=new Map{{"id","moveToTop"},{"label","test"},{"file","move.jsx"},{"capability","order.write"},
+            {"parameters",new Map{{"to_top",true}}}};
+        RememberPackage("plugins",new Map{{"manifest",new Map{{"id","test"},{"version","2.0.0"},
+            {"backend",new Map{{"min","0.4.100"}}}}},{"commands",new[]{entry}},{"token","preview-token"}});
+        var summary=PackageDetails();
+        foreach(var key in new[]{"2.0.0","0.4.100","order.write","to_top = True","moveToTop"})
+            if(!summary.Contains(key))throw new InvalidDataException("No script preview field "+key);
+        packageToken=null;packagePreview=null;packageKind=null;
+        state.Remove("photoshop");
+    }
+    string PackageDetails()
+    {
+        if(Uxp)return T("内置版本")+"   "+S("uxp","bundled_version")+Environment.NewLine+T("已安装版本")+"   "+S("uxp","version");
+        var preview=packagePreview!=null && packageKind=="plugins" && packageToken!=null;
+        var data=preview?packagePreview:Value("plugin") as Map;
+        if(data==null)return "";
+        string key=preview?"manifest":"active";
+        var lines=new StringBuilder();
+        lines.Append(T(preview?"待安装":"当前版本")).Append("   ").AppendLine(Convert.ToString(ControlClient.Get(data,key,"version")));
+        foreach(var bound in new[]{"min","max"}){
+            var version=Convert.ToString(ControlClient.Get(data,key,"backend",bound));
+            if(!String.IsNullOrEmpty(version))lines.Append(T(bound=="min"?"最低后台版本":"最高后台版本")).Append("   ").AppendLine(version);
+        }
+        lines.AppendLine().AppendLine(T("脚本命令与参数"));
+        foreach(var cmd in Rows(data,"commands")){
+            lines.Append(T(Convert.ToString(ControlClient.Get(cmd,"label")))).Append("   ").AppendLine(Convert.ToString(ControlClient.Get(cmd,"id")));
+            lines.Append("  ").Append(ControlClient.Get(cmd,"file")).Append("   ").Append(ControlClient.Get(cmd,"capability"));
+            var parameters=ControlClient.Get(cmd,"parameters") as Map;
+            if(parameters!=null)foreach(var arg in parameters)lines.Append("   ").Append(arg.Key).Append(" = ").Append(arg.Value);
+            lines.AppendLine();
+        }
+        lines.AppendLine().AppendLine(T("仅在 Photoshop 已连接、文档已打开、焦点有效且无任务执行时运行。提交前可取消，提交后等待 Photoshop 返回结果。"));
+        if(preview)lines.AppendLine(T("校验只能确认文件与清单一致。请只安装来源可信的脚本。"));
+        return lines.ToString();
+    }
     void PaintTask()
     {
         var tasks=Value("tasks") as Map;
@@ -414,7 +474,8 @@ sealed partial class ControlHost : Form
                 taskKey=key;
             } finally {loading=false;}
         }
-        SetReport("tasks",Details(items.FirstOrDefault(row=>Equals(ControlClient.Get(row,"id"),TaskId()))));
+        SetReport("tasks",T("保留最近 64 次操作，并额外保留进行中和结果未知的任务。忙碌时新菜单操作会被拒绝。排队或读取目标时可取消。已提交的操作不会自动重试，迟到的结果按原任务更新。重启后历史记录只读。")+Environment.NewLine+Environment.NewLine+
+            Details(items.FirstOrDefault(row=>Equals(ControlClient.Get(row,"id"),TaskId()))));
     }
     void PaintState()
     {
@@ -426,7 +487,7 @@ sealed partial class ControlHost : Form
             RefreshOverview();break;
         case "settings":case "behavior":case "advanced":LoadFields();break;
         case "plugins":SetReport(page,T("UXP 执行插件")+"     v"+S("uxp","version")+"     "+T(Flag("uxp","enabled")?"已启用":"已暂停")+Environment.NewLine+S("uxp","plugin_dir")+Environment.NewLine+Environment.NewLine+T("诊断滤镜")+"     "+S("filter_install","message")+Environment.NewLine+T("画布背景组件")+"     "+S("canvas_install","message"));break;
-        case "packages":SetReport(page,T("内置版本")+"   "+S("uxp","bundled_version")+Environment.NewLine+T("已安装版本")+"   "+S("uxp","version"));break;
+        case "packages":SetReport(page,PackageDetails());break;
         case "updates":RefreshApplicationUpdate();break;
         case "diagnostics":SetReport(page,Details(Section("diagnostics","input_diagnostics","version_health")));break;
         case "stability":SetReport(page,T("使用临时文档测试菜单和图层操作。测试期间请勿操作 Photoshop。")+Environment.NewLine+Details(Value("stability")));break;

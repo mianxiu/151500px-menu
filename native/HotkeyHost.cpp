@@ -31,12 +31,16 @@ static ShapeDrawInput shapeDraw;
 // Compiled by the settings reader, never by the low-level callback. A custom
 // chord ending in either key must still use the ordinary longest-match logic.
 struct PrimaryBindings {
-    int toggle=0;
+    // A chord's last key needs the same focus/scope checks. Keep it out of
+    // the single-key fast path and the PS-thread bare-key fallback.
+    int toggle=0,chordEnd=0;
+    bool triggers(int key) const {return key && (key==toggle || key==chordEnd);}
     bool capsPrefix=false,customTab=false,customCaps=false,customToggle=false;
     void compile(const std::array<Binding,20>& bindings,int prefix=VK_CAPITAL) {
         *this={};
         for(const auto& b:bindings){
             if(!b.count)continue;
+            if(b.action==Toggle && b.count>1)chordEnd=b.keys[b.count-1];
             if(b.action==Toggle && b.count==1)toggle=b.keys[0];
             else if(b.keys[b.count-1]==VK_TAB)customTab=true;
             else if(b.keys[b.count-1]==VK_CAPITAL)customCaps=true;
@@ -228,7 +232,7 @@ struct KeyMachine {
     }
     void toggleMenu(int key,bool visible,bool colorEditor,Action& action,ULONGLONG now,DWORD stamp) {
         if(visible){pending=-1;action=colorEditor?Toggle:Hide;}
-        else {pending=key;used=false;pressTime=now;menuDownStamp=stamp;action=HoldBegin;}
+        else {menuKey=pending=key;used=false;pressTime=now;menuDownStamp=stamp;action=HoldBegin;}
     }
     bool menuTap(ULONGLONG now,DWORD upStamp) const {
         // A delayed hook callback must not turn a tap into a release over a
@@ -346,6 +350,9 @@ struct KeyMachine {
         const Binding* match=nullptr;
         bool tabPrefix=false;
         for (const auto& b:cfg.bindings) {
+            if(b.action==Toggle && b.count>1 &&
+               (visible ? cfg.menuTools : (cfg.editorInput || cfg.capsTextInput || cfg.textInput ||
+                                         cfg.focusInput || cfg.typesetOpen || cfg.guardOwner)))continue;
             if (b.action==Toggle && b.count==1 && b.keys[0]!=prefix &&
                 ((!visible && cfg.editorInput) || (visible && cfg.menuTools))) continue;
             bool hasCapsPrefix=false;
@@ -2186,7 +2193,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             keys.reconcileModifiers(physicalModifiers((input.flags&LLKHF_ALTDOWN)!=0));
         Action action;
         HWND foreground=GetForegroundWindow();
-        const bool primary=logical==VK_TAB || logical==VK_CAPITAL || logical==config.prefix || logical==config.primary.toggle;
+        const bool primary=logical==VK_TAB || logical==VK_CAPITAL || logical==config.prefix || config.primary.triggers(logical);
         // A WinEvent can be late, or an HWND can have been recycled. Use the
         // current foreground PID for every primary press, including key-up.
         bool processScope=photoshopKeyScope(foreground);
@@ -2437,8 +2444,9 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
            !keys.held[config.prefix] && localConfig.enabled && textToggle)
             layerEnd.observe(foreground,input.time);
         static HWND shiftCapsOwner=nullptr;
+        const bool chordEnd=logical && logical==config.primary.chordEnd;
         const bool checkPrimary=primary && down && !repeated && commandScope && !visible &&
-            (logical==config.prefix || logical==VK_CAPITAL || (textToggle && logical==config.primary.toggle));
+            (logical==config.prefix || logical==VK_CAPITAL || isTextToggle || chordEnd);
         // Hovering a Layers field can keep editorInput set even after Enter.
         // Apply the same live focus test to the rest of an owned Shift+Caps
         // chord as to its first down. Never use a previous window's decision.
@@ -2494,6 +2502,9 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                 }
             }
         }
+        if(checkPrimary && chordEnd && (!hasLiveGui ||
+           !searchContextMatches(evidence,GetAncestor(foreground,GA_ROOTOWNER),liveGui.hwndFocus,currentEpoch)))
+            localConfig.editorInput=true;
         static ULONGLONG nextRequest=ULONGLONG(GetCurrentProcessId())<<32;
         ULONGLONG menuRequest=0;
         if(opening.request) {
@@ -2803,11 +2814,12 @@ static void deliverShapePress(const ShapeDrawInput::Gesture& press) {
 // Only an exact current workspace, or its own menu, can take a new press.
 static bool buttonRole(int key,bool down,HWND fg,const MSLLHOOKSTRUCT& ev,ULONGLONG now){
     const bool tracked=keys.physical[key] || keys.consumed[key];
-    if(key!=config.prefix && key!=config.primary.toggle && !tracked)return false;
+    const bool trigger=config.primary.triggers(key);
+    if(key!=config.prefix && !trigger && !tracked)return false;
     if(!down && !tracked)return false;
     bool inScope=false;
     Config local=config;
-    if(down && config.enabled && (key==config.prefix || key==config.primary.toggle)){
+    if(down && config.enabled && (key==config.prefix || trigger)){
         const auto root=GetAncestor(fg,GA_ROOTOWNER);
         const auto hit=WindowFromPoint(ev.pt);
         if(menuWindow(fg) && interactiveMenu(config.overlay) && menuWindow(GetAncestor(hit,GA_ROOT))){
@@ -2819,8 +2831,10 @@ static bool buttonRole(int key,bool down,HWND fg,const MSLLHOOKSTRUCT& ev,ULONGL
             wchar_t name[48]{};
             if(tid && GetGUIThreadInfo(tid,&info) && info.hwndFocus && GetClassNameW(info.hwndFocus,name,48) &&
                searchContextMatches(proof,root,info.hwndFocus,inputEpoch.load()) && !proof.focusInput){
+                local.textInput=proof.textInput;
+                local.focusInput=proof.focusInput;
                 primaryInput(local,proof,root,info,name,inputEpoch.load(),key==config.primary.toggle);
-                inScope=!local.editorInput && !local.typesetOpen && !local.guardOwner;
+                inScope=!local.editorInput && !local.capsTextInput && !local.typesetOpen && !local.guardOwner;
             }
         }
     }else if(!down && tracked && config.enabled){
@@ -4700,6 +4714,39 @@ static int selfTest() {
         KeyMachine outside;check(!outside.event(shift,true,false,cfg,false,action));
         check(!outside.event(90,true,false,cfg,false,action) && action==None);
     }
+    // Chord triggers must be reachable by their hook, never act as a bare
+    // toggle, and own the release even if the modifier is released first.
+    for(int key:{VK_XBUTTON1,VK_XBUTTON2,VK_F8,VK_TAB,int('Z')}){
+        for(int mod:{VK_CONTROL,VK_SHIFT}){
+            Config c;c.enabled=true;c.bindings[0]={Toggle,{mod,key},2};
+            c.primary.compile(c.bindings);
+            check(!c.primary.toggle && c.primary.triggers(key) && !c.primary.triggers(mod));
+            Action a;KeyMachine idle;
+            check(!idle.event(key,true,true,c,false,a,100));
+            for(int guard=0;guard<=6;++guard){
+                Config edit=c;edit.textInput=guard==0;edit.editorInput=guard==1;
+                edit.capsTextInput=guard==2;edit.focusInput=guard==3;edit.typesetOpen=guard==4;
+                if(guard==5)edit.guardOwner=HWND(1);
+                edit.menuTools=guard==6;
+                KeyMachine k;k.seed(mod);
+                check(!k.event(key,true,true,edit,guard==6,a,110) && a==None);
+                check(!k.event(key,true,true,c,false,a,120) && a==None);
+                check(!k.event(key,false,true,c,false,a,140) && a==None);
+            }
+            KeyMachine held;held.seed(mod);
+            check(held.event(key,true,true,c,false,a,200) && a==HoldBegin);
+            check(held.event(key,true,true,c,false,a,220) && a==None);
+            check(!held.event(mod,false,true,c,true,a,240));
+            check(held.event(key,false,true,c,true,a,250) && a==HoldPin);
+            KeyMachine away;away.seed(mod);
+            check(away.event(key,true,true,c,false,a,300) && a==HoldBegin);
+            check(away.event(key,false,false,c,false,a,350) && a==HoldCancel);
+            KeyMachine missed;missed.seed(mod);
+            check(missed.event(key,true,true,c,false,a,400) && a==HoldBegin);
+            check(missed.releaseChord(key,450).hadPending && missed.pending==-1 && !missed.consumed[key]);
+        }
+    }
+    std::cout<<"Menu chords passed: input guards, side buttons, repeats, focus loss, modifier and missing release\n";
     Config cfg; cfg.bindings[0]={Toggle,{20},1}; cfg.bindings[1]={Select,{20,65},2};
     KeyMachine state; Action action;
     WinRightMachine remap;DWORD mouse=0;

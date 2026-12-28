@@ -38,6 +38,8 @@ class TaskStore:
     max_write_delay = 1.
 
     def __init__(self, limit=64, path=None):
+        if type(limit) is not int or limit<1:
+            raise ValueError('任务记录数量必须是正整数')
         self.limit = limit
         self.records = OrderedDict()
         self.on_change = None
@@ -61,8 +63,9 @@ class TaskStore:
             data = json.loads(self.path.read_text(encoding='utf-8'))
             if data.get('protocol_version') != 1:raise ValueError('不支持的任务记录版本')
             records = OrderedDict()
-            for item in reversed(data['items'][:self.limit]):
-                if not isinstance(item.get('id'), str) or item.get('state') not in STATES:
+            for item in reversed(data['items']):
+                if (not isinstance(item.get('id'), str) or not item['id'] or
+                        item['id'] in records or item.get('state') not in STATES):
                     raise ValueError('无效任务记录')
                 item.pop('state_label', None)
                 item['restored'] = True
@@ -76,6 +79,7 @@ class TaskStore:
                 records[item['id']] = item
             with self._condition:
                 self.records = records
+                self._trim_history()
                 self._persist()
         except Exception as exc:
             self.persistence_error = '任务记录读取失败：' + str(exc)
@@ -208,11 +212,25 @@ class TaskStore:
         record.update(deepcopy(details), state=state, elapsed_ms=elapsed)
         return record
 
+    def _trim_history(self):
+        # The display limit cannot dispose of a pending identity or a result
+        # that still needs evidence. Keep such rows beyond the recent window.
+        if len(self.records) <= self.limit:
+            return
+        for key in list(self.records)[:-self.limit]:
+            if self.records[key]['state'] in ('succeeded','failed','cancelled'):
+                del self.records[key]
+
     def _changed(self, task_id, record, persist=True):
         if self._closed:raise RuntimeError('任务记录已关闭')
         record['updated_at'] = datetime.now(timezone.utc).isoformat()
+        prior = self.records.get(task_id)
         self.records[task_id] = record
-        while len(self.records)>self.limit:self.records.popitem(last=False)
+        if prior and prior['state'] != record['state'] and len(self.records) > self.limit:
+            # A late terminal receipt must be persisted before a caller can
+            # release its pending journal. Keep it in the recent window.
+            self.records.move_to_end(task_id)
+        self._trim_history()
         logging.info('Task state: id=%s action=%s state=%s elapsed_ms=%s',
                      task_id, record['action'], record['state'], record['elapsed_ms'])
         if persist:self._persist()

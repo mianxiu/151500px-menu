@@ -415,6 +415,9 @@ inline int listChoice(const char* id,const char* current,const std::vector<std::
     ImGui::EndCombo();
     return chosen;
 }
+inline ImU32 previewRGB(const float red,const float green,const float blue,const float alpha) {
+    return ImGui::GetColorU32({red/255.f,green/255.f,blue/255.f,alpha});
+}
 inline bool colorButton(const char* id,ImU32 rgb,ImVec2 size={}) {
     return ImGui::ColorButton(id,ImGui::ColorConvertU32ToFloat4(rgb),
         ImGuiColorEditFlags_NoTooltip|ImGuiColorEditFlags_NoDragDrop,size);

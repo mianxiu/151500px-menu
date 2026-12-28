@@ -2,6 +2,12 @@
   "id": "photoshop-menu-actions",
   "version": "1.0.0",
   "api_version": 1,
+  "commands": {
+    "select": {"file": "select_all_layer_in_group.jsx", "capability": "selection.write", "parameters": {}},
+    "color": {"file": "color_orange.jsx", "capability": "label.write", "parameters": {}},
+    "moveToTop": {"file": "move_to_top_or_bottom.jsx", "capability": "order.write", "parameters": {"to_top": true}},
+    "moveToBottom": {"file": "move_to_top_or_bottom.jsx", "capability": "order.write", "parameters": {"to_top": false}}
+  },
   "name": "151500px-menu 图层操作",
   "sha256": {
     "select_all_layer_in_group.jsx": "da5964f882e53c1cfe8e7d9b35ae5fe110c7a7871a405e03e2ead7a5e24e41a6",

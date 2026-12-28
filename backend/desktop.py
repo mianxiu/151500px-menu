@@ -1706,6 +1706,8 @@ class Desktop:
                 if mode=='dimension':
                     if not self.panel_context or self.panel_context.current['kind'] not in ('canvas','layers'):
                         raise RuntimeError('请在 Photoshop 画布或图层面板按 Caps 打开尺寸标注')
+                if mode=='arrange' and (not self.panel_context or self.panel_context.current['kind'] not in ('canvas','layers')):
+                    raise RuntimeError('请在 Photoshop 画布或图层面板按 Caps 打开混合与阵列')
                 if mode in ('split','typeset'):
                     value=selected_text if selected_text is not None else self.menu_layer_context or {}
                     if selected_text is not None and (not fresh(value) or any(
@@ -1718,7 +1720,7 @@ class Desktop:
                         raise RuntimeError('请单选未锁定的文字图层或文字对象，或多选未锁定的文字图层后打开文本工具')
                     if selected_text is not None:self.menu_layer_context=dict(value)
                 self.hold_active=False;self.menu_tools_active=True
-                self.text_tool_owner=self.target if mode in ('split','typeset','table','new-text','dimension') else None
+                self.text_tool_owner=self.target if mode in ('split','typeset','table','new-text','dimension','arrange') else None
                 self.text_tool_foreground=None
                 self.typeset_open=mode in ('typeset','table','new-text','dimension')
                 if self.input_focus:self.input_focus.menu_open('typeset' if mode in ('table','new-text','dimension') else mode)

@@ -339,6 +339,12 @@ class MinimumDeclarationMigrationTests(unittest.TestCase):
 
 
 class PhotoshopProcessInventoryTests(unittest.TestCase):
+    def setUp(self):
+        # The WinDLL binding (never the inventory) is cached across tests.
+        from backend.uxp_management import _process_api
+        _process_api.cache_clear()
+        self.addCleanup(_process_api.cache_clear)
+
     def test_inventory_is_complete_and_filters_names(self):
         import ctypes
         from backend.uxp_management import photoshop_process_ids

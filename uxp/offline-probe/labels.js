@@ -7,6 +7,7 @@ const createTabChrome=require('./src/tab-chrome.js');
 const createInterfacePreferences=require('./src/interface-preferences.js');
 const createTextTools=require('./src/text.js');
 const createDimensionTools=require('./src/dimension.js');
+const createArrangement=require('./src/arrangement.js');
 const {createStabilityFixture,sameDescriptor}=require('./src/core.js');
 const createLayerReadDiagnostics=require('./src/layer-read-diagnostics.js');
 const {createLayerMove,createCapsActions,createLayerCommand}=require('./src/labels-sort.js');
@@ -20,6 +21,7 @@ module.exports = function createLabels(ps, session, options={}) {
   const layerSearch=createLayerSearch(ps,session,captureSelection);
   const textTools=createTextTools(ps,session,captureSelection,creationTree,options);
   const dimensionTools=createDimensionTools(ps,session,captureSelection,options);
+  const arrangement=createArrangement(ps,session,captureSelection);
   const layerMove=createLayerMove(ps,session,captureSelection,creationTree);
   const layerView=createLayerView(ps,session,captureSelection,
     options.nativeGradientView===true?capture:captureSelection,options.nativeGradientView===true);
@@ -469,6 +471,7 @@ module.exports = function createLabels(ps, session, options={}) {
     return inherited;
   }
   async function setLabel(request,previewIO=null,deferFillFeedback=false) {
+    if(request.command==='layer.arrange')return arrangement.apply(request);
     if(request.command==='dimension.apply')return dimensionTools.apply(request);
     if(request.command==='text.replace'||request.command==='text.proof')return textTools.replace(request);
     if(request.command==='text.split')return textTools.split(request);
@@ -584,6 +587,7 @@ module.exports = function createLabels(ps, session, options={}) {
   return {createGradientMapProbe:token=>createGradientMapProbe(ps,options.hostVersion,session,token),gradientMap,
     groupEvent:caps.groupEvent,observeGroups:caps.observeGroups,
     groupSelectionUnchanged,
+    inspectArrangement:arrangement.inspect,
     toolPatterns:shapePaint.toolPaint?.patterns,isShapeTool:command=>shapeTools.has(command),extendedLabelColors:extendedColors,isolationID:layerView.isolationID,inspectLayerView:layerView.inspect,inspectGradientView:layerView.gradient,restoreTabChrome:tabChrome.restoreTabChrome,clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,captureKnownStyleTarget,captureGroupTarget,inspectLayerMove:layerMove.inspect,readText:textTools.read,readTextCanvas:textTools.canvas,readTextFonts:textTools.fonts,observeTextSource:textTools.menuSource,inspectDimension:dimensionTools.inspect,readDimensionCanvas:dimensionTools.canvas,searchLayers:layerSearch.search,previewLayer:layerSearch.preview,styleReadComparison,labelInheritanceComparison,feedbackReadComparison,nativeReadComparison,selectionContextNative:(checkpoint,full=false)=>nativeSelectionContext(ps,session,readSelectionContext,checkpoint,!full,nativePlan),stability,capture,captureSelection,setLabel,documentTarget,createDocument,selectionContext,selectionContextFresh,selectionMatches,interfacePreferences,observeShape:async(...args)=>{
     if(!nativeSelection)return shapePaint.observe(...args);
     // Only explicit optional editor reads enter a short read-only modal scope.

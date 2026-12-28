@@ -30,9 +30,13 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         app.dispatch.assert_awaited_once()
 
     def test_contracts_cover_every_existing_command(self):
-        self.assertEqual(set(REGISTRY), set(COMMANDS)|{'document.recent'})
-        self.assertEqual(len(REGISTRY), len(COMMANDS)+1)
+        self.assertEqual(set(REGISTRY), set(COMMANDS)|{'document.recent','dimension.apply'})
+        self.assertEqual(len(REGISTRY), len(COMMANDS)+2)
         for contract in command_contracts():
+            if contract['id']=='dimension.apply':
+                self.assertEqual(contract['channel'],'uxp-local-files')
+                self.assertEqual(contract['expected_result'],'vector-and-text-group-xmp-read-back')
+                continue
             if contract['id'] in QUICK_ACTIONS or contract['id'] in CAPS_ACTIONS or contract['id'] in SHAPE_TOOLS or contract['id'].startswith('shape.') or contract['id'] in ('gradient.pasteLayers','layer.moveToTarget','layer.focus','layer.frame','text.proof','text.replace','text.split','text.object'):
                 self.assertEqual(contract['channel'],'uxp-local-files')
                 self.assertIn('read-back',contract['expected_result'])
@@ -51,6 +55,10 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('captured-id', contract['target_document'])
         self.assertIn('read-back', REGISTRY['label.none'].expected_result)
         self.assertIn('not-verified', REGISTRY['select'].expected_result)
+
+    async def test_dimension_write_requires_the_editor_target(self):
+        with self.assertRaisesRegex(ValueError,'尺寸标注'):
+            await Application.dispatch(Mock(), 'action.execute', {'name':'dimension.apply'})
 
     async def test_invalid_parameters_rejected_before_menu_or_com(self):
         app = Mock()

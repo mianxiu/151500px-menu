@@ -147,6 +147,18 @@ class PendingUxp:
                 value.get('capture_current') is not True):
             raise ValueError('Invalid clipboard receipt identity')
         if 'task_record' in value:self._validate_task_record(value)
+        if 'arrangement' in value:
+            expected=value['arrangement']
+            if (value['operation']!='set_label' or not isinstance(expected,dict)
+                    or set(expected)!={'target','revision','count'}
+                    or not isinstance(expected['revision'],str) or not 1<=len(expected['revision'])<=192
+                    or type(expected['count']) is not int or not 1<=expected['count']<=128
+                    or len(validate_target(expected['target'])['layer_ids'])>16
+                    or expected['target'].get('session')!=value['session']):
+                raise ValueError('Invalid arrangement journal')
+            task=value.get('task_record')
+            if task and any(task['target'].get(k)!=v for k,v in expected['target'].items()):
+                raise ValueError('Arrangement target does not match task')
         if 'require_effect_exit' in value and (value['require_effect_exit'] is not True or 'effect_gradient_target' not in value):
             raise ValueError('Invalid gradient overlay exit requirement')
         if 'effect_gradient_target' in value:
@@ -180,6 +192,7 @@ class PendingUxp:
         action=validate_command(record['action']).id
         if ((value['operation']=='new_document')!=(action=='document.recent') or value.get('smart_paste') and action!='pasteStyle' or
                 value.get('layer_move_count') is not None and action!='layer.moveToTarget' or
+                (action=='layer.arrange')!=('arrangement' in value) or
                 action==gradient_map.COMMAND and 'gradient_map_edit' not in value):
             raise ValueError('Mismatched UXP task recovery action')
         _dated(record['created_at'])
@@ -246,6 +259,9 @@ class PendingUxp:
         if request.get('command')=='clipboard.smartPaste':value['smart_paste']=True
         if request.get('command')=='layer.thumbnail':value['thumbnail']=True
         if request.get('command')=='layer.moveToTarget':value['layer_move_count']=len(request['move']['source_ids'])
+        if request.get('command')=='layer.arrange':
+            value['arrangement']=dict(target=request['target'],revision=request['arrangement']['revision'],
+                                      count=len(request['arrangement']['items']))
         if request.get('command')=='gradient.effect':value['effect_gradient_target']=request['target']
         if require_effect_exit:value['require_effect_exit']=True
         if request.get('command')==gradient_map_diagnostic.COMMAND:
@@ -325,7 +341,7 @@ class PendingUxp:
             # not verified. Preserve the receipt bytes and fail closed locally.
             uncertain = result.get('result_unknown') or (result.get('phase') == 'failed' and
                 result.get('error') in ('预览回滚结果待核对', 'Error: 预览回滚结果待核对'))
-            if value.get('require_effect_exit'):
+            if value.get('require_effect_exit') or 'arrangement' in value:
                 rejected=(result['phase']=='failed' and result.get('not_executed') is True and
                           result.get('result_unknown') is False and result.get('result') is None and
                           result.get('error')=='请求在执行前已过期；未修改 Photoshop')
@@ -333,6 +349,18 @@ class PendingUxp:
                         result.get('result_unknown',False) is not False or
                         result['phase']=='failed' and result.get('result_unknown') is not False):
                     uncertain=True
+            if 'arrangement' in value and result['phase']=='completed':
+                proof=result.get('result')
+                expected=value['arrangement']
+                if (not isinstance(proof,dict) or proof.get('verified') is not True
+                        or proof.get('revision')!=expected['revision']
+                        or type(proof.get('document_id')) is not int
+                        or proof['document_id']!=expected['target']['document_id']
+                        or type(proof.get('count')) is not int or proof['count']!=expected['count']
+                        or type(proof.get('group_id')) is not int or proof['group_id']<=0
+                        or proof['group_id'] in expected['target']['layer_ids']):
+                    uncertain=True
+                    result={**result,'error':'阵列记录与读回结果不符，保留原请求'}
             if value.get('layer_move_count') is not None and result.get('phase')=='completed':
                 move=result.get('result')
                 if (not isinstance(move,dict) or move.get('verified') is not True or type(move.get('count')) is not int or
@@ -391,7 +419,7 @@ class PendingUxp:
         """
         value=self.value
         if not value or self.error:return False
-        if value.get('require_effect_exit'):
+        if value.get('require_effect_exit') or 'arrangement' in value:
             result=self.read_result(allow_unknown=True)
             return bool(result and self._effect_exited(result))
         command=value.get('preview_command')

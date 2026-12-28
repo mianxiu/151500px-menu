@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, AsyncMock, Mock
@@ -646,6 +647,89 @@ class UpdateValidationTests(unittest.TestCase):
 
 
 class UpdateAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shutdown_abandons_only_read_only_metadata_and_discards_late_result(self):
+        for fail in (False,True):
+            with self.subTest(fail=fail),tempfile.TemporaryDirectory() as directory:
+                updater=ApplicationUpdates(directory,'0.4.119')
+                updater.change(phase='idle',message='previous',last_attempt=0)
+                updater.on_checked=Mock()
+                entered=threading.Event()
+                release_read=threading.Event()
+                threads=[]
+                def stalled(*args):
+                    threads.append(threading.current_thread())
+                    entered.set()
+                    if not release_read.wait(5) or fail:
+                        raise TimeoutError('slow read')
+                    return select_release(release(),updater.current),'etag'
+                with patch.object(updater,'_fetch_official_api_release',side_effect=stalled), \
+                     patch.object(updater,'_fetch_manifest_release') as fallback:
+                    try:
+                        updater.schedule=asyncio.create_task(updater.periodic())
+                        self.assertTrue(await asyncio.to_thread(entered.wait,2))
+                        self.assertEqual(updater.snapshot()['phase'],'checking')
+                        self.assertTrue(threads[0].daemon)
+                        updater.change(auto_check=False)
+                        await asyncio.wait_for(updater.close(),1)
+                        self.assertTrue(updater.worker.done())
+                        self.assertTrue(threads[0].is_alive())
+                        saved=updater.path.read_bytes()
+                        state=ApplicationUpdates(directory,updater.current).snapshot()
+                        self.assertFalse(state['auto_check'])
+                        self.assertEqual((state['phase'],state['message']),('idle','previous'))
+                        self.assertNotIn('last_checked',state)
+                        with self.assertRaises(RuntimeError):
+                            updater.start('check')
+                    finally:
+                        release_read.set()
+                        for thread in threads:
+                            await asyncio.to_thread(thread.join,2)
+                    await asyncio.sleep(0)
+                    self.assertEqual(saved,updater.path.read_bytes())
+                    updater.on_checked.assert_not_called()
+                    fallback.assert_not_called()
+
+    async def test_auto_check_can_close_before_worker_starts_or_after_completion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory,'0.4.119')
+            with patch.object(updater,'_read_release') as read:
+                updater.start('check',automatic=True)
+                await updater.close()
+                read.assert_not_called()
+            self.assertEqual(updater.snapshot()['phase'],'idle')
+            updater=ApplicationUpdates(directory,updater.current)
+            updater.on_checked=Mock()
+            result=select_release(release(),updater.current)
+            with patch.object(updater,'_fetch_official_api_release',return_value=(result,'fresh')):
+                updater.start('check',automatic=True)
+                await updater.worker
+            updater.on_checked.assert_called_once_with('0.4.120')
+            await updater.close()
+            self.assertEqual(updater.snapshot()['phase'],'available')
+            self.assertEqual(updater.data['etag'],'fresh')
+
+    async def test_shutdown_still_waits_for_manual_download(self):
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory,'0.4.119')
+            started=threading.Event()
+            finished=threading.Event()
+            def download():
+                started.set()
+                finished.wait(5)
+            with patch.object(updater,'download',side_effect=download):
+                with self.assertRaises(ValueError):
+                    updater.start('download',automatic=True)
+                updater.start('download')
+                try:
+                    self.assertTrue(await asyncio.to_thread(started.wait,2))
+                    close=asyncio.create_task(updater.close())
+                    await asyncio.sleep(0)
+                    self.assertTrue(updater.closing.is_set())
+                    self.assertFalse(close.done())
+                finally:
+                    finished.set()
+                await asyncio.wait_for(close,2)
+
     async def test_invalid_stage_allows_redownload_and_keeps_files_for_diagnosis(self):
         with tempfile.TemporaryDirectory() as directory:
             updater=ApplicationUpdates(directory,'0.4.119')

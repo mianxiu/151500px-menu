@@ -794,7 +794,8 @@ static int runMenuHostImpl(int argc, wchar_t** argv) {
     const int frameResult=runHostFrames(io,testOrigin,fontAtlas);
     stopSharedMapPipe();
     sharedGradientOffer.close();
-    if(frameResult!=0)return frameResult;
+    // Failed frames still own the renderer and windows. Tear those down on
+    // the UI thread before the unified launcher unloads the menu component.
     ImGui_ImplDX11_Shutdown();ImGui_ImplWin32_Shutdown();ImGui::DestroyContext();releaseTarget();
     releaseDevice();
     DiagnosticHint::shutdown();
@@ -803,7 +804,7 @@ static int runMenuHostImpl(int argc, wchar_t** argv) {
     ShortcutCornerTip::clear();
     PreviewPendingHint::shutdown();
     if (IsWindow(window)) DestroyWindow(window);UnregisterClassW(wc.lpszClassName,wc.hInstance);
-    if (iconHandle) DestroyIcon(iconHandle);CoUninitialize();return 0;
+    if (iconHandle) DestroyIcon(iconHandle);CoUninitialize();return frameResult;
 }
 
 #ifdef MENU_HOST_DLL

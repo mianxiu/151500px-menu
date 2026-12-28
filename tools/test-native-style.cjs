@@ -6,7 +6,7 @@ const script = fs.readFileSync('native/PasteStyle.jsx.inc','utf8').trim()
   .slice('R"JSX('.length, -')JSX"'.length);
 
 function simulate(options = {}) {
-  let attempts = 0, history = 1, reads = 0;
+  let attempts = 0, history = 1, reads = 0, now = 1000;
   const doc = {id: 6, activeLayer: {id: 3},
     get activeHistoryState() { return history; },
     set activeHistoryState(n) { if (!options.failRestore) history = n; }};
@@ -19,6 +19,7 @@ function simulate(options = {}) {
     if (r.key === 'numberOfLayers') return {getInteger: () => 210};
     if (r.key === 'targetLayersIDs') {
       reads++;
+      if (reads === options.delayedRead) now += options.delay;
       return {getList: () => ({count: 2, getReference: i => ({
         getIdentifier: () => i ? (options.changed && reads > 1 ? 9 : 7) : 3})})};
     }
@@ -33,8 +34,9 @@ function simulate(options = {}) {
       getEnumerationValue: () => r.id === 25 || options.group ? 'layerSectionStart' : 'layerSectionContent'
     };
   }
-  const code = script.replace('__DEADLINE__',options.expired ? '0' : String(Date.now()+2000));
+  const code = script.replace('__DEADLINE__', options.expired ? '0' : '1500');
   const result = vm.runInNewContext(code, {
+    Date:class { getTime() { return now; } },
     app:{activeDocument:doc, documents:[doc]}, ActionReference:Ref, ActionDescriptor:class {},
     DialogModes:{NO:0}, stringIDToTypeID:k=>k, executeActionGet:read,
     executeAction(cmd, descriptor, mode) {
@@ -50,6 +52,17 @@ for (const locked of [7,25]) assert.deepEqual(simulate({locked}),['locked',0,1])
 assert.deepEqual(simulate({group:true}),['legacy',0,1]);
 assert.deepEqual(simulate({changed:true}),['changed',0,1]);
 assert.deepEqual(simulate({expired:true}),['expired',0,1]);
+// Delays in selection, snapshot and final target recheck all consume the
+// same 500 ms budget. Verification must still finish after an on-time paste.
+for (const delayedRead of [1,2,3]) {
+  for (const delay of [499,500]) {
+    assert.deepEqual(simulate({delayedRead,delay}),['verified',1,2]);
+  }
+  for (const delay of [501,516,2000]) {
+    assert.deepEqual(simulate({delayedRead,delay}),['expired',0,1], 'read '+delayedRead+' delayed '+delay);
+  }
+}
+assert.deepEqual(simulate({delayedRead:4,delay:2000}),['verified',1,2]);
 assert.deepEqual(simulate({threw:true}),['restored',1,1]);
 assert.deepEqual(simulate({partial:true}),['restored',1,1]);
 assert.deepEqual(simulate({partial:true,failRestore:true}),['unknown',1,2]);

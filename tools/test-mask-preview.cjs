@@ -487,6 +487,30 @@ async function main(){
   await f.api.setLabel(f.request,{read:async()=>frames.shift()});
   assert.deepEqual(f.state().mask,{feather:0,density:100});assert.equal(f.state().commits,1);
   assert.deepEqual(f.color(),{_obj:'RGBColor',red:99,grain:88,blue:77});count++;}
+ for(const fault of ['zero','switch','lock','idle-expiry']){
+  const f=await fixture(false,true,false,false,true,'fractional-angle'),original=f.raw();
+  const p=f.packet(fault==='zero'?0:1,'preview',f.request.paint.mask);
+  p.paint.fill.options.angle=71;
+  let reads=0;
+  const run=f.api.setLabel({...f.request,gradient_view_v1:true},{gradientView:true,read:async()=>{
+   if(++reads>2)throw Error('missed stale frame');
+   if(reads===2){
+    if(fault==='switch')f.switchTarget();
+    if(fault==='lock')f.layer.allLocked=true;
+    if(fault==='idle-expiry')p.lease_until_ms=Date.now()-1;
+   }
+   return p;
+  }});
+  if(fault==='idle-expiry'){
+   const result=await run;
+   assert.equal(result.preview.reason,'lease-expired');
+   assert.equal(result.rollback_verified,true);
+   assert.deepEqual(f.raw(),original);
+  }else await assert.rejects(run);
+  assert.equal(reads,fault==='zero'?1:2);
+  assert.equal(f.state().commits,0);
+  assert.ok(f.state().rollbacks>=1);count++;
+ }
  for(const problem of ['identity','session','token','revision','sequence','lease','mask','target','rollback']){
   const f=await fixture(),first=f.packet(10),bad=f.packet(11),frames=[first,bad];
   if(problem==='identity')bad.id='b'.repeat(32);

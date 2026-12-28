@@ -31,12 +31,8 @@ def run_with_deadline(deadline, function, *args):
 
 
 def load_scripts(folder=None):
-    from photoshop_action.baseJsxInit import jsxFilesBooleanStr
-    folder = Path(folder) if folder else ROOT / "jsx"
-    move = (folder / "move_to_top_or_bottom.jsx").read_text(encoding="utf-8")
-    return {"select": (folder / "select_all_layer_in_group.jsx").read_text(encoding="utf-8"),
-            "color": (folder / "color_orange.jsx").read_text(encoding="utf-8"), "moveToTop": jsxFilesBooleanStr(move, True),
-            "moveToBottom": jsxFilesBooleanStr(move, False)}
+    from .plugins import verified_scripts
+    return verified_scripts(Path(folder) if folder else ROOT / "jsx")
 
 
 class PhotoshopBridge:

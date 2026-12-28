@@ -529,6 +529,8 @@ static bool shapeEyedropAllowed() {
 static bool beginShapeEyedrop() {
     if(!shapeEyedropAllowed() || shapeEditor.batchMask || shapeEditor.nativePaint() || shapeEditor.current().value("kind","")=="pattern")return false;
     if(!selfTest && GetForegroundWindow()!=window){SetForegroundWindow(window);if(GetForegroundWindow()!=window)return false;}
+    clearShapeDrag();
+    shapeSampleAfterRedraw=false;
     shapeEyedropEpoch=menuEpoch;shapeEyedropRevision=shapeEditor.draft.value("revision",std::string());shapeEyedropChannel=shapeEditor.channel;shapeEyedropStop=shapeEditor.stop;
     shapeEyedropActive=true;shapeEyedropDown=false;shapeHoverReady=false;shapeExpansion.left=false;
     hoverTip.reset();tipVisual.reset();renderedHit=pendingHit=-1;
@@ -539,16 +541,18 @@ static bool beginShapeEyedrop() {
     }
     return true;
 }
-static bool applyShapeSample(COLORREF pixel) {
-    const bool valid=shapeEyedropActive && pixel!=CLR_INVALID && shapeEyedropAllowed() && menuEpoch==shapeEyedropEpoch &&
+static bool shapeSampleTargetCurrent() {
+    return shapeEyedropActive && shapeEyedropAllowed() && menuEpoch==shapeEyedropEpoch &&
         shapeEditor.channel==shapeEyedropChannel && shapeEditor.stop==shapeEyedropStop && shapeEditor.draft.value("revision",std::string())==shapeEyedropRevision;
+}
+static bool applyShapeSample(COLORREF pixel) {
+    if(pixel==CLR_INVALID || !shapeSampleTargetCurrent()){stopShapeEyedrop();return false;}
     // Keep capture between screen samples. Releasing it on every
     // mouse-up lets Photoshop briefly replace the pipette and take the next click.
     const auto kind=shapeEditor.current().value("kind","");
-    const bool continuous=valid && shapeCanvasSample && (kind=="solid" || (kind=="gradient" && !shapeEditor.gradients[shapeEditor.channel].editingOpacity()));
+    const bool continuous=shapeCanvasSample && (kind=="solid" || (kind=="gradient" && !shapeEditor.gradients[shapeEditor.channel].editingOpacity()));
     if(continuous){clearShapeDrag();shapeEyedropDown=false;}
     else stopShapeEyedrop();
-    if(!valid)return false;
     if(kind!="solid" && kind!="gradient")return false;
     shapeEditor.setRgb(Json::array({GetRValue(pixel),GetGValue(pixel),GetBValue(pixel)}));
     return true;
@@ -738,7 +742,10 @@ static bool shapeEyedropMessage(UINT msg,WPARAM wp,LPARAM lp) {
     if(!shapeEyedropActive && down && !selfTest && shapeCanvasSampleEligible() &&
        shapeScreenSamplePoint(at) && beginShapeEyedrop())shapeCanvasSample=true;
     if(!shapeEyedropActive)return false;
-    if(!shapeEyedropAllowed()){stopShapeEyedrop();return false;}
+    if(!shapeSampleTargetCurrent()){
+        const bool owned=shapeEyedropDown && msg==WM_LBUTTONUP;
+        stopShapeEyedrop();return owned;
+    }
     if(shapeCanvasSample && (button || ((msg==WM_SETCURSOR || msg==WM_MOUSEMOVE) && !shapeEyedropDown))){
         if((!button && !GetCursorPos(&at)) || !shapeScreenSamplePoint(at)){
             const bool owned=shapeEyedropDown;

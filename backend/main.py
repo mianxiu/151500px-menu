@@ -1470,6 +1470,8 @@ class Application(web.Application):
             name = args.get("name")
             if name=='stability.internal':raise ValueError('测试命令仅能通过隔离测试入口执行')
             if name=='layer.focus':raise ValueError('请从图层搜索结果点击定位')
+            if name=='dimension.apply':raise ValueError('请从尺寸标注窗口核对目标后应用')
+            if name=='layer.arrange':raise ValueError('请从混合与阵列窗口核对目标后应用')
             if name in ('text.replace','text.split'):raise ValueError('请从文本工具预览后确认')
             if name=='gradient.effect':raise ValueError('请在叠加渐变编辑窗口确认')
             if name=='gradient.map':raise ValueError('请在渐变映射编辑窗口确认')
@@ -1740,11 +1742,9 @@ class Application(web.Application):
                 raise RuntimeError("请等待图层操作完成后再更换脚本包")
             async with self.operation_lock:
                 if action == "plugin.install":
-                    scripts = load_scripts(self.plugins.prepared_folder(args.get("token")))
-                    result = await asyncio.to_thread(self.plugins.install, args.get("token"))
+                    result, scripts = await asyncio.to_thread(self.plugins.install, args.get("token"), with_scripts=True)
                 else:
-                    result = await asyncio.to_thread(self.plugins.restore, action == "plugin.uninstall")
-                    scripts = load_scripts(self.plugins.folder())
+                    result, scripts = await asyncio.to_thread(self.plugins.restore, action == "plugin.uninstall", with_scripts=True)
                 self.bridge.replace_scripts(scripts)
             await self.broadcast({"type": "status", "data": await self.dispatch("status", {})})
             return {"message": "脚本包已切换并生效", "plugin": result}
@@ -1999,6 +1999,10 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
                 except Exception:logging.exception('Gradient standby idle cleanup failed')
             try:await asyncio.to_thread(retire_stale_idle, 60.0)
             except Exception:logging.exception('COM worker idle cleanup failed')
+            tool_observer=getattr(app,'tool_observer',None)
+            if tool_observer and tool_observer.retire_after is not None:
+                try:await asyncio.to_thread(tool_observer.retire_if_due)
+                except Exception:logging.exception('Read-only tool observation cleanup failed')
             manager_open = bool(app.control.process and app.control.process.poll() is None)
             idle=desktop and not desktop.photoshop_foreground and not desktop.visible and not app.clients and not manager_open and not (
                 app.bridge.busy or app.operation_lock.locked() or app.photoshop_launcher.active or app.stability.active)

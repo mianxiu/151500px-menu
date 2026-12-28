@@ -17,9 +17,11 @@ from backend.desktop import Desktop, KeyState, panel_bounds, process_parent
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def package(number='1.1.0', corrupt=False):
+def package(number='1.1.0', corrupt=False, edit=None):
     data = json.loads((ROOT/'jsx/manifest.json').read_text(encoding='utf-8'))
     data['version'] = number
+    if edit:
+        edit(data)
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, 'w') as archive:
         archive.writestr('manifest.json', json.dumps(data))
@@ -29,6 +31,92 @@ def package(number='1.1.0', corrupt=False):
 
 
 class ManagementTests(unittest.TestCase):
+    def test_script_contracts_and_legacy_rollback(self):
+        from backend.version import APP_VERSION
+        with tempfile.TemporaryDirectory() as directory:
+            manager = Plugins(directory, ROOT/'jsx')
+            legacy = manager.prepare(package(edit=lambda d:d.pop('commands')))
+            self.assertEqual(legacy['commands'], manager.status()['commands'])
+            self.assertEqual({c['id'] for c in legacy['commands']}, {'select','color','moveToTop','moveToBottom'})
+            manager.install(legacy['token'])
+            preview = manager.prepare(package('1.2.0',edit=lambda d:d.update(
+                backend={'min':APP_VERSION,'max':APP_VERSION})))
+            status, scripts = Plugins(directory, ROOT/'jsx').install(preview['token'],with_scripts=True)
+            self.assertEqual(status['active']['version'],'1.2.0')
+            self.assertIn('isMoveToTop = true',scripts['moveToTop'])
+            self.assertIn('isMoveToTop = false',scripts['moveToBottom'])
+            previous, restored = Plugins(directory, ROOT/'jsx').restore(with_scripts=True)
+            self.assertEqual(previous['active']['version'],'1.1.0')
+            self.assertEqual(restored,scripts)
+
+    def test_activation_and_rollback_do_not_reread_after_publication(self):
+        from backend.plugins import atomic_json
+        with tempfile.TemporaryDirectory() as directory:
+            manager=Plugins(directory,ROOT/'jsx')
+            preview=manager.prepare(package())
+            committed=False
+            def publish(*args):
+                nonlocal committed
+                atomic_json(*args)
+                committed=True
+            original=Path.read_bytes
+            def read(path):
+                self.assertFalse(committed,'unexpected read after state.json publication')
+                return original(path)
+            with patch('backend.plugins.atomic_json',side_effect=publish),patch.object(Path,'read_bytes',read):
+                current, bound=manager.install(preview['token'],with_scripts=True)
+                self.assertTrue(committed)
+                self.assertEqual(current['commands'],preview['commands'])
+                self.assertEqual(set(bound),{c['id'] for c in current['commands']})
+                committed=False
+                restored, bound=manager.restore(with_scripts=True)
+                self.assertTrue(committed)
+                self.assertFalse(restored['installed'])
+                for command in restored['commands']:
+                    self.assertTrue(command['conditions'] and command['confirmation'])
+                    self.assertEqual(command['progress'],('capturing','running'))
+                    self.assertIn('before-dispatch',command['cancellation'])
+
+    def test_script_package_cannot_change_dispatch_or_inject_parameters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = Plugins(directory, ROOT/'jsx')
+            for edit in (
+                lambda d:d.update(api_version=True),
+                lambda d:d.update(backend={'min':'99.0.0'}),
+                lambda d:d.update(backend={'max':'0.0.1'}),
+                lambda d:d.update(backend={'minimum':'1'}),
+                lambda d:d['commands'].pop('select'),
+                lambda d:d['commands']['color'].update(capability='document.close'),
+                lambda d:d['commands']['select'].update(file='../select.jsx'),
+                lambda d:d['commands']['moveToTop'].update(parameters={'to_top':1}),
+                lambda d:d['commands']['moveToBottom'].update(parameters={'to_top':True}),
+                lambda d:d['commands']['select'].update(channel='uxp-local-files'),
+            ):
+                with self.subTest(line=edit.__code__.co_firstlineno), self.assertRaises(ValueError):
+                    manager.prepare(package(edit=edit))
+            self.assertEqual(manager.state,{'active':'builtin','history':[]})
+
+    def test_replacing_preview_with_a_different_valid_package_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = Plugins(directory, ROOT/'jsx')
+            token = manager.prepare(package())['token']
+            path = manager.prepared_folder(token)/'manifest.json'
+            data = json.loads(path.read_text('utf-8'))
+            data['version']='2.0.0'
+            path.write_text(json.dumps(data),encoding='utf-8')
+            with self.assertRaisesRegex(ValueError,'重新导入'):
+                manager.install(token)
+            self.assertFalse(manager.status()['installed'])
+
+    def test_failed_activation_preserves_previous_version_and_preview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = Plugins(directory, ROOT/'jsx')
+            token = manager.prepare(package())['token']
+            with patch('backend.plugins.atomic_json',side_effect=OSError('full')), self.assertRaises(OSError):
+                manager.install(token)
+            self.assertFalse(manager.status()['installed'])
+            self.assertTrue(manager.install(token)['installed'])
+
     def test_builtin_status_verifies_one_package_and_rereads_on_next_query(self):
         from backend.plugins import manifest
         with tempfile.TemporaryDirectory() as directory:
@@ -84,11 +172,16 @@ class ManagementTests(unittest.TestCase):
             path=Path(folder)/'settings.json'
             data=copy.deepcopy(DEFAULTS)
             data['shortcuts'].update(color='tab+a',moveToTop='tab+w',moveToBottom='tab+s')
+            # With an explicit prefix these bindings are current user choices.
+            path.write_text(json.dumps(data),encoding='utf-8')
+            self.assertEqual(Settings(path).get()['shortcuts']['color'],'tab+a')
+            data.pop('shortcut_prefix')
             path.write_text(json.dumps(data),encoding='utf-8')
             self.assertEqual(Settings(path).get()['shortcuts']['color'],'')
             data['shortcuts']['moveToTop']='f8'
             path.write_text(json.dumps(data),encoding='utf-8')
             self.assertEqual(Settings(path).get()['shortcuts']['moveToTop'],'f8')
+            self.assertEqual(Settings(path).get()['shortcuts']['color'],'tab+a')
 
     @unittest.skipUnless(os.name=='nt','Windows process test')
     def test_windows_process_parent_matches_os(self):

@@ -102,9 +102,17 @@ async function testSingleFillCapture(){
  const direct=await checkedFillFixture();
  await direct.run('shape.pasteFill',{deferFillFeedback:true});
  assert.deepEqual(direct.commitReads(),generic,'A request field cannot select the internal route');
- const otherHost=await checkedFillFixture('24.0.2');
- await otherHost.run('shape.pasteFill',{},true);
- assert.deepEqual(otherHost.commitReads(),generic);
+ // The DOM route is selected by capability since 0.4.786. Every version
+ // still needs all six capture checks and the private dispatch flag.
+ for(const version of ['23.3.1','24.0.2','25.5.1','26.0.0']){
+   const otherHost=await checkedFillFixture(version);
+   await otherHost.run('shape.pasteFill',{},true);
+   assert.deepEqual(otherHost.commitReads(),optimized.commitReads());
+   assert.equal(otherHost.state().writes,1);
+   const ordinary=await checkedFillFixture(version);
+   await ordinary.run('shape.pasteFill');
+   assert.deepEqual(ordinary.commitReads(),generic);
+ }
 
  const multi=await checkedFillFixture();
  multi.select([2,3]);

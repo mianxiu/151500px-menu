@@ -19,8 +19,11 @@
 #include <numeric>
 #include <unordered_map>
 
+#include "ArrangementPanel.h"
+
 // The host owns the shared draft and request lifetime across text and table tools.
 struct MenuToolsPanel {
+    ArrangementPanel arrangement;
     bool active=false,opening=false,ready=false,pending=false,focus=false,vectorObject=false,objectSplitSupported=false,splitTypographySupported=false;
     std::string mode,error,source,sourceDisplay,revision,layerName;
     Json plainConversion;
@@ -840,6 +843,7 @@ struct MenuToolsPanel {
     bool searchDue(double now)const{return searchDirty && !pending && !previewPending && ready && now-searchChanged>=.18;}
     bool needsIdleTick()const{
         const auto now=ImGui::GetTime();
+        if(mode=="arrange")return arrangement.dirty && !pending && ready;
         if(mode=="search")return (searchDirty && !pending && !previewPending && ready) ||
             (previewHovered>=0 && now-previewAt<.25);
         return viewDirty || listAutoApplyPending || fontCandidate!=fontPreview || (findDirty && !pending && ready) ||
@@ -937,7 +941,8 @@ struct MenuToolsPanel {
                 tablePresetLibrary=event.value("table_presets",Json::object());
                 for(const auto& item:tablePresetLibrary.items())requireText(item.key());
             }
-            if(standaloneDimension)submit("dimension.read",Json::object());
+            if(mode=="arrange"){focusFromPhotoshop();submit("arrange.read",Json::object());}
+            else if(standaloneDimension)submit("dimension.read",Json::object());
             else if(mode=="split" || mode=="typeset")submit("text.read",Json::object());
             else changeSearch(ImGui::GetTime()-.18);
             return;
@@ -1035,6 +1040,11 @@ struct MenuToolsPanel {
             return;
         }
         const auto action=event.value("action",std::string());const auto& result=event.at("result");
+        if(mode=="arrange"){
+            if(action=="arrange.apply"){send("hide");reset();}
+            else arrangement.receive(action,result);
+            return;
+        }
         if(action=="text.table.layout"){
             acceptTableDrawing(result);return;
         }
@@ -1558,8 +1568,11 @@ struct MenuToolsPanel {
         if(opening || !ready){ImGui::TextWrapped("%s",error.empty()?"正在准备输入保护…":error.c_str());if(!typeset && MenuControls::button("关闭",scale))send("hide");ImGui::EndChild();return;}
         if(pending && !writeProgress.empty())ImGui::TextWrapped("%s",writeProgress.c_str());
         const bool editableRead=typeset && (pendingAction=="text.canvas" || pendingAction=="text.fonts" || pendingAction=="text.find");
-        ImGui::BeginDisabled((pending && mode!="search" && !editableRead && pendingAction!="text.preview" && pendingAction!="text.proof") || !available);
-        if(standaloneDimension){
+        ImGui::BeginDisabled((pending && mode!="search" && !editableRead && pendingAction!="text.preview" && pendingAction!="text.proof" && pendingAction!="arrange.plan") || !available);
+        if(mode=="arrange"){
+            arrangement.draw(scale,pending,hostForeground && available && !composingText(),error,
+                [&](const char* action,const Json& args){submit(action,args);});
+        }else if(standaloneDimension){
             drawStandaloneDimension(scale,gap,h,pasteboardColor,available,hostForeground,toolbarInTitle,titleStart,windowButtonsX,titleHeight);
         }else if(standaloneTable){
             drawStandaloneTable(scale,gap,h,pasteboardColor,available,hostForeground,toolbarInTitle,titleStart,windowButtonsX,titleHeight);

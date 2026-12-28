@@ -2194,6 +2194,40 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         pending.stdin.close.assert_called_once_with()
 
+    async def test_verified_lease_expiry_keeps_draft_and_allows_only_explicit_apply(self):
+        for phase in ('preview','applying','closing'):
+            with self.subTest(phase=phase):
+                editor = GradientEditor(None)
+                editor.hwnd, editor.phase, editor.live = 1, phase, True
+                editor.cancel_requested = phase == 'closing'
+                editor.preview = Mock()
+                editor.send = AsyncMock()
+                editor.draft = deepcopy(BASE)
+                editor.draft['fill']['angle'] = 73.82
+                original = deepcopy(editor.draft)
+                result = dict(verified=True,cancelled=True,preview=dict(reason='lease-expired'))
+                with self.assertRaisesRegex(RuntimeError,'恢复待核对'):
+                    await editor.finished({'result':json.dumps(result)})
+                self.assertEqual(editor.phase,phase)
+                self.assertFalse(editor.retry_apply)
+                await editor.finished({'result':json.dumps(dict(result,rollback_verified=True))})
+                self.assertEqual(editor.draft,original)
+                if phase == 'closing':
+                    self.assertEqual(editor.phase,'closed')
+                    self.assertFalse(editor.retry_apply)
+                    continue
+                self.assertEqual(editor.phase,'editing')
+                self.assertTrue(editor.refresh_revision)
+                self.assertFalse(editor.live)
+                self.assertIn('未应用',editor.message)
+                await editor.send_state()
+                self.assertNotIn('retry_apply',editor.send.call_args.args[0])
+                editor.preview = None
+                await editor.send_state()
+                self.assertEqual(editor.send.call_args.args[0].get('retry_apply',False),phase=='applying')
+                await editor.send_state()
+                self.assertNotIn('retry_apply',editor.send.call_args.args[0])
+
     async def test_focus_loss_keeps_window_after_verified_rollback(self):
         editor=GradientEditor(None)
         editor.hwnd=1

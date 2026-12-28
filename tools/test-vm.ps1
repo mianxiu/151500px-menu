@@ -135,7 +135,7 @@ function Stop-TestVm($vm, [int]$GraceSeconds = 30) {
             throw 'Guest has active work. Verify it and exit normally before shutdown.'
         }
         # A retired, windowless MenuHost can remain blocked in a driver after
-        # its pipe closed. Only allow normal guest shutdown with proof of EOF.
+        # its pipe closed. A standalone self-test has no parent service pipe.
         foreach ($proc in @(Get-Process '151500px-menu' -ErrorAction SilentlyContinue)) {
             $child = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)"
             $data = 'C:\Users\PSQA\AppData\Local\151500px-menu'
@@ -145,12 +145,37 @@ function Stop-TestVm($vm, [int]$GraceSeconds = 30) {
             # Find this process's marker even after it leaves the recent tail.
             $proof = Select-String -LiteralPath "$data\service.log" -Encoding UTF8 -SimpleMatch -Pattern $eof |
                 Where-Object { $_.Line -ge $stamp -and $_.Line.EndsWith($eof) } | Select-Object -First 1
+            $retiredMenu = $proof -and $child.CommandLine -match " --menu-host --parent $($child.ParentProcessId) "
+            # Check the exact test-only invocation and OS exit status. A
+            # timeout or just one thread is not evidence of an exited test.
+            $retiredTest = $false
+            if ($child.CommandLine -cmatch '^"C:\\PS-QA\\app\\151500px-menu\\151500px-menu\.exe" --menu-host --self-test( --self-test-origin -?\d+ -?\d+)?\s*$' -and $proc.HasExited) {
+                # Windows PowerShell can expose a null ExitCode when it didn't
+                # launch the child. Query the kernel's status without waiting.
+                if (-not ('MenuTestExit' -as [type])) {
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class MenuTestExit {
+    [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr OpenProcess(uint flags,bool inherit,uint id);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process,out uint code);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static uint Read(uint id){
+        IntPtr p=OpenProcess(0x1000,false,id);
+        if(p==IntPtr.Zero)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        try{uint code; if(!GetExitCodeProcess(p,out code))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());return code;}
+        finally{CloseHandle(p);}
+    }
+}
+"@
+                }
+                $retiredTest = [MenuTestExit]::Read($proc.Id) -in 0,1
+            }
             if ($proc.Path -ne 'C:\PS-QA\app\151500px-menu\151500px-menu.exe' -or
                 $proc.SessionId -ne 1 -or $proc.MainWindowHandle -ne [IntPtr]::Zero -or $child.ThreadCount -ne 1 -or
-                $child.CommandLine -notmatch " --menu-host --parent $($child.ParentProcessId) " -or
                 (Get-Process -Id $child.ParentProcessId -ErrorAction SilentlyContinue) -or
                 (Get-ChildItem -LiteralPath $data -Filter '*pending*.json' -File) -or
-                -not $proof) {
+                -not ($retiredMenu -or $retiredTest)) {
                 throw "Guest backend or component $($proc.Id) is still active."
             }
         }

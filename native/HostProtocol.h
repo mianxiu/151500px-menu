@@ -445,6 +445,7 @@ static void accept(const Json& event) {
             if(action=="convertSmartObject")taskName="转换为智能对象";
             if(action=="renameLayer")taskName="重命名图层";
             if(action=="dimension.apply")taskName="写入尺寸标注图层组";
+            if(action=="arrange.apply")taskName="生成混合与阵列";
             notice.clear();interactionError.clear();taskError.clear();taskRecovery.clear();taskFailed=false;taskHasResult=false;completionStarted=0;
         }
         updateBusy(event.value("busy",false),event.value("queue_ready",false),event.value("queue_count",0));

@@ -76,6 +76,8 @@ R"JSX((function(deadline){
         var descriptor=new ActionDescriptor(), command=s('pasteEffects');
         if(clock()>deadline || !identity())return 'expired';
         started=clock();
+        // Reading targetLayersIDs in identity() may itself stall the host.
+        if(started>deadline)return 'expired';
         attempted=true;
         executeAction(command,descriptor,DialogModes.NO);
         elapsed=clock()-started;

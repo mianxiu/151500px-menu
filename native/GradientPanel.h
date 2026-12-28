@@ -592,7 +592,13 @@ struct GradientPanel {
     }
     void receive(const Json& state){
         phase=state.at("phase").get<std::string>();message=state.value("message","");
+        const bool wasLive=live;
         live=state.value("live",live);
+        if(phase=="editing" && !live && !dismissRequested){
+            const bool retry=state.value("retry_apply",false);
+            if(retry)terminal=pending=false;
+            if((wasLive || retry) && !message.empty())showNotice(message);
+        }
         if(state.value("ack",false))pending=false;
         if(phase=="error")terminal=dismissRequested=false;
     }
@@ -2056,6 +2062,7 @@ struct GradientPanel {
             const auto hint=phase=="error"?message.c_str():fitArmed?"拖线拟合渐变 · Esc 取消":
                 GradientNavigation::sampling(window)?"点击画布取色 · Esc 取消":
                 viewBlocked?"等待 Photoshop 更新画布位置":GetTickCount64()<noticeUntil?noticeText.c_str():
+                !live?"草稿模式 · Enter 应用到 Photoshop · Esc 取消":
                 !handleHint.empty()?handleHint.c_str():"空格平移 · Z 缩放 · R 旋转 · Enter 应用 · Esc 取消";
             {
                 MenuTextStyle secondary(MenuTextRole::Secondary);

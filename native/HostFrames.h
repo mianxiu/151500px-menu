@@ -315,7 +315,9 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 testedActions.pop_back();holdFinished=false;pieReady=true;
                 shownPresets={{"test-preset","剪贴板","690 × 929 px","72 ppi · RGB"}};
                 recentReady=true;
-                for(int i=1;i<9;++i)shownPresets.push_back({"test-"+std::to_string(i),"自定",i%2?"181.42 × 181.42 px":"64 × 32 px","72 ppi · RGB"});
+                // Exercise genuinely distinct widths even when a fallback font
+                // fits short dimensions into the minimum column width.
+                for(int i=1;i<9;++i)shownPresets.push_back({"test-"+std::to_string(i),"自定",i%2?"123456.78 × 234567.89 px":"64 × 32 px","72 ppi · RGB"});
                 // Clipboard above the ring, eight presets in two columns and four rows.
                 const auto previousLabelRows=labelRows;
                 const auto previousHoldRows=holdRows;

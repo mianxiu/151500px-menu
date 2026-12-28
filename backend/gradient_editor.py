@@ -310,6 +310,7 @@ class GradientEditor:
         self.initial_preview_attempted = False
         self.resume_preview_after_view = False
         self.cancel_requested = False
+        self.retry_apply = False
         self.overlay_tool = None
         self.baseline = None
         self.revision = None
@@ -368,7 +369,11 @@ class GradientEditor:
             except SharedMapTransportError:
                 logging.warning('Shared Gradient Map state was not confirmed', exc_info=True)
             return
+        retry = self.retry_apply and self.phase == 'editing' and self.preview is None
+        if retry:
+            self.retry_apply = False
         await self.send({'type':'gradient.state','phase':self.phase,'message':self.message,'ack':ack,
+                         **({'retry_apply':True} if retry else {}),
                          'live':self.live,'live_view':bool(getattr(self.preview,'view_ready',False)),
                          'pause_rotation':getattr(self.preview,'pause_rotation',False) is True and bool(self.overlay_tool),
                          **self.map_tags()})
@@ -1575,6 +1580,7 @@ class GradientEditor:
                 self.initial_preview_attempted = False
                 self.resume_preview_after_view = False
                 self.cancel_requested = False
+                self.retry_apply = False
                 self.overlay_tool = None
                 self.tint = '' if map_edit else getattr(desktop,'settings',{}).get('gradient_layer_tint','')
                 self.title = ' · '.join(str(shape.get(key, ''))[:256] for key in ('document_name', 'layer_name'))
@@ -1963,11 +1969,22 @@ class GradientEditor:
         if proof.get('cancelled'):
             if proof.get('rollback_verified') is not True:
                 raise RuntimeError('原渐变恢复待核对，草稿已保留')
-            ready=(proof.get('preview') or {}).get('native_rotate_ready')
+            stats = proof.get('preview') or {}
+            ready=stats.get('native_rotate_ready')
             if (type(ready) is int and self.preview and self.preview.rotation_exit and
                     ready==self.preview.rotation_exit['gesture']):
                 self.preview.rotation_ready=ready
-            self.finish_cancelled(restored=True)
+            if (stats.get('reason') == 'lease-expired' and self.hwnd and not self.cancel_requested
+                    and self.phase in ('preview', 'applying')):
+                # The terminal packet may have crossed the rollback receipt.
+                # Keep the draft but never issue a replacement write on expiry.
+                self.retry_apply = self.phase == 'applying'
+                self.live = False
+                self.refresh_revision = True
+                self.phase = 'editing'
+                self.message = '预览超时，已恢复原渐变。草稿未应用，请重新点应用'
+            else:
+                self.finish_cancelled(restored=True)
         else:
             await asyncio.to_thread(self.path.unlink, missing_ok=True)
             self.phase = 'closed'

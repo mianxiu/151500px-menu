@@ -173,7 +173,7 @@ class MenuToolsTests(unittest.IsolatedAsyncioTestCase):
              patch('backend.menu_tools.text_canvas.read_reference',return_value=(Mock(),{'history':34,'reference':True})) as reference:
             result=await self.tools.request(self.request('text.canvas',args={'revision':'r','background':True}))
             self.assertEqual(result,{'history':34,'reference':True,'revision':'r'})
-            reference.assert_called_once_with(self.app.bridge,saved)
+            reference.assert_called_once_with(self.app.bridge,saved,dimension=False,exclude_group_id=0)
         self.assertIs(self.tools.text.snapshot,saved)
 
     async def test_standalone_table_reference_fallback_to_generator_and_stale_guard(self):
@@ -279,6 +279,31 @@ class MenuToolsTests(unittest.IsolatedAsyncioTestCase):
 
     def request(self,action='layers.search',request=1,epoch=7,args=None):
         return {'menu_epoch':epoch,'params':{'request':request,'action':action,'args':args or {}}}
+
+    async def test_arrangement_menu_owns_the_preview_and_rechecks_before_write(self):
+        from tests.test_arrangement import source
+        target={'session':'s','document_id':2,'active_layer_id':11,'layer_ids':[11]}
+        observed=dict(target=target,revision='s-arr-1',layers=[source(11)])
+        read=Mock(return_value=dict(session='s',arrangement=observed))
+        async def write(current,payload,before_dispatch):
+            self.assertEqual(current,target)
+            self.assertEqual([item['x'] for item in payload['items']],[5,10])
+            await before_dispatch(current)
+            return {'task_id':'t'}
+        self.app.bridge=SimpleNamespace(transport=SimpleNamespace(call=read),execute_arrangement=AsyncMock(side_effect=write))
+        self.assertIn('error',await self.tools.request(self.request('arrange.read')))
+        await self.tools.open({'params':{'mode':'arrange'},'menu_epoch':7})
+        self.assertIn('error',await self.tools.request(self.request('layers.search')))
+        self.assertEqual((await self.tools.request(self.request('arrange.read',2)))['target'],target)
+        args={'revision':'s-arr-1','params':dict(mode='line',step=[5,0],count=2)}
+        self.assertEqual(len((await self.tools.request(self.request('arrange.plan',3,args=args)))['items']),2)
+        self.assertIn('error',await self.tools.request(self.request('arrange.apply',4,epoch=6,args=args)))
+        self.app.bridge.execute_arrangement.assert_not_awaited()
+        result=await self.tools.request(self.request('arrange.apply',5,args=args))
+        self.assertEqual(result['task_id'],'t')
+        self.assertIn('error',await self.tools.request(self.request('arrange.apply',6,args=args)))
+        self.app.bridge.execute_arrangement.assert_awaited_once()
+        read.assert_called_once_with('inspect',arrangement_inspect=True)
 
     async def test_direct_write_routes_through_the_same_fresh_menu_guard(self):
         async def write(args,menu_guard):
