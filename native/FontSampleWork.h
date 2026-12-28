@@ -214,7 +214,13 @@ public:
     }
 };
 
-inline FontSampleWork& fontSampleWork(){
-    static FontSampleWork worker;
+inline std::optional<FontSampleWork>& fontSampleOwner(){
+    static std::optional<FontSampleWork> worker;
     return worker;
+}
+
+inline FontSampleWork& fontSampleWork(){
+    auto& worker=fontSampleOwner();
+    if(!worker)worker.emplace();
+    return *worker;
 }

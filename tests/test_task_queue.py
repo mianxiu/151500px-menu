@@ -1,7 +1,9 @@
 import asyncio,threading,unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 from backend.photoshop_bridge import PhotoshopBridge
-from backend.tasks import TaskCancelled
+from backend.tasks import TaskCancelled, TaskStore
 
 class QueueTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -67,17 +69,127 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_result_rejects_new_and_cancels_existing_queue(self):
         self.bridge.operation_timeout=.03
         first=await self.start();second=await self.queue()
+        tail=self.bridge._queue[0]
         with self.assertRaises(RuntimeError):await first
         with self.assertRaisesRegex(RuntimeError,'结果未知'):await self.bridge.execute('color',enqueue=True)
         self.release.set()
         with self.assertRaisesRegex(TaskCancelled,'超时'):await second
         self.assertEqual(self.writes,['color'])
+        row=self.bridge.tasks.get(tail)
+        self.assertTrue(row['predecessor_wait_error'])
+        self.assertEqual(row['predecessor_issue']['reason'],self.bridge.tasks.get(row['predecessor_id'])['wait_error'])
+        self.assertEqual(row['completed_step_count'],1)
+
+    async def test_failure_reason_survives_history_rollover_and_restart(self):
+        with TemporaryDirectory() as directory:
+            path=Path(directory)/'tasks.json'
+            await self.bridge.tasks.close()
+            store=self.bridge.tasks=TaskStore(limit=2,path=path)
+            try:
+                failed=store.create('color','标色',target=self.target)
+                store.update(failed,'failed',error='选区已变更')
+                tail=store.create('moveToTop','置顶',state='queued')
+                self.bridge._record_dependency(tail,store.get(failed))
+                store.update(tail,'cancelled')
+                store.update(store.create('color','标色'),'cancelled')
+            finally:
+                await store.close()
+            restored=self.bridge.tasks=TaskStore(limit=2,path=path)
+            try:
+                self.assertNotIn(failed,restored.records)
+                row=restored.get(tail)
+                self.assertEqual(row['predecessor_id'],failed)
+                self.assertEqual(row['predecessor_issue']['reason'],'选区已变更')
+                self.assertNotIn('target',row['predecessor_issue'])
+                self.assertTrue(row['restored'])
+                self.assertFalse(self.writes)
+            finally:
+                await restored.close()
     async def test_fifo_order_for_multiple_live_requests(self):
         first=await self.start();second=await self.queue()
         third=asyncio.create_task(self.bridge.execute('moveToBottom',enqueue=True));self.pending.append(third)
         while len(self.bridge._queue)<2:await asyncio.sleep(.001)
         self.release.set();await asyncio.gather(first,second,third)
         self.assertEqual(self.writes,['color','moveToTop','moveToBottom'])
+        record=self.bridge.tasks.get(third.result()['task_id'])
+        self.assertEqual(record['bound_to_task_id'],first.result()['task_id'])
+        self.assertEqual(record['predecessor_id'],second.result()['task_id'])
+        self.assertEqual(record['completed_step_count'],2)
+        self.assertEqual([s['action'] for s in record['completed_steps']],['color','moveToTop'])
+        self.assertTrue(all(s['message'] for s in record['completed_steps']))
+        self.assertNotIn('predecessor_issue',record)
+
+    async def test_failed_middle_step_stops_tail_and_keeps_prior_operations(self):
+        first=await self.start()
+        second=await self.queue()
+        third=asyncio.create_task(self.bridge.execute('moveToBottom',enqueue=True));self.pending.append(third)
+        while len(self.bridge._queue)<2:await asyncio.sleep(.001)
+        middle,tail=self.bridge._queue
+        self.bridge._execute=Mock(side_effect=RuntimeError('second step failed'))
+        self.release.set()
+        await first
+        with self.assertRaisesRegex(RuntimeError,'second step failed'):await second
+        with self.assertRaises(TaskCancelled):await third
+        self.bridge._execute.assert_called_once_with('moveToTop')
+        record=self.bridge.tasks.get(tail)
+        self.assertEqual((record['predecessor_id'],record['predecessor_state']),(middle,'failed'))
+        self.assertEqual(record['completed_step_count'],1)
+        self.assertEqual(record['completed_steps'][0]['id'],first.result()['task_id'])
+        self.assertEqual(self.bridge.tasks.get(middle)['error'],'second step failed')
+        self.assertEqual(record['predecessor_issue'],{
+            'label':self.bridge.tasks.get(middle)['label'], 'state_label':'失败',
+            'elapsed_ms':self.bridge.tasks.get(middle)['elapsed_ms'], 'reason':'second step failed'})
+        self.assertNotIn('开始重新核验固定目标',self.bridge.tasks.get(middle).get('message',''))
+
+    async def test_confirmed_style_cancellation_is_not_success_for_followers(self):
+        def edit(action):
+            self.started.set();self.release.wait(3)
+            return '{"cancelled":true}'
+        self.bridge._execute=Mock(side_effect=edit)
+        first=asyncio.create_task(self.bridge.execute('editStyle',enqueue=True));self.pending.append(first)
+        while not self.started.is_set() and not first.done():await asyncio.sleep(.001)
+        second=await self.queue()
+        tail=self.bridge._queue[0]
+        self.release.set()
+        await first
+        with self.assertRaisesRegex(TaskCancelled,'已取消'):await second
+        self.bridge._execute.assert_called_once_with('editStyle')
+        record=self.bridge.tasks.get(tail)
+        self.assertTrue(record['predecessor_cancelled'])
+        self.assertEqual(record['completed_steps'],[])
+        self.assertEqual(record['predecessor_issue']['state_label'],'已取消')
+
+    async def test_restart_preserves_exact_dependency_after_queued_cancellation(self):
+        with TemporaryDirectory() as directory:
+            path=Path(directory)/'tasks.json'
+            old_store=self.bridge.tasks
+            self.bridge.tasks=TaskStore(path=path)
+            try:
+                first=await self.start()
+                second=await self.queue()
+                cancelled=self.bridge._queue[0]
+                third=asyncio.create_task(self.bridge.execute('moveToBottom',enqueue=True))
+                self.pending.append(third)
+                while len(self.bridge._queue)<2 and not third.done():await asyncio.sleep(.001)
+                self.bridge.request_cancel(cancelled)
+                with self.assertRaises(TaskCancelled):await second
+                self.release.set()
+                await asyncio.gather(first,third)
+            finally:
+                self.release.set()
+                await self.bridge.tasks.close()
+                self.bridge.tasks=old_store
+            restored=TaskStore(path=path)
+            try:
+                tail=restored.get(third.result()['task_id'])
+                self.assertTrue(tail['restored'])
+                self.assertEqual(tail['predecessor_id'],first.result()['task_id'])
+                self.assertEqual([s['id'] for s in tail['completed_steps']],[first.result()['task_id']])
+                self.assertEqual(restored.get(cancelled)['state'],'cancelled')
+                self.assertEqual(self.writes,['color','moveToBottom'])
+                with self.assertRaises(ValueError):restored.update(tail['id'],'running')
+            finally:
+                await restored.close()
     async def test_cancelled_running_wait_does_not_resume_queued_mutations(self):
         first=await self.start();second=await self.queue()
         first.cancel()

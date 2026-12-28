@@ -295,7 +295,8 @@ struct GradientCanvasPanel {
             lastPaintRevision=0;
         view=updated;
     }
-    ~GradientCanvasPanel(){
+    ~GradientCanvasPanel(){shutdown();}
+    void shutdown(){
         if(eyedropper)DestroyCursor(eyedropper);
         if(editor && hit && GetPropW(editor,GradientNavigation::hitProperty)==hit)
             RemovePropW(editor,GradientNavigation::hitProperty);
@@ -303,6 +304,9 @@ struct GradientCanvasPanel {
         if(surfaceBitmap){SelectObject(surfaceDC,oldBitmap);DeleteObject(surfaceBitmap);}
         if(surfaceDC)DeleteDC(surfaceDC);
         if(graphics)Gdiplus::GdiplusShutdown(graphics);
+        hit=visual=editor=nullptr;eyedropper=nullptr;
+        surfaceBitmap=nullptr;surfaceDC=nullptr;oldBitmap=nullptr;surfaceBits=nullptr;
+        surfaceCapacity={};graphics=0;
     }
     bool prepareSurface(int width,int height){
         if(!surfaceDC)surfaceDC=CreateCompatibleDC(nullptr);

@@ -305,7 +305,7 @@ class MenuTools:
             return {'message':'操作进行中'}
         self.pending=True
         action,params=value['action'],value['args']
-        read_trace=action in ('text.read','text.canvas')
+        read_trace=action in ('text.read','text.canvas','dimension.read')
         started=time.monotonic()
         stage='guard'
         try:
@@ -335,10 +335,8 @@ class MenuTools:
                     result['canvas_available']=bool(canvas or result.get('canvas_reference_available'))
                 else:
                     result['canvas_available']=bool(result.get('canvas_reference_available'))
-                document_view=await self._read_document_view(result['target'])
-                if document_view is not None:
-                    await guard()
-                    result['document_view']=document_view
+                # DimensionPanel opens fitted to its own viewport. Waiting for
+                # a second gradient-view inspection used to block its first frame.
             elif action=='dimension.apply':
                 result=await self.dimension.apply(params,menu_guard=guard)
             elif action=='dimension.preset.save':

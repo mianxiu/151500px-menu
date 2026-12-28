@@ -110,6 +110,7 @@ function fixture(historyIds=[88,89,90]) {
     assert.ok(suspended);
     const originalEffects=native.layerEffects;
     events.push('set');native.layerEffects=clone(d.to);
+    flags.afterSet?.(d.to,native.layerEffects);
     if(flags.roundOverlayOpacity)for(const item of native.layerEffects.gradientFillMulti)
       item.opacity._value=Math.round(item.opacity._value);
     if(flags.readShadow)flags.readShadow(native.layerEffects.dropShadow);
@@ -174,8 +175,10 @@ function fixture(historyIds=[88,89,90]) {
       target,expires_at_ms:Date.now()+5000,effect_gradient:{revision:observed.revision,gradient},...options},io)};
 }
 
-async function verifyDurableReceipt(rollbackLost,live=false) {
+async function verifyDurableReceipt(rollbackLost,live=false,route='folder') {
   const f=fixture(),files=new Map(),phases=[],progress=[],frames=[];
+  const creates=new Map();
+  let pathReads=0,entryReads=0,statusAttempts=0,readPacket;
   f.flags.shadowsChanged=!live;
   if(live)f.ps.core.redrawDocument=async()=>{};
   f.native().layerEffects.dropShadow={_obj:'dropShadow',color:{...color(17),red:17.125},
@@ -188,12 +191,19 @@ async function verifyDurableReceipt(rollbackLost,live=false) {
   const manifest=JSON.stringify(require('../uxp/offline-probe/manifest.json'));
   const token='mock-grfl-mailbox';
   const folder={
-    createFile:async name=>({write:async text=>{
-      files.set(name,text);
-      if(name.startsWith('result-'))phases.push(JSON.parse(text).phase);
-      if(name.startsWith('preview-progress-'))progress.push(JSON.parse(text));
-      if(name.startsWith('mask-preview-status-'))frames.push(JSON.parse(text));
-    }}),
+    createFile:async name=>{
+      creates.set(name,(creates.get(name)||0)+1);
+      return {write:async text=>{
+        if(name.startsWith('mask-preview-status-')){
+          statusAttempts++;
+          if(route==='lost' && statusAttempts===2)throw Error('Frame receipt unavailable');
+          frames.push(JSON.parse(text));
+        }
+        files.set(name,text);
+        if(name.startsWith('result-'))phases.push(JSON.parse(text).phase);
+        if(name.startsWith('preview-progress-'))progress.push(JSON.parse(text));
+      }};
+    },
     getEntry:async name=>{
       if(!files.has(name))throw Error('Missing mock entry');
       return {read:async()=>files.get(name)};
@@ -207,6 +217,14 @@ async function verifyDurableReceipt(rollbackLost,live=false) {
     require:name=>{
       if(name==='photoshop')return f.ps;
       if(name==='uxp')return uxp;
+      if(name==='fs' && live && route!=='folder')return {readFile:async(path,options)=>{
+        if(path==='plugin-data:/probe-request.json')return files.get('probe-request.json');
+        pathReads++;
+        assert.equal(path,'plugin-data:/mask-preview-'+'2'.repeat(32)+'.json');
+        assert.equal(options.encoding,'utf-8');
+        if(route==='fallback' && pathReads===2)throw Error('Host cannot open replaced path');
+        return readPacket();
+      }};
       if(name==='./labels.js')return createLabels;
       assert.equal(name,'./probe-config.js');
       return token;
@@ -231,17 +249,33 @@ async function verifyDurableReceipt(rollbackLost,live=false) {
     const paint={revision,fill:gradient,stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
     const oldRead=folder.getEntry;
     let seq=0;
-    folder.getEntry=async name=>{
-      if(name!=='mask-preview-'+id+'.json')return oldRead(name);
+    readPacket=()=>{
       if(++seq>5)throw Error('unexpected preview read');
       if(seq===3)now+=150; // A slow edit must still publish progress.
       const fill=clone(gradient);
       fill.options.angle=30+seq;
       const packet={id,session,token,seq,phase:seq===5?'cancel':'preview',lease_until_ms:now+4000,
         paint:{...paint,fill,effect_stack:[{...inspection.effect_gradient.stack[0],gradient:fill}]}};
-      return {read:async()=>JSON.stringify(packet)};
+      return JSON.stringify(packet);
+    };
+    folder.getEntry=async name=>{
+      if(name!=='mask-preview-'+id+'.json')return oldRead(name);
+      entryReads++;
+      return {read:async()=>readPacket()};
     };
     const result=await submit({id,operation:'set_label',command:'shape.preview',target,paint,effect_stack_v1:true,effect_index:0});
+    assert.equal(creates.get('mask-preview-status-'+id+'.json'),1);
+    assert.equal(creates.get('preview-progress-'+id+'.json'),1);
+    if(route==='lost'){
+      assert.equal(result.phase,'failed');
+      assert.match(result.error,/Frame receipt unavailable/);
+      assert.equal(statusAttempts,2);
+      assert.deepEqual(frames.map(x=>x.seq),[1]);
+      assert.deepEqual(f.events,['suspend','set','set','rollback']);
+      assert.deepEqual(f.native(),before);
+      return;
+    }
+    assert.deepEqual([pathReads,entryReads],route==='folder'?[0,5]:route==='fallback'?[2,4]:[5,0]);
     assert.equal(result.phase,'completed',result.error);
     assert.ok(result.result.rollback_verified && result.result.cancelled);
     assert.deepEqual(f.native(),before);
@@ -347,7 +381,142 @@ async function verifyContinuousDrag(count,compat=false) {
   assert.deepEqual(f.native(),initial);
 }
 
+async function verifyInterruptedDrag(change,compat) {
+  const f=fixture(),fx=f.native().layerEffects;
+  fx.gradientFillMulti=Array.from({length:5},(_,i)=>{
+    const item=clone(fx.gradientFill);
+    item.gradient.name='source '+i;
+    item.angle._value=10+i;
+    return item;
+  });
+  delete fx.gradientFill;
+  const initial=clone(f.native());
+  f.flags.compat=compat;
+  f.ps.core.redrawDocument=async()=>{};
+  const obs=await f.labels.observeEffectGradient(f.target,true);
+  const paint={revision:obs.revision,fill:obs.gradient,stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
+  const key={id:'interrupted',session:'test',token:'tok'};
+  const stack=obs.stack.map(row=>({...row,gradient:clone(obs.overlays[row.source])}));
+  let sent=0,seen=0;
+  await assert.rejects(f.labels.setLabel({...key,command:'shape.preview',target:f.target,
+    expires_at_ms:Date.now()+5000,paint,effect_index:0,effect_stack_v1:true},{
+    read:async()=>{
+      // Keep dragging after losing the original target. There is no commit
+      // packet to catch a stale target on behalf of the preview path.
+      const seq=++sent;
+      assert.ok(seq<=11);
+      const item=stack[(seq-1)%stack.length];
+      item.gradient.options.angle=20+seq;
+      item.opacity=93-seq;
+      item.mode=seq%2?'linearBurn':'multiply';
+      return {...key,seq,phase:'preview',lease_until_ms:Date.now()+4000,
+        paint:clone({...paint,fill:stack[0].gradient,effect_stack:stack})};
+    },
+    applied:async receipt=>{
+      assert.equal(receipt.seq,++seen);
+      assert.equal(receipt.redraw_completed,true);
+      const current=f.native().layerEffects;
+      assert.deepEqual(current.dropShadow,initial.layerEffects.dropShadow);
+      assert.equal(current.gradientFillMulti.length,5);
+      current.gradientFillMulti.forEach((entry,i)=>{
+        assert.equal(entry.angle._value,stack[i].gradient.options.angle);
+        assert.equal(entry.opacity._value,stack[i].opacity);
+        assert.equal(entry.mode._value,stack[i].mode);
+      });
+      if(seen===10){
+        if(change==='document')f.app.activeDocument={...f.doc,id:19};
+        else f.doc.activeLayers=[f.sibling];
+      }
+    }
+  }),/Preview target changed/);
+  assert.equal(sent,11);
+  assert.equal(seen,10);
+  assert.deepEqual(f.events,['suspend',...Array(10).fill('set'),'rollback']);
+  assert.deepEqual(f.native(),initial);
+}
+
+async function verifyIndependentStackFrames(compat,scenario) {
+  const f=fixture(),fx=f.native().layerEffects;
+  fx.gradientFillMulti=Array.from({length:5},(_,i)=>{
+    const item=clone(fx.gradientFill);
+    item.gradient.name='Untouched '+i;
+    item.gradient.colors=Array.from({length:25},(_,j)=>stop(Math.round(j*4096/24),j+i));
+    return item;
+  });
+  delete fx.gradientFill;
+  f.flags.compat=compat;
+  f.ps.core.redrawDocument=async()=>{};
+  const initial=clone(f.native());
+  const obs=await f.labels.observeEffectGradient(f.target,true,true,true);
+  const stack=clone(obs.stack);
+  // The last row is not edited. A native API may retain or normalize its
+  // command object. No reference to that object may reach another frame.
+  for(let i=0;i<4;i++)stack[i].gradient=clone(obs.overlays[i]);
+  const paint={revision:obs.revision,fill:obs.gradient,stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
+  const key={id:'multi-preview',session:'test',token:'tok'};
+  let sent=0,seen=0;
+  f.flags.afterSet=(command,result)=>{
+    command.gradientFillMulti.at(-1).gradient.name='Mutated by host';
+    command.gradientFillMulti[0].gradient.colors[9].color.red=240;
+    if(seen===2 && scenario==='readback')result.gradientFillMulti[1].gradient.colors[9].color.red=242;
+  };
+  const preview=f.labels.setLabel({...key,command:'shape.preview',target:f.target,
+    expires_at_ms:Date.now()+5000,paint,effect_index:0,effect_stack_v1:true},{
+    read:async()=>{
+      const seq=++sent;
+      if(seq===2){
+        stack[3].gradient.options.angle=-0.48;
+        stack[3].opacity=92;
+        stack[1].mode='linearBurn';
+      }
+      if(seq===3){
+        if(scenario==='invalid')stack[2].gradient.stops[12].rgb[1]=256;
+        // A fresh get may change the insertion order of the host fields.
+        const fx=f.native().layerEffects;
+        fx.gradientFillMulti[3]=Object.fromEntries(Object.entries(fx.gradientFillMulti[3]).reverse());
+        if(scenario==='external')f.native().layerEffects.gradientFillMulti[3].gradient.colors[24].color.red++;
+        stack[2].gradient.stops[8].rgb[2]=215;
+        stack[0].name='改名';
+      }
+      if(seq===4)[stack[0],stack[3]]=[stack[3],stack[0]];
+      if(seq===5)stack[0].gradient.options.angle=0.25;
+      if(seq===1)stack[0].gradient.options.angle=42;
+      return {...key,seq,phase:seq===6?'cancel':'preview',lease_until_ms:Date.now()+4000,
+        paint:{...paint,fill:stack[0].gradient,effect_stack:stack}};
+    },
+    applied:async receipt=>{
+      assert.equal(receipt.seq,++seen);
+      const actual=f.native().layerEffects.gradientFillMulti;
+      assert.deepEqual(actual[4],initial.layerEffects.gradientFillMulti[4]);
+      for(let i=0;i<4;i++){
+        const row=stack[i];
+        assert.equal(actual[i].gradient.name,row.name??('Untouched '+row.source));
+        assert.equal(actual[i].angle._value,row.gradient.options.angle);
+        assert.equal(actual[i].opacity._value,row.opacity);
+        assert.equal(actual[i].mode._value,row.mode);
+        assert.equal(actual[i].gradient.colors[9].color.red,9+row.source);
+        assert.equal(actual[i].gradient.colors[8].color.blue,row.gradient.stops[8].rgb[2]);
+      }
+    }
+  });
+  if(scenario==='ok'){
+    const result=await preview;
+    assert.ok(result.cancelled && result.rollback_verified);
+    assert.equal(seen,5);
+  }else{
+    await assert.rejects(preview,scenario==='external'?/预览期间叠加渐变已改变/:
+      scenario==='readback'?/读回不符/:/Invalid gradient stops/);
+    assert.equal(seen,2);
+  }
+  assert.deepEqual(f.events,['suspend',...Array(seen+(scenario==='readback'?1:0)).fill('set'),'rollback']);
+  assert.deepEqual(f.native(),initial);
+}
+
 async function main() {
+  for(const compat of [false,true])for(const scenario of ['ok','invalid','readback','external'])
+    await verifyIndependentStackFrames(compat,scenario);
+  for(const compat of [false,true])for(const change of ['document','selection'])
+    await verifyInterruptedDrag(change,compat);
   for(const count of [1,5,12,32])await verifyContinuousDrag(count);
   await verifyContinuousDrag(5,true);
   {
@@ -1111,7 +1280,7 @@ async function main() {
   console.log('UXP gradient overlay fixed target, protected style, single history and rollback passed');
 }
 main().then(async()=>{
-  await verifyDurableReceipt(false,true);
+  for(const route of ['folder','path','fallback','lost'])await verifyDurableReceipt(false,true,route);
   await verifyDurableReceipt(false);
   await verifyDurableReceipt(true);
   console.log('UXP production overlay dispatcher preserves both durable failure diagnostics across a frozen host error');

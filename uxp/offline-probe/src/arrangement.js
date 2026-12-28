@@ -234,13 +234,26 @@ module.exports = function createArrangement(ps, session, captureSelection) {
     snapshot=null;
     const {target,wanted,before,layers,revision}=saved;
     const {items,params}=payload;
-    if(!params || !['line','grid','radial','path','blend'].includes(params.mode))throw Error('阵列模式无效');
+    if(!params || !['line','grid','radial','path','blend','repeat'].includes(params.mode))throw Error('阵列模式无效');
     validateItems(items,layers);
+    if(params.mode==='repeat' && (layers.length!==2 || params.morph || params.path || params.spacing ||
+        params.count!==items.length || items.some(item=>item.source!==layers[1].id)))
+      throw Error('续排只能从第二个样本继续复制');
     // Some hosts strip custom fields from errors crossing the modal boundary.
     let unresolved=false;
     try {return await ps.core.executeAsModal(async context=>{
       const doc=ps.app.activeDocument;
       let deadline=request.expires_at_ms;
+      let nextProgress=0;
+      function progress(done) {
+        if(items.length<8 || typeof context.reportProgress!=='function')return;
+        const now=Date.now();
+        if(done && done<items.length && now<nextProgress)return;
+        nextProgress=now+120;
+        // The final step still needs grouping, source checks and a verified commit.
+        context.reportProgress({value:done/(items.length+1),commandName:
+          done===items.length?'核对结果组与源图层':('生成副本 '+done+' / '+items.length)});
+      }
       function check(){
         if(!doc || ps.app.activeDocument?.id!==target.document_id || context.isCancelled ||
           !Number.isFinite(deadline) || Date.now()>deadline)throw Error('操作已取消、超时或切换文档');
@@ -256,6 +269,8 @@ module.exports = function createArrangement(ps, session, captureSelection) {
       check();
       // Only allow starting within the request lifetime. Bound work separately after entry.
       deadline=Date.now()+90000;
+      progress(0);
+      check();
       unresolved=true;
       const txn=await context.hostControl.suspendHistory({documentID:doc.id,name:params.mode==='blend'?'混合图层':'阵列复制'});
       const copies=[],created=new Set();
@@ -269,6 +284,7 @@ module.exports = function createArrangement(ps, session, captureSelection) {
           created.add(copy.id);
           copies.push(copy);
           await transform(doc,copy,layers[i],item,paths);
+          progress(copies.length);
         }
         check();
         const group=await doc.createLayerGroup({fromLayers:copies});

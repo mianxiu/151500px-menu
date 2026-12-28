@@ -30,6 +30,38 @@ BASE = {
 }
 
 class GradientEditorTests(unittest.TestCase):
+    def test_overlay_budget_matches_utf8_preview_and_commit(self):
+        from backend.mask_preview import MaskPreview
+        row=dict(source=0,mode='normal',opacity=100,enabled=True)
+        stack=OverlayStack([BASE['fill']],[row],names=['原始'])
+        request=dict(id='a'*32,session='s'*32,token='t'*64)
+        for count,stops in ((32,2),(5,26),(5,27)):
+            with self.subTest(count=count,stops=stops), tempfile.TemporaryDirectory() as folder:
+                draft=deepcopy(BASE)
+                draft['fill']['stops']=[
+                    dict(rgb=[11,22,33],location=round(i*4096/(stops-1)),midpoint=50,source='userStop')
+                    for i in range(stops)]
+                edits=[dict(row,name='高'*63+chr(0x4e00+i)) for i in range(count)]
+                for entry in edits[:5]:
+                    entry['gradient']=draft['fill']
+                if stops==27:
+                    with self.assertRaisesRegex(ValueError,'容量'):
+                        stack.validate(edits,0,draft,BASE)
+                    continue
+                rows,value=stack.validate(edits,0,draft,BASE)
+                preview=MaskPreview(1,value)
+                preview.effect_stack=rows
+                preview.bind(folder,request)
+                for phase in ('preview','commit'):
+                    if phase=='commit':
+                        self.assertTrue(preview.update(value,commit=True,effect_stack=rows))
+                        preview.publish()
+                    packet=(Path(folder)/('mask-preview-'+request['id']+'.json')).read_bytes()
+                    self.assertLessEqual(len(packet),16384)
+                    parsed=json.loads(packet)
+                    self.assertEqual(parsed['phase'],phase)
+                    self.assertEqual(parsed['paint']['effect_stack'],edits)
+
     def test_vector_fill_angle_matches_host_without_changing_source(self):
         editor=GradientEditor(SimpleNamespace())
         editor.base=deepcopy(BASE)

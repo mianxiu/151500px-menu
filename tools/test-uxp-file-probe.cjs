@@ -183,6 +183,20 @@ async function main() {
   assert.equal(writes.filter(x => x.name === 'probe-response.json').length, 1);
   await submit({id: 'two'});
   assert.equal(JSON.parse(files.get('probe-response.json')).id, 'two');
+  for(const [i,payload] of [{dimension_inspect:true},{dimension_canvas:{revision:'old',history:8}}].entries()){
+    const id=('ef'+i).padEnd(32,'b');
+    const expired={id,...payload,session:heartbeat.session,expires_at_ms:now-1};
+    await submit({...expired,session:'disconnected'});
+    assert.equal(JSON.parse(files.get('probe-response.json')).id,i===0?'two':'ef0'.padEnd(32,'b'));
+    await submit(expired);
+    const denied=JSON.parse(files.get('probe-response.json'));
+    assert.equal(denied.id,id);
+    assert.equal(denied.phase,'failed');
+    assert.equal(denied.not_executed,true);
+    assert.match(denied.error,/标注读取开始前已过期/);
+    await submit(expired);
+    assert.equal(writes.filter(x=>x.name==='probe-response.json' && x.value.id===id).length,1);
+  }
   selection={...selection,kind:'background',mask:1};now+=100;dirty();await tick();
   assert.equal(JSON.parse(files.get('layer-context.json')).mask,1);
   const count=writes.filter(w=>w.name==='layer-context.json').length;
@@ -411,14 +425,15 @@ async function main() {
 }
 async function capabilityMatrix() {
   const manifest=JSON.parse(fs.readFileSync('uxp/offline-probe/manifest.json','utf8'));
-  for(const [host,expected] of [['24.0',true],['24.0.0',true],['24.0.1',true],['24.0.1.112',true],
-    ['23.2.9',true],['23.3.0',true],['23.5.0',true],['23.5.bad',true],['24.1.0',true],['24.2.0',true],['25.0.0',true],['29.0.1',true],['24.0.bad',true],['',true]]) {
-    for(const official of [false,true]) for(const native of [false,true]) {
+  const versions=['24.0','24.0.0','24.0.1','24.0.1.112','23.2.9','23.3.0','23.3.1','23.5.0',
+    '23.5.bad','24.1.0','24.2.0','25.0.0','25.5.1','26.0.0','29.0.1','24.0.bad',''];
+  for(const host of versions) {
+    for(const official of [false,true]) for(const native of [false,true]) for(const modal of [false,true]) {
       const files=new Map();let options;
       const folder={createFile:async name=>({write:async text=>files.set(name,text)})};
       const app={documents:[],activeDocument:null};
       const unused=()=>{throw Error('unexpected host command at startup');};
-      const ps={app,core:{executeAsModal:unused,...(official?{redrawDocument:unused}:{})},
+      const ps={app,core:{...(modal?{executeAsModal:unused}:{}),...(official?{redrawDocument:unused}:{})},
         action:{addNotificationListener(){},...(native?{batchPlay:unused}:{})}};
       vm.runInNewContext(source,{module:{exports:{}},console,Date,setTimeout,clearTimeout,setInterval(){},
         require:name=>name==='photoshop'?ps:name==='uxp'?{host:{version:host},versions:{uxp:'6.3'},storage:{localFileSystem:{
@@ -426,7 +441,10 @@ async function capabilityMatrix() {
         }}}:name==='./labels.js'?((ps,session,settings)=>{options=settings;return {isolationID:()=>undefined,interfacePreferences:async()=>({}),selectionContext:()=>({}),selectionContextFresh:async()=>({})};}):'test-token'});
       await new Promise(resolve=>setImmediate(resolve));
       const heartbeat=JSON.parse(files.get('probe-last.json'));
-      const legacy=expected && !official;
+      const legacy=modal && !official;
+      assert.equal(options.gradientMapCommit,modal && native,host);
+      // The mock has no gradient-map handler even when the host API is present.
+      assert.equal(heartbeat.gradient_map_commit_available,false,host);
       assert.equal(options.legacyPreview,legacy,host);
       assert.equal(options.nativeGradientView,legacy && native,host);
       assert.equal(heartbeat.native_gradient_view_available,legacy && native,host);

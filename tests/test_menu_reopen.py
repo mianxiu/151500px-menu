@@ -318,7 +318,7 @@ class MenuFocusTests(unittest.TestCase):
         desktop.visible=True;desktop.menu_context_active={'id':'new','epoch':8}
         desktop._cancel_closed_menu_context();self.assertEqual(desktop.menu_context_canceller.call_count,1)
 
-    def test_closed_or_expired_menu_never_publishes_and_failure_never_retries(self):
+    def test_closed_or_expired_menu_never_publishes_and_read_retry_is_bounded(self):
         import time
         for visible,deadline in [(False,time.monotonic()+10),(True,time.monotonic()-1)]:
             desktop=Desktop('http://localhost',Mock());desktop.visible=visible;desktop.menu_epoch=7
@@ -326,11 +326,52 @@ class MenuFocusTests(unittest.TestCase):
             desktop.menu_context_requester=Mock();desktop._publish_menu_context()
             desktop.menu_context_requester.assert_not_called();self.assertIsNone(desktop.menu_context_pending)
         desktop.visible=True
-        desktop.menu_context_pending={'epoch':7,'unpublished':True,'deadline':time.monotonic()+10}
+        desktop.menu_context_pending={'epoch':7,'unpublished':True,'deadline':110}
         desktop.menu_context_requester=Mock(side_effect=PermissionError('read sharing'))
-        with self.assertLogs(level='ERROR'):desktop._publish_menu_context()
-        desktop._publish_menu_context();desktop.menu_context_requester.assert_called_once_with(7)
+        with patch('backend.desktop.time.monotonic',return_value=100):
+            with self.assertLogs(level='WARNING'):desktop._publish_menu_context()
+            self.assertEqual(desktop.menu_context_delivery['phase'],'retrying')
+            self.assertEqual(desktop.menu_context_pending['attempt'],1)
+            self.assertEqual(desktop.menu_context_pending['epoch'],7)
+            desktop._publish_menu_context()
+            desktop.menu_context_requester.assert_called_once_with(7)
+        with patch('backend.desktop.time.monotonic',return_value=100.26):
+            with self.assertLogs(level='WARNING'):desktop._publish_menu_context()
+            desktop._publish_menu_context()
+        self.assertEqual(desktop.menu_context_requester.call_count,2)
+        self.assertEqual(desktop.menu_context_delivery['phase'],'publish-failed')
         self.assertIsNone(desktop.menu_context_pending)
+
+    def test_pending_read_retry_cannot_reopen_a_menu_or_unlock_a_different_epoch(self):
+        for change in ('hide', 'reopen', 'shutdown', 'expire', 'ok'):
+            with self.subTest(change=change):
+                desktop=Desktop('http://localhost',Mock())
+                desktop.visible=True
+                desktop.menu_epoch=7
+                target={'session':'old','document_id':3,'layer_ids':[42]}
+                desktop.menu_context_pending={'epoch':7,'unpublished':True,'deadline':110,
+                                              'text_target':target,'canvas_read':True}
+                desktop.menu_context_requester=Mock(side_effect=[
+                    PermissionError('sharing'), {'id':'second','epoch':7,'deadline':120}])
+                with patch('backend.desktop.time.monotonic',return_value=100):
+                    with self.assertLogs(level='WARNING'):
+                        desktop._publish_menu_context()
+                if change=='hide':desktop.visible=False
+                if change=='reopen':desktop.menu_epoch=8
+                if change=='shutdown':desktop.stop.set()
+                with patch('backend.desktop.time.monotonic',return_value=107 if change=='expire' else 100.25):
+                    desktop._publish_menu_context()
+                    desktop._publish_menu_context()
+                if change=='ok':
+                    retry=desktop.menu_context_pending
+                    self.assertEqual(desktop.menu_context_requester.call_count,2)
+                    self.assertEqual((retry['id'],retry['attempt'],retry['deadline']),('second',1,106))
+                    self.assertEqual(retry['text_target'],target)
+                    self.assertTrue(retry['canvas_read'])
+                else:
+                    desktop.menu_context_requester.assert_called_once_with(7)
+                    self.assertIsNone(desktop.menu_context_pending)
+                    self.assertIsNone(desktop.menu_context_active)
 
     def test_hidden_owned_foreground_is_scoped_but_foreign_window_is_not(self):
         desktop = Desktop('http://localhost', lambda action:None)
@@ -471,6 +512,35 @@ class MenuFocusTests(unittest.TestCase):
         self.assertEqual(pie_bounds((0,0,1920,1080),(0,0,1920,1040),(960,520),1,home=True),(690,300,820,440))
         self.assertEqual(pie_bounds((0,0,1920,1080),(0,0,1920,1040),(1910,1030),1,home=True),(1100,600,820,440))
         self.assertEqual(pie_bounds((0,0,3840,2160),(0,0,3840,2080),(1920,1040),2,home=True),(1380,600,1640,880))
+
+    def test_edges_keep_original_invocation_separate_from_clamped_center(self):
+        # The physical press is also the native untouched-press exclusion.
+        # It must not be replaced with the adjusted drawing anchor.
+        for left,top,w,h in ((0,0,1920,1032),(-2560,-300,2560,1392),(1920,-900,3840,2080)):
+            work=left,top,left+w,top+h
+            for scale in (1,1.25,1.5,2):
+                for color in (False,True):
+                    for x in (left,left+1,left+w//2,left+w-2,left+w-1):
+                        for y in (top,top+1,top+h//2,top+h-2,top+h-1):
+                            press=[x,y]
+                            bounds,anchor,flipped=pie_layout(work,work,press,scale,color_editor=color,right_inset=181)
+                            px,py,width,height=bounds
+                            self.assertEqual(press,[x,y])
+                            self.assertTrue(left<=px<=x<px+width<=left+w)
+                            self.assertTrue(top<=py<=y<py+height<=top+h)
+                            self.assertTrue(0<anchor<width)
+                            if x==left+w//2 and y==top+h//2:
+                                self.assertEqual(py+height//2,y)
+                                if color and w//2<round(650*scale):
+                                    # Not enough room for the full editor on the left.
+                                    self.assertTrue(flipped)
+                                    self.assertEqual(anchor,round(230*scale))
+                                else:
+                                    self.assertEqual(px+anchor,x)
+                            elif x!=left+w//2:
+                                self.assertNotEqual(px+anchor,x)
+                            else:
+                                self.assertNotEqual(py+height//2,y)
 
     def test_hold_begin_requests_radial_layout_before_opening(self):
         desktop = Desktop('http://localhost', lambda action:None)

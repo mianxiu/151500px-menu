@@ -212,8 +212,13 @@ def read_reference(bridge,saved,*,dimension=False,exclude_group_id=0):
     sw,sh=frame.get('source_width'),frame.get('source_height')
     if any(type(n) is not int or n<1 for n in (w,h,sw,sh)):raise CanvasUnavailable('原画布尺寸无效')
     folder=Path(bridge.transport.folder)
-    if frame.get('encoding')=='png' and (w,h)==(sw,sh):
-        memory,info=staged_frame(folder,response,target)
+    thumbnail=False
+    if dimension:
+        if tuple(saved['document'][:2])!=(sw,sh):raise CanvasTargetChanged()
+        scale=min(1,1024/max(sw,sh))
+        thumbnail=(w,h)==tuple(max(1,int(n*scale+0.5)) for n in (sw,sh))
+    if frame.get('encoding')=='png' and ((w,h)==(sw,sh) or thumbnail):
+        memory,info=staged_frame(folder,response,target,check_png_size=dimension)
     elif frame.get('encoding')=='rgba' and max(w,h)<=1024:
         path=folder/('text-canvas-'+identity+'.rgba')
         try:
@@ -239,7 +244,7 @@ def valid_text_frame(frame):
             and all(type(channel) is int and 0<=channel<=255 for channel in frame['color']))
 
 
-def staged_frame(folder,response,target,*,scale=1,isolated=False):
+def staged_frame(folder,response,target,*,scale=1,isolated=False,check_png_size=False):
     import re
     identity=response['id']
     frame=response['result']
@@ -257,6 +262,9 @@ def staged_frame(folder,response,target,*,scale=1,isolated=False):
             raise RuntimeError('草稿图像超出读取范围')
         with path.open('rb') as file:
             if file.read(8)!=b'\x89PNG\r\n\x1a\n':raise RuntimeError('草稿像素格式不符')
+            if check_png_size and file.read(16)!=(
+                    b'\x00\x00\x00\rIHDR'+width.to_bytes(4,'big')+height.to_bytes(4,'big')):
+                raise RuntimeError('参考图实际尺寸与回执不符')
             file.seek(0)
             memory=mmap.mmap(-1,size,tagname='Local\\151500px-menu-canvas-'+identity)
             try:

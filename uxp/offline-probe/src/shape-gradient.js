@@ -520,7 +520,15 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       }
     }
     const {layerFXVisible:visible,...content}=protectedLayer;
-    return {doc,anchor,effects,raw,fields,identity,history,signature:valueKey([fields,raw]),gradient,index,snapshot,
+    // Most preview readbacks will be matched byte-for-byte on the next read.
+    // Canonicalize only if needed, always from the immutable readback (never
+    // from objects which might subsequently be passed to Photoshop).
+    let signature=previewRead?null:valueKey([fields,raw]);
+    return {doc,anchor,effects,raw,fields,identity,history,gradient,index,snapshot,
+      get signature(){
+        if(signature===null)signature=valueKey([fields,JSON.parse(snapshot)[1]]);
+        return signature;
+      },
       visible,content:valueKey(content),fill:row.adjustment?.[0],stroke:row.AGMStrokeStyleInfo,
       locks:valueKey(row.layerLocking),kind:row.layerKind,vector:row.hasVectorMask===true,plain:row.hasVectorMask===false};
   }
@@ -649,7 +657,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     const sameOthers=actual=>raw===undefined?emptyStyle(withoutGradients(actual)):
       otherKey===retainedStyleKey(withoutGradients(actual));
     const base=stackInfo(cached.creating?{gradientFill:cached.conversion?.overlay || firstOverlay()}:raw);
-    return {other,sameOthers,base};
+    return {other,sameOthers,base,prepared:[]};
   }
   function patchStack(before,rows,cached,commit,source) {
     const {raw}=before,{other,sameOthers,base}=source;
@@ -659,8 +667,8 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         (after.visible===before.visible || after.visible===false && emptyStyle(after.raw))};
     }
     if(!base || !Array.isArray(rows) || rows.length<1 || rows.length>32)throw Error('无效的渐变叠加列表');
-    const known=[];
-    const items=rows.map(row=>{
+    const known=[],prepared=[];
+    const items=rows.map((row,pos)=>{
       const i=row?.source;
       if(!Number.isInteger(i) || !base.list[i] || typeof row.enabled!=='boolean' ||
          !blendModes.has(row.mode) || !Number.isFinite(row.opacity) || row.opacity<0 || row.opacity>100 ||
@@ -672,10 +680,19 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         const fill=row.gradient;
         if(fill?.kind!=='gradient' || fill.enabled!==true)throw Error('渐变叠加类型无效');
         validatePaint(fill);
-        const slot={gradientFill:{...original,enabled:true}},patched=patchEffect(slot,fill,base.fills[i]);
-        if(!samePaint(overlayPaint(patched),fill) || protectedEffect(patched)!==protectedEffect(slot))
-          throw Error('渐变叠加含有无法保留的样式数据');
-        item=patched.gradientFill;
+        // Keep only the last frame in this modal operation. Only the gradient patch is reusable:
+        // source, mode, opacity, name, visibility and host state are checked
+        // independently. Duplicated rows can diverge, even for one source.
+        const prior=source.prepared[pos];
+        if(prior && prior.source===i && sameDescriptor(prior.fill,fill)){
+          prepared[pos]=prior;
+        }else{
+          const slot={gradientFill:{...original,enabled:true}},patched=patchEffect(slot,fill,base.fills[i]);
+          if(!samePaint(overlayPaint(patched),fill) || protectedEffect(patched)!==protectedEffect(slot))
+            throw Error('渐变叠加含有无法保留的样式数据');
+          prepared[pos]={source:i,fill:clone(fill),item:patched.gradientFill};
+        }
+        item=prepared[pos].item;
       }
       if(row.name!==undefined){
         if(!cached.names || typeof row.name!=='string' || !row.name.trim() || /[\u0000-\u001f\u007f]/.test(row.name) ||
@@ -683,10 +700,10 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         item={...item,gradient:{...item.gradient,name:row.name}};
       }
       const result={...item,enabled:row.enabled,mode:{...item.mode,_value:hostMode(row.mode)},opacity:{...item.opacity,_value:row.opacity}};
-      // Never use a descriptor handed to batchPlay as its own proof.
-      known.push({item:clone(result),fill:row.gradient || base.fills[i]});
+      known.push({item:result,fill:prepared[pos]?.fill || base.fills[i]});
       return result;
     });
+    source.prepared=prepared;
     const payload=items.length===1?{...other,gradientFill:items[0]}:{...other,gradientFillMulti:items};
     return {payload,verify:after=>{
       const result=stackInfo(after.raw,known);
@@ -702,7 +719,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       return known.every(({item,fill},pos)=>{
         const got=result.list[pos],row=rows[pos];
         if(result.fills[pos]===fill)return !cached.creating || got.present===true && got.showInDialog===true;
-        if(!samePaint(result.fills[pos],row.gradient || base.fills[row.source]))
+        if(!samePaint(result.fills[pos],fill))
           throw Error('渐变叠加颜色、位置或参数读回不符');
         // For a brand-new effect Photoshop supplies descriptor metadata.
         // Compare every requested style property, without requiring native
@@ -1048,7 +1065,8 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
             throw Error('叠加渐变目标已改变或请求已过期');
           if(preview){
             const actual=await readEffect(expected,null,{index,previous:live,previewRead:true});
-            if(actual.identity!==before.identity || actual.signature!==live.signature || actual.history!==live.history)throw Error('预览期间叠加渐变已改变');
+            if(actual.identity!==before.identity || actual.history!==live.history ||
+                (actual!==live && actual.signature!==live.signature))throw Error('预览期间叠加渐变已改变');
           }
           if(paint.fill.kind!=='gradient' || paint.fill.enabled!==true)throw Error('叠加渐变类型已改变');
           if(preview && paint.effect_stack!==undefined && !structural)throw Error('未确认渐变叠加列表预览');
@@ -1081,7 +1099,9 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           }
           const command={_obj:'set',_target:[{_ref:'property',_property:'layerEffects'},
             {_ref:'layer',_id:expected.active_layer_id},{_ref:'document',_id:expected.document_id}],
-            to:effectPayload(payload),_options:{dialogOptions:'dontDisplay'}};
+            // Hand the host an independent copy. A shallow copy aliases
+            // untouched siblings, the source descriptors and the write proof.
+            to:clone(effectPayload(payload)),_options:{dialogOptions:'dontDisplay'}};
           let receipt;
           let write=structural && cached.names?renameBatch(live.raw,payload,command):command;
           if(cached.conversion && noGradient(live.raw)!==noGradient(payload)){
@@ -1150,9 +1170,9 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         };
         if(preview){
           stats=await previewMask(context,request,{revision:value.revision},before.doc,before.anchor,identity,{...io,refreshView},frame);
-          if(stats.cancelled || live.signature===before.signature){
+          const touched=live.signature!==before.signature;
+          if(stats.cancelled || !touched){
             historyOpen=false;uncertain=true;
-            const touched=live.signature!==before.signature;
             await context.hostControl.resumeHistory(history,false);
             if(redrawMode && touched)await ps.core.redrawDocument({documentID:expected.document_id});
             if(!await verifyEffectHistory(expected,index,before,beforePath,null,context))throw Error('叠加渐变恢复未确认');
@@ -1662,11 +1682,12 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
         }
         const fillChanged=key(params.fill)!==key(appliedPaint.fill),strokeChanged=key(params.stroke)!==key(appliedPaint.stroke);
         const paintChanged=fillChanged || strokeChanged;
-        // PS 23 truncates a fractional angle inside shapeStyle.fillContents.
-        // As in the legacy preview, use a direct gradientLayer setter for
-        // that fill only. The stroke and fill switch still need shapeStyle.
+        // A direct contentLayer update preserves fractional angles on existing
+        // gradients, but Photoshop rejects it when converting a solid/pattern
+        // shape. Use the last verified frame, not the opening layer type.
         const angle=params.fill.kind==='gradient' && params.fill.options?.angle;
-        const direct=before.vector && fillChanged && Number.isFinite(angle) && !Number.isInteger(angle);
+        const direct=before.vector && fillChanged && appliedPaint.fill.kind==='gradient' &&
+          Number.isFinite(angle) && !Number.isInteger(angle);
         const to=before.vector?{_obj:'shapeStyle'}:build(params.fill,original.fill);
         if(before.vector) {
           if(fillChanged && !direct)to.fillContents=build(params.fill,original.fill);

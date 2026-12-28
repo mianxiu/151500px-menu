@@ -88,6 +88,7 @@ class UxpCapabilityApiTests(AsyncHTTPTestCase):
     def get_app(self):
         runtime = self.enterContext(tempfile.TemporaryDirectory())
         bridge = Mock(spec=UxpBridge)
+        bridge.transport = Mock(spec_set=['wake_plugin', 'label_palette'])
         bridge.tasks = TaskStore()
         bridge.status = AsyncMock()
         self.app = Application(self.get_http_port(), bridge=bridge, runtime=runtime)
@@ -95,8 +96,11 @@ class UxpCapabilityApiTests(AsyncHTTPTestCase):
         return self.app
 
     def test_api_preserves_advertisement_and_reports_current_verified_gates(self):
-        status = {'uxp_ready': True, 'uxp_version': '0.3.109', 'photoshop_version': '25.1.0',
+        from backend.layer_labels import LABEL_COLORS
+        status = {'uxp_ready': True, 'uxp_version': '0.3.109', 'photoshop_version': '25.5.1',
                   'document_redraw_available': True, 'extended_label_colors': True, 'layer_preview_available': True}
+        palette = [dict(item, source='host-ui-colors') for item in LABEL_COLORS]
+        self.app.label_palette.refresh = Mock(return_value=palette)
         self.app.bridge.status.return_value = status
         response = self.fetch('/api/status')
         self.assertEqual(response.code, 200)
@@ -107,6 +111,10 @@ class UxpCapabilityApiTests(AsyncHTTPTestCase):
         self.assertTrue(value['capabilities']['layer_pixel_preview'])
         self.assertFalse(value['capabilities']['gradient_view'])
         self.assertNotIn('capabilities', status)
+        palette[-1]['source'] = 'fallback'
+        missing = json.loads(self.fetch('/api/status').body)['photoshop']
+        self.assertFalse(missing['extended_label_colors'])
+        self.assertFalse(missing['capabilities']['extended_label_colors'])
 
     def test_api_suppresses_actionable_capabilities_when_uxp_execution_is_disabled(self):
         self.app.bridge.status.return_value = {

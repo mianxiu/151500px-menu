@@ -1,16 +1,25 @@
 #pragma once
+#include <optional>
 
 enum class CanvasPointer { normal, focus, zoom, rotate, hand, grabbing };
 
+struct CanvasCursorCache {
+    ULONG_PTR gdiplus=0;
+    std::map<std::pair<CanvasPointer,int>,HCURSOR> icons;
+    CanvasCursorCache(){Gdiplus::GdiplusStartupInput options;Gdiplus::GdiplusStartup(&gdiplus,&options,nullptr);}
+    ~CanvasCursorCache(){for(const auto& entry:icons)DestroyCursor(entry.second);if(gdiplus)Gdiplus::GdiplusShutdown(gdiplus);}
+};
+
+inline std::optional<CanvasCursorCache>& canvasCursorOwner(){
+    static std::optional<CanvasCursorCache> cache;
+    return cache;
+}
+
 inline HCURSOR canvasNavigationCursor(CanvasPointer tool,UINT dpi){
     if(tool==CanvasPointer::normal)return nullptr;
-    struct Cache {
-        ULONG_PTR gdiplus=0;
-        std::map<std::pair<CanvasPointer,int>,HCURSOR> icons;
-        Cache(){Gdiplus::GdiplusStartupInput options;Gdiplus::GdiplusStartup(&gdiplus,&options,nullptr);}
-        ~Cache(){for(const auto& entry:icons)DestroyCursor(entry.second);if(gdiplus)Gdiplus::GdiplusShutdown(gdiplus);}
-    };
-    static Cache cache;
+    auto& owner=canvasCursorOwner();
+    if(!owner)owner.emplace();
+    auto& cache=*owner;
     const int side=std::clamp(MulDiv(32,int(dpi),96),24,128);
     const auto key=std::make_pair(tool,side);
     if(const auto found=cache.icons.find(key);found!=cache.icons.end())return found->second;

@@ -11,6 +11,12 @@ from .shape_paint import parameters, paint as checked_paint
 from .tasks import TaskCancelled
 
 
+def overlay_bytes(value):
+    # The editor, the frame mailbox and direct apply must budget the same
+    # representation. Escaping every non-ASCII name can overflow a valid stack.
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
+
+
 def checked_effect_order(order, count=None):
     if (not isinstance(order,list) or not 2<=len(order)<=32 or
             count is not None and len(order)!=count or any(type(i) is not int for i in order)
@@ -347,15 +353,15 @@ class MaskPreview:
                 if self.prepared and self.seq==1 and self.phase=='preview':
                     value['prepare_only']=True
                 if dragging:value['dragging']=True
-            data = json.dumps(value, separators=(',', ':'))
+            data = overlay_bytes(value)
             # The optional hint must never reduce the maximum accepted paint size.
             if dragging and len(data)>16384:
                 del value['dragging']
-                data=json.dumps(value,separators=(',', ':'))
-            if len(data.encode('utf-8')) > 16384:
+                data=overlay_bytes(value)
+            if len(data) > 16384:
                 raise ValueError('预览草稿超出协议长度')
             temporary = folder/(identity['id']+'.preview.tmp')
-            temporary.write_text(data, 'utf-8')
+            temporary.write_bytes(data)
             publish_request(temporary, folder/('mask-preview-'+identity['id']+'.json'))
             if 'navigation' in value:
                 with self.lock:

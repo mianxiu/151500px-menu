@@ -81,6 +81,43 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record['state'],'failed');self.assertIn('late PS failure',record['error'])
             self.bridge._execute.assert_called_once()
         finally:release.set()
+
+    async def test_batch_deadline_separates_capture_and_modal_from_short_commands(self):
+        original=asyncio.wait_for
+        waits=[]
+        self.bridge.capture_timeout=3
+        self.bridge.operation_timeout=45
+        async def wait(future,timeout):
+            waits.append(timeout)
+            return await original(future,2)
+        with patch('backend.photoshop_bridge.asyncio.wait_for',side_effect=wait):
+            for action in ('layer.arrange','color','editStyle'):
+                await self.bridge._execute_task(action,execute=lambda _:'{}')
+        self.assertEqual(waits,[3,120,3,45,3,None])
+        batch=self.bridge.tasks.snapshot()['items'][-1]
+        self.assertEqual(batch['capture_timeout_seconds'],3)
+        self.assertEqual(batch['execution_timeout_seconds'],120)
+        self.assertEqual(self.bridge.queue_timeout,30)
+
+    async def test_arrangement_timeout_holds_gate_until_same_late_result(self):
+        self.bridge.batch_timeout=.05
+        release=threading.Event()
+        def perform(action):
+            release.wait(3)
+            return '{}'
+        write=Mock(side_effect=perform)
+        try:
+            with self.assertRaisesRegex(RuntimeError,'结果尚未确定') as error:
+                await self.bridge._execute_task('layer.arrange',execute=write)
+            task=error.exception.task_id
+            self.assertEqual(self.bridge.tasks.get(task)['timeout_stage'],'execution-wait')
+            with self.assertRaisesRegex(RuntimeError,'尚未完成'):
+                await self.bridge._execute_task('layer.arrange',execute=write)
+            release.set()
+            await self.wait_idle()
+            self.assertEqual(self.bridge.tasks.get(task)['state'],'succeeded')
+            write.assert_called_once_with('layer.arrange')
+        finally:release.set()
     async def test_menu_cancellation_is_recorded_without_dispatch(self):
         async def handoff(target):raise TaskCancelled('菜单已重开')
         self.bridge._execute=Mock()
@@ -108,6 +145,65 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record['state'],'cancelled');self.assertFalse(record['error'])
             self.bridge._execute.assert_not_called();self.assertFalse(self.bridge.busy)
         finally:release.set();await asyncio.gather(pending,return_exceptions=True)
+
+    async def test_cancel_at_durable_barrier_skips_final_guard_and_write(self):
+        self.bridge._execute=Mock()
+        guard=Mock()
+        flush=self.bridge.tasks.flush
+        async def save():
+            await flush()
+            item=self.bridge.tasks.snapshot()['items'][0]
+            if item.get('pre_dispatch'):
+                self.bridge.request_cancel(item['id'])
+                self.bridge.request_cancel(item['id'])
+        self.bridge.tasks.flush=save
+        try:
+            with self.assertRaises(TaskCancelled):
+                await self.bridge.execute('color',before_dispatch=guard)
+        finally:
+            self.bridge.tasks.flush=flush
+        guard.assert_not_called()
+        self.bridge._execute.assert_not_called()
+        row=self.bridge.tasks.snapshot()['items'][0]
+        self.assertEqual(row['state'],'cancelled')
+        self.assertNotIn('pre_dispatch',row)
+        self.assertFalse(self.bridge.busy)
+
+    async def test_cancel_at_last_guard_never_dispatches(self):
+        self.bridge._execute=Mock()
+        async def guard(target):
+            item=self.bridge.tasks.snapshot()['items'][0]
+            self.assertTrue(item['pre_dispatch'])
+            self.assertEqual(item['state_label'],'提交前核验')
+            self.assertTrue(self.bridge.tasks.preparing(item['id']))
+            self.bridge.request_cancel(item['id'])
+            self.assertFalse(self.bridge.tasks.preparing(item['id']))
+        with self.assertRaises(TaskCancelled):
+            await self.bridge.execute('color',before_dispatch=guard)
+        self.bridge._execute.assert_not_called()
+        row=self.bridge.tasks.snapshot()['items'][0]
+        self.assertEqual([x['state'] for x in row['timeline']],
+                         ['capturing','running','cancel-requested','cancelled'])
+        self.assertFalse(self.bridge.busy)
+
+    async def test_guard_timeout_and_disconnected_waiter_leave_no_running_task(self):
+        self.bridge._execute=Mock()
+        for exc in (asyncio.TimeoutError,asyncio.CancelledError):
+            async def guard(target):
+                raise exc()
+            with self.assertRaises(RuntimeError if exc is asyncio.TimeoutError else exc):
+                await self.bridge.execute('color',before_dispatch=guard)
+            row=self.bridge.tasks.snapshot()['items'][0]
+            self.assertEqual(row['state'],'cancelled')
+            self.assertNotIn('pre_dispatch',row)
+            self.assertFalse(self.bridge.busy)
+        self.bridge._execute.assert_not_called()
+
+    def test_running_task_cannot_return_to_cancellable_without_open_gate(self):
+        store=TaskStore()
+        task_id=store.create('color','color')
+        store.update(task_id,'running')
+        with self.assertRaises(ValueError):store.update(task_id,'cancel-requested')
 
     async def test_cancel_cannot_interrupt_dispatched_write(self):
         release=threading.Event();started=threading.Event()

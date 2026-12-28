@@ -243,6 +243,26 @@ class UxpDiscoveryTests(unittest.TestCase):
         with patch('backend.uxp_bridge.publish_request',side_effect=publish):
             self.assertTrue(self.transport.call('set_label',command='text.split',target=target,text=params)['result']['verified'])
 
+    def test_dimension_inspection_binds_receipt_and_never_republishes_on_timeout(self):
+        from backend.uxp_bridge import UxpResultUnknown
+        folder=self.heartbeat(24)
+        self.transport.config.write_text(json.dumps({'token':'a'*64}),'utf-8')
+        heartbeat=folder/'probe-last.json'
+        heartbeat.write_text(json.dumps({**json.loads(heartbeat.read_text('utf-8')),'probe_version':'0.3.321','session':'s'}),'utf-8')
+        for change in ({'session':'old'},{'schema':3},{'operation':'capture'},{'phase':'accepted'},None):
+            def publish(source,destination):
+                request=json.loads(source.read_text('utf-8'))
+                source.replace(destination)
+                if change is not None:
+                    reply=dict(id=request['id'],session='s',schema=1,operation='inspect',phase='completed')
+                    reply.update(change)
+                    (folder/'probe-response.json').write_text(json.dumps(reply),'utf-8')
+            with self.subTest(change=change),patch('backend.uxp_bridge.publish_request',side_effect=publish) as sent:
+                with self.assertRaisesRegex(UxpResultUnknown if change is None else RuntimeError,
+                                            '未获回执' if change is None else '身份不符'):
+                    self.transport.call('inspect',dimension_inspect=True,timeout=.15)
+                sent.assert_called_once()
+
     def test_only_matching_terminal_read_failure_proves_request_exit(self):
         from backend.uxp_bridge import UxpRequestFailed, publish_request
         folder=self.heartbeat(24);self.transport.config.write_text('{"token":"test"}','utf-8')
@@ -423,6 +443,52 @@ class UxpDiscoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'0.3.247'):
                 self.transport.call('set_label',target={'session':'s'},command='gradient.effect',effect_gradient={'stack':[]})
             publish.assert_not_called()
+
+    def test_overlay_commit_checks_compact_utf8_bytes_before_publication(self):
+        folder=self.heartbeat(24)
+        self.transport.config.write_text(json.dumps({'token':'a'*64}),'utf-8')
+        (folder/'probe-last.json').write_text(json.dumps({'session':'s','probe_version':'0.3.317',
+            'photoshop_version':'24.0.1','plugin_time_ms':time.time()*1000}),'utf-8')
+        target={'session':'s','document_id':7,'active_layer_id':9,'layer_ids':[9]}
+        stop=dict(rgb=[11,22,33],location=0,midpoint=50,source='userStop')
+        gradient=dict(kind='gradient',enabled=True,method='classic',options={'angle':90},
+                      opacity_stops=[dict(opacity=100,location=0,midpoint=50)])
+        def apply(count,layers):
+            gradient['stops']=[dict(stop,location=round(4096*i/(count-1))) for i in range(count)]
+            entry=dict(source=0,mode='normal',enabled=True,opacity=92,name='高'*64,gradient=gradient)
+            self.transport.call('set_label',command='gradient.effect',target=target,
+                effect_gradient=dict(revision='effect-1',gradient=gradient,stack=[entry]*layers),
+                before_publish=Mock(side_effect=RuntimeError('reached guard')))
+        with patch('backend.uxp_bridge.publish_request') as publish:
+            with self.assertRaisesRegex(RuntimeError,'reached guard'):
+                apply(31,5)
+            with self.assertRaisesRegex(ValueError,'协议长度'):
+                apply(32,6)
+            publish.assert_not_called()
+        self.assertIsNone(self.transport.pending.value)
+
+    def test_fractional_native_fill_and_stroke_fit_without_json_padding(self):
+        folder=self.heartbeat(25)
+        self.transport.config.write_text(json.dumps({'token':'a'*64}),'utf-8')
+        (folder/'probe-last.json').write_text(json.dumps({'session':'s','probe_version':'0.3.318',
+            'photoshop_version':'25.5.1','plugin_time_ms':time.time()*1000}),'utf-8')
+        target=dict(session='s',document_id=7,active_layer_id=9,layer_ids=[9])
+        native=dict(model='cmyk',values=[27.75123456789012,19.633789012345678,12.971234567890123,19.134567890123456])
+        gradient=dict(enabled=True,kind='gradient',method='perceptual',
+            options=dict(style='diamond',angle=73.82,scale=100,smoothness=4096),
+            stops=[dict(native=native,location=round(4096*i/31),origin=i,source='userStop',midpoint=50) for i in range(32)],
+            opacity_stops=[dict(opacity=83.74256789123456,midpoint=50,location=round(4096*i/31)) for i in range(32)])
+        paint=dict(revision='qa',fill=gradient,stroke=dict(gradient,width=7))
+        self.assertGreater(len(json.dumps(paint)),16384)
+        with patch('backend.uxp_bridge.publish_request') as publish:
+            with self.assertRaisesRegex(RuntimeError,'reached guard'):
+                self.transport.call('set_label',command='shape.paint',target=target,paint=paint,
+                    before_publish=Mock(side_effect=RuntimeError('reached guard')))
+            with self.assertRaisesRegex(ValueError,'协议长度'):
+                self.transport.call('set_label',command='shape.paint',target=target,
+                    paint=dict(paint,revision='x'*1500))
+            publish.assert_not_called()
+        self.assertIsNone(self.transport.pending.value)
 
     def test_overlay_order_requires_supported_live_session_before_publication(self):
         folder=self.heartbeat(24)

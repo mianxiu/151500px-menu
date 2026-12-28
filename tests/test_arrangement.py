@@ -4,7 +4,7 @@ import math
 import random
 import unittest
 
-from backend.arrangement import plan, Spine
+from backend.arrangement import plan, Spine, measure_step
 
 
 def source(i=1,x=0,y=0,color=None,**props):
@@ -13,6 +13,37 @@ def source(i=1,x=0,y=0,color=None,**props):
 
 
 class ArrangementTests(unittest.TestCase):
+    def test_measure_and_continue_pair_using_only_second_source(self):
+        pair=[source(7,10,40,[255,0,0],opacity=80),
+              source(4,20,55,[0,0,255],width=30,height=8,opacity=65)]
+        step=measure_step(pair)
+        self.assertEqual(step,dict(step=[10,15],scale=150,scale_y=80,opacity=-15,hue=-120))
+        result=plan(pair,dict(mode='repeat',count=2,rotate=30,**step))
+        for i,item in enumerate(result,1):
+            self.assertEqual(item['source'],4)
+            self.assertEqual((item['x'],item['y']),(20+10*i,55+15*i))
+            self.assertAlmostEqual(item['width'],30*1.5**i)
+            self.assertAlmostEqual(item['height'],8*.8**i)
+            self.assertEqual(item['angle'],30*i)
+            self.assertEqual(item['opacity'],65-15*i)
+        self.assertEqual(result[0]['rgb'],[0,255,0])
+        self.assertEqual(result[1]['rgb'],[255,0,0])
+        self.assertEqual(measure_step(pair[::-1])['hue'],120)
+
+    def test_repeat_step_limits_and_no_hue_on_grey(self):
+        pair=[source(3,color=[44,44,44]),source(4,color=[200,0,0])]
+        self.assertEqual(measure_step(pair)['hue'],0)
+        self.assertIsNone(measure_step(pair[:1]))
+        self.assertIsNone(measure_step([source(),source(2,width=400)]))
+        self.assertIsNone(measure_step([source(x=-300000),source(2,x=300000)]))
+        for patch in [dict(count=129),dict(scale_y=0),dict(scale_y=True),dict(scale_y=math.nan),
+                      dict(scale_y=1000,count=7),dict(morph=True),dict(spacing=9),dict(path=[[0,0],[5,5]])]:
+            with self.subTest(patch=patch),self.assertRaises(ValueError):
+                plan(pair,dict(mode='repeat',count=1)|patch)
+        for invalid in [pair[:1],pair+[source(5)]]:
+            with self.assertRaises(ValueError):
+                plan(invalid,dict(mode='repeat',count=1))
+
     def test_exact_copy_budget_and_adjacent_segments(self):
         layers=[source(i, i*10, 0) for i in range(1,17)]
         items=plan(layers,dict(mode='blend',count=8,morph=True))
@@ -178,6 +209,43 @@ class ArrangementSessionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.tool.dispatch('arrange.apply',self.args,self.guard)
         self.app.bridge.execute_arrangement.assert_awaited_once()
+
+    async def test_compact_command_round_trips_with_preview_defaults(self):
+        await self.tool.read({},self.guard)
+        self.args['params'].update(path=[],scale=110)
+        preview=await self.tool.dispatch('arrange.plan',self.args,self.guard)
+        await self.tool.dispatch('arrange.apply',self.args,self.guard)
+        payload=self.app.bridge.execute_arrangement.await_args.args[1]
+        self.assertNotIn('path',payload['params'])
+        self.assertEqual(self.args['params']['path'],[])
+        self.target.update(active_layer_id=9,layer_ids=[9])
+        self.observed['saved']=payload['params']
+        data=await self.tool.read({},self.guard)
+        self.assertEqual(plan(data['layers'],data['saved']),preview['items'])
+
+    async def test_pair_step_and_multi_point_reopen(self):
+        self.target.update(active_layer_id=2,layer_ids=[1,2])
+        self.observed['layers']=[source(1),source(2,63,9,height=20)]
+        data=await self.tool.read({},self.guard)
+        self.assertEqual(data['increment']['scale_y'],200)
+        params=dict(mode='repeat',count=1,columns=2,center=[0,0],jitter=0,seed=1,
+                    sweep=360,rotate=0,spacing=0,perceptual=True,**data['increment'])
+        args=dict(revision=data['revision'],params=params)
+        reply=await self.tool.dispatch('arrange.plan',args,self.guard)
+        self.assertEqual(reply['items'][0]['source'],2)
+        self.assertEqual(reply['items'][0]['height'],40)
+        await self.tool.dispatch('arrange.apply',args,self.guard)
+        self.target.update(active_layer_id=3,layer_ids=[3])
+        for mode,points in [('repeat',None),('blend',[[0,0],[63,9]]),
+                            ('blend',[[k,k/7] for k in range(64)])]:
+            self.observed['saved']=dict(params,mode=mode)
+            if points:self.observed['saved']['path']=points
+            saved=await self.tool.read({},self.guard)
+            self.assertEqual(saved['saved'],self.observed['saved'])
+        self.observed['saved']['path'].append([63,9])
+        with self.assertRaises(ValueError):
+            await self.tool.read({},self.guard)
+        self.assertIsNone(self.tool.snapshot)
 
     async def test_fail_closed_on_bad_saved_parameters_and_wrong_session(self):
         self.observed['saved']=dict(mode='line',count=1)

@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.315';
+const probeVersion = '0.3.322';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -733,6 +733,34 @@ async function record(folder, name, value, stillCurrent=null) {
   if(stillCurrent && !stillCurrent())return false;
   await file.write(JSON.stringify(value));
 }
+// Only the plugin writes these two files, in sequence, for this request.
+// A failed frame publication must still reach the caller. Never retry it.
+function previewWriter(folder,name,reuse) {
+  if(!reuse)return value=>record(folder,name,value);
+  let entry=null;
+  return async value=>{
+    if(!entry)entry=await folder.createFile(name,{overwrite:true});
+    try {await entry.write(JSON.stringify(value));}
+    catch(error){entry=null;throw error;}
+  };
+}
+function previewReader(folder,name,fast) {
+  // The backend atomically replaces the input. Resolve the current path for
+  // every read. A host without path support falls back for this request only.
+  let reader=fast && commandFS;
+  return async()=>{
+    if(reader){
+      try {
+        const raw=await reader.readFile('plugin-data:/'+name,{encoding:'utf-8'});
+        if(typeof raw==='string')return raw;
+      } catch(_) {}
+      const raw=await (await folder.getEntry(name)).read();
+      reader=null;
+      return raw;
+    }
+    return (await folder.getEntry(name)).read();
+  };
+}
 async function readHeartbeat(folder) {
   return publishHeartbeat(folder,'read-progress',5000,{read_only_work:true});
 }
@@ -993,9 +1021,12 @@ async function probe(reason) {
       catch(_){}
     }
     if(request.expires_at_ms<Date.now()) {
-      if(textReceipt || smartCopy){
+      const dimensionRead=request.operation==='inspect' && request.session===session &&
+        /^[0-9a-f]{32}$/.test(request.id) && (request.dimension_inspect===true || !!request.dimension_canvas);
+      if(textReceipt || smartCopy || dimensionRead){
         const rejected={schema:1,session,id:request.id,probe_version:probeVersion,operation:request.operation,
-          phase:'failed',error:smartCopy?'复制开始前已过期':'文字读取开始前已过期，请重新读取文字',
+          phase:'failed',error:dimensionRead?'标注读取开始前已过期，请重新读取画布':
+            smartCopy?'复制开始前已过期':'文字读取开始前已过期，请重新读取文字',
           not_executed:true,completed_at_ms:Date.now()};
         await record(folder,textReceipt||'probe-response.json',rejected);
         seen.add(request.id);lastRequest=request.id;return;
@@ -1035,6 +1066,9 @@ async function probe(reason) {
       await executionStage('dispatch');
     }
     let progressSerial=0,progressLast='',progressAt=0,progressFrame=0,progressRestoring=false;
+    const gradientFrames=request.operation==='set_label' && request.command==='shape.preview' &&
+      !request.paint?.mask && (request.paint?.fill?.kind==='gradient' || request.paint?.stroke?.kind==='gradient');
+    const writeProgress=previewWriter(folder,'preview-progress-'+request.id+'.json',gradientFrames);
     function progressStage(name){
       if(name.includes('rollback')){progressRestoring=true;return name.startsWith('verify')?'restore-verify':'restore';}
       if(name==='redraw-native')return progressRestoring?'restore-redraw':'redraw';
@@ -1057,13 +1091,12 @@ async function probe(reason) {
       // The backend already reports an older ready frame as pending. Avoid
       // writing transient status files between rapid redraws. Keep the
       // actual frame receipt, ready, slow stages and recovery checkpoints.
-      if(request.command==='shape.preview' && !request.preview_trace && !progressRestoring &&
-         !request.paint?.mask && (request.paint?.fill?.kind==='gradient' || request.paint?.stroke?.kind==='gradient') &&
+      if(gradientFrames && !request.preview_trace && !progressRestoring &&
          progressFrame>0 && now>=progressAt && now-progressAt<120 &&
          ['verify','write','redraw'].includes(stage))return;
       if(key===progressLast && now-progressAt<100 && done!==total)return;
       progressLast=key;progressAt=now;
-      try{await record(folder,'preview-progress-'+request.id+'.json',{id:request.id,session,token,
+      try{await writeProgress({id:request.id,session,token,
         serial:++progressSerial,stage,done,total,frame:progressFrame});}catch(_){}
     }
     let smartPasteOptions=null,smartPasteStarted=false,knownStylePaste=false;
@@ -1262,7 +1295,10 @@ async function probe(reason) {
         response.result=await labels.setLabel(request,{
           reportEffectWriteMismatch:diagnostic=>{response.effect_write_diagnostic=diagnostic;}
         });
-      }else if (request.operation === 'set_label' && !['shape.legacy.preview','text.object'].includes(request.command)) response.result = await labels.setLabel(request,
+      }else if (request.operation === 'set_label' && !['shape.legacy.preview','text.object'].includes(request.command)) {
+        const readFrame=previewReader(folder,'mask-preview-'+request.id+'.json',gradientFrames);
+        const writeFrame=previewWriter(folder,'mask-preview-status-'+request.id+'.json',gradientFrames);
+        response.result = await labels.setLabel(request,
         (request.command==='shape.preview'||request.command==='layer.frame'&&request.frame_preview===true)?{
           stage:async(name,seq)=>{await executionStage(name,seq);const stage=progressStage(name);if(stage)await previewProgress(stage,0,0,seq);},
           gradientView:request.gradient_view_v1===true && nativeGradientView,
@@ -1273,7 +1309,7 @@ async function probe(reason) {
           read:boundedPreviewRead(async()=>{
             if(Date.now()-lastHeartbeat>=1000)await publishHeartbeat(folder,'mask-preview',1000,{phase:'preview'});
             try {
-              const raw=await (await folder.getEntry('mask-preview-'+request.id+'.json')).read();
+              const raw=await readFrame();
               if(raw.length>16384)throw Error('Preview mailbox exceeds limit');
               return JSON.parse(raw);
             } catch(error) {
@@ -1282,9 +1318,10 @@ async function probe(reason) {
               return null;
             }
           }),
-          applied:value=>record(folder,'mask-preview-status-'+request.id+'.json',{
+          applied:value=>writeFrame({
             id:request.id,session,phase:'preview',...value,plugin_time_ms:Date.now()})
         }:null);
+      }
       if (request.operation === 'new_document') response.result = await labels.createDocument(request);
       if(request.stability_run && request.command!=='stability.internal' && request.operation==='set_label')labels.stability.accept(request.stability_run);
     } catch (error) {

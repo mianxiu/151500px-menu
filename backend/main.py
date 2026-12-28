@@ -296,6 +296,10 @@ class Application(web.Application):
         try:loop=asyncio.get_running_loop()
         except RuntimeError:return
         async def publish():
+            # In the fast UXP path both notifications can land on the same
+            # event loop tick. Only publish the cancellable phase while live.
+            if task.get('pre_dispatch') and not self.tasks.preparing(task['id']):
+                return
             if self.clients:
                 await self.broadcast({'type':'tasks', 'data':self.tasks.snapshot()})
             event = {'type':'operation', 'busy':self.bridge.busy,

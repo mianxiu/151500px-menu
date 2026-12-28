@@ -5140,6 +5140,31 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         if(!panel.items.empty())throw std::runtime_error("Old plan crossed target boundary");
         panel.receive("arrange.plan",Json{{"revision","test:2"},{"items",Json::array({a})}});
         if(panel.items.size()!=1 || panel.accepted!=params)throw std::runtime_error("Live arrangement preview missing");
+        panel.insertPoint();panel.insertPoint();
+        const Json curve=panel.params();
+        if(curve.at("path").size()!=5)throw std::runtime_error("Spine insert failed");
+        panel.receive("arrange.read",Json{{"revision","curve"},{"layers",Json::array({a,b})},{"saved",curve},{"vector_sources",true}});
+        if(panel.params()!=curve)throw std::runtime_error("Lost spine points on reopen");
+        for(int n=0;n<68;++n)panel.insertPoint();
+        if(panel.params().at("path").size()!=64)throw std::runtime_error("Invalid spine budget");
+        panel.useStep(Json{{"step",{200,75}},{"scale",150},{"scale_y",80},{"opacity",-10},{"hue",0}});
+        if(!panel.addCopy() || panel.count!=2 || panel.params().at("mode")!="repeat" ||
+            panel.params().contains("path") || panel.params().contains("morph"))throw std::runtime_error("Invalid repeat preview");
+        panel.rotation=5;panel.remember();
+        const auto repeat=panel.params();
+        panel.receive("arrange.read",Json{{"revision","repeat"},{"layers",Json::array({a,b})},{"saved",repeat}});
+        if(panel.params()!=repeat)throw std::runtime_error("Lost independent scale");
+        panel.receive("arrange.read",Json{{"revision","single"},{"layers",Json::array({a})}});
+        panel.useStep(ArrangementPanel::lastStep());
+        if(panel.kind || panel.count!=1 || panel.rotation!=5 || panel.heightScale!=80 ||
+            panel.step[0]!=200 || panel.step[1]!=75 || panel.params().contains("revision"))
+            throw std::runtime_error("Reused invalid step information");
+        panel.count=128;
+        if(panel.addCopy())throw std::runtime_error("Repeat exceeded budget");
+        panel.sent=panel.params();panel.dirty=true;
+        panel.receive("arrange.plan",Json{{"revision","single"},{"items",Json::array({a})}});
+        if(!panel.accepted.empty() || panel.items.size()!=1)throw std::runtime_error("Pending preview authorized a write");
+        ArrangementPanel::lastStep()=Json();
         std::cout<<"Arrangement parameters, reopen, preview ownership and stale plan passed\n";
     }
     std::cout<<"Blank right-click client cancellation passed: canvas/layers/home/general, late Caps release, dirty draft, sampler pair and busy protection\n";

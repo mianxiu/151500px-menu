@@ -362,9 +362,10 @@
         if(fillChanged || strokeChanged){
             to=prepared.raw.vector?new ActionDescriptor():null;
             // shapeStyle can truncate fractional angles (e.g. -0.34 to 0).
-            // A direct gradientLayer write retains the double and the vector path.
+            // A direct gradientLayer write requires an existing gradient.
+            // Change the vector fill class through shapeStyle first.
             var angle=p.fill.kind==='gradient' && p.fill.options && p.fill.options.angle;
-            var direct=fillChanged && (!to || typeof angle==='number' && angle%1!==0);
+            var direct=fillChanged && (!to || applied.fill.kind==='gradient' && typeof angle==='number' && angle%1!==0);
             if(fillChanged){
                 newFill=build(p.fill,originalFill,originalFillType);
                 if(!direct)to.putObject(s('fillContents'),newFill.type,newFill.descriptor);

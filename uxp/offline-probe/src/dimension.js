@@ -26,22 +26,101 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     }
   }
 
+  function xmpCommand(docId, layerId) {
+    return {
+      _obj: 'get',
+      _target: [
+        { _ref: 'property', _property: 'XMPMetadataAsUTF8' },
+        { _ref: 'layer', _id: layerId },
+        { _ref: 'document', _id: docId }
+      ],
+      _options: { dialogOptions: 'dontDisplay' }
+    };
+  }
+
+  function dimensionXmp(res) {
+    const xmp = res?.XMPMetadataAsUTF8;
+    return typeof xmp === 'string' && xmp.includes(XMP_MARKER) ? xmp : '';
+  }
+
   async function readLayerXmp(docId, layerId) {
     try {
-      const [res] = await batch([{
-        _obj: 'get',
-        _target: [
-          { _ref: 'property', _property: 'XMPMetadataAsUTF8' },
-          { _ref: 'layer', _id: layerId },
-          { _ref: 'document', _id: docId }
-        ],
-        _options: { dialogOptions: 'dontDisplay' }
-      }]);
-      const xmp = res?.XMPMetadataAsUTF8;
-      return typeof xmp === 'string' && xmp.includes(XMP_MARKER) ? xmp : '';
+      const [res] = await batch([xmpCommand(docId, layerId)]);
+      return dimensionXmp(res);
     } catch (_) {
       return '';
     }
+  }
+
+  // Read only the columns needed by the picker. Photoshop DOM collection
+  // access (even .length and .kind) can require a separate host round trip.
+  async function readLayerIndex(target) {
+    const id = target.document_id, ref = { _ref: 'document', _id: id };
+    const headers = await batch(['numberOfLayers', 'hasBackgroundLayer'].map(key => ({
+      _obj: 'get', _target: [{ _ref: 'property', _property: key }, ref], _options: silent
+    })));
+    const count = headers[0]?.numberOfLayers, bg = headers[1]?.hasBackgroundLayer;
+    if (!Number.isSafeInteger(count) || count < 0 || count > 16384 || typeof bg !== 'boolean') return null;
+    const total = count + (bg ? 1 : 0);
+    if (!total) return null;
+    const [result] = await batch([{
+      _obj: 'multiGet', _target: { _ref: [ref] },
+      extendedReference: [['layerID','parentLayerID','itemIndex','layerSection','name'],
+        { _obj: 'layer', index: bg ? 0 : 1, count: total }],
+      options: { failOnMissingProperty: false, failOnMissingElement: false }, _options: silent
+    }]);
+    if (!Array.isArray(result?.list) || result.list.length !== total) return null;
+    const rows = result.list.slice().sort((a,b) => b.itemIndex - a.itemIndex);
+    const layers = [], byId = new Map(), parents = [];
+    for (let i = 0; i < total; i++) {
+      const row = rows[i], part = row.layerSection?._value;
+      if (row.itemIndex !== total - i) return null;
+      if (part === 'layerSectionEnd') {
+        if (!parents.length) return null;
+        parents.pop();
+        continue;
+      }
+      const parent = parents[parents.length - 1], group = part === 'layerSectionStart';
+      if ((!group && part !== 'layerSectionContent') || !Number.isSafeInteger(row.layerID) ||
+          row.layerID <= 0 || byId.has(row.layerID) || !Number.isSafeInteger(row.parentLayerID) ||
+          (row.parentLayerID > 0 ? row.parentLayerID : 0) !== (parent?.id || 0) ||
+          (group && typeof row.name !== 'string')) return null;
+      const layer = { id: row.layerID, name: row.name, parent, layers: [],
+        kind: group ? ps.constants.LayerKind.GROUP : null };
+      byId.set(layer.id, layer);
+      (parent ? parent.layers : layers).push(layer);
+      if (group) parents.push(layer);
+    }
+    if (parents.length || target.layer_ids.some(key => !byId.has(key)) ||
+        (target.active_layer_id !== null && !byId.has(target.active_layer_id))) return null;
+    return { id, layers, activeLayers: target.active_layer_id === null ? [] : [byId.get(target.active_layer_id)] };
+  }
+
+  // Scope the cache (including missing metadata) to this single observation.
+  // Keep the original group/child search order, including child-only metadata.
+  function metadataReader(docId, metrics) {
+    const items = new Map();
+    async function load(ids) {
+      const missing = [...new Set(ids)].filter(id => !items.has(id));
+      for (let i = 0; i < missing.length; i += 32) {
+        if (ps.app.activeDocument?.id !== docId) throw Error('标注读取期间文档已切换');
+        const keys = missing.slice(i, i + 32);
+        let values;
+        metrics.xmp_batches++;
+        metrics.xmp_layers += keys.length;
+        try {
+          values = await ps.action.batchPlay(keys.map(id => xmpCommand(docId, id)), { continueOnError: true });
+        } catch (_) {}
+        if (!Array.isArray(values) || values.length !== keys.length) {
+          // Some older hosts reject a mixed batch. No modifying command is repeated.
+          for (const key of keys) items.set(key, await readLayerXmp(docId, key));
+        } else keys.forEach((key, j) => items.set(key, dimensionXmp(values[j])));
+      }
+    }
+    return { load, read: async id => {
+      if (!items.has(id)) await load([id]);
+      return items.get(id);
+    }};
   }
 
   function collectGroupNames(doc) {
@@ -89,7 +168,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     return null;
   }
 
-  async function findAllDimensionGroups(doc) {
+  async function findAllDimensionGroups(doc, metadata) {
     const groups = [];
     const kGroup = ps.constants.LayerKind.GROUP;
     let groupChecks = 0;
@@ -103,14 +182,17 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         groupChecks++;
         totalChecks++;
         const candName = typeof l.name === 'string' && l.name.trim() ? l.name.trim() : '尺寸标注';
-        let foundXmp = await readLayerXmp(doc.id, l.id);
         const children = l.layers ? Array.from(l.layers) : [];
+        const candidates = children.slice(0, 32).filter(child => child.kind !== kGroup)
+          .slice(0, 256 - totalChecks);
+        await metadata.load([l.id, ...candidates.map(child => child.id)]);
+        let foundXmp = await metadata.read(l.id);
         if (!foundXmp) {
           const limit = Math.min(children.length, 32);
           for (let c = 0; c < limit && totalChecks < 256; c++) {
             if (children[c].kind === kGroup) continue;
             totalChecks++;
-            const childXmp = await readLayerXmp(doc.id, children[c].id);
+            const childXmp = await metadata.read(children[c].id);
             if (childXmp) { foundXmp = childXmp; break; }
           }
         }
@@ -121,37 +203,37 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         }
       }
     };
-    try { await walk(doc.layers); } catch (_) {}
+    await walk(doc.layers);
     return groups;
   }
 
-  async function findExistingGroup(doc, existingGroups) {
+  async function findExistingGroup(doc, existingGroups, metadata) {
     const active = doc.activeLayers && doc.activeLayers.length ? doc.activeLayers[0] : null;
     if (!active) return { groupId: 0, groupName: '', xmp: '' };
     const byId = new Map((existingGroups || []).map(g => [g.id, g]));
     const kGroup = ps.constants.LayerKind.GROUP;
     let cur = active;
-    while (cur) {
+    while (cur && (cur === active || cur.kind === kGroup)) {
       if (cur.kind === kGroup && byId.has(cur.id)) {
         const hit = byId.get(cur.id);
         return { groupId: hit.id, groupName: hit.name, xmp: hit.xmp };
       }
       cur = cur.parent;
     }
-    let candidate = active.kind === kGroup ? active : active.parent;
-    while (candidate && candidate.kind !== kGroup) candidate = candidate.parent;
-    if (!candidate) {
-      const own = await readLayerXmp(doc.id, active.id);
+    const candidate = active.kind === kGroup ? active : active.parent;
+    if (!candidate || candidate.kind !== kGroup) {
+      const own = await metadata.read(active.id);
       return own ? { groupId: 0, groupName: '', xmp: own } : { groupId: 0, groupName: '', xmp: '' };
     }
     const candName = typeof candidate.name === 'string' ? candidate.name.trim() : '';
-    const groupXmp = await readLayerXmp(doc.id, candidate.id);
+    const groupXmp = await metadata.read(candidate.id);
     if (groupXmp) return { groupId: candidate.id, groupName: candName, xmp: groupXmp };
     const children = candidate.layers ? Array.from(candidate.layers) : [];
     const limit = Math.min(children.length, 64);
+    await metadata.load(children.slice(0, limit).filter(child => child.kind !== kGroup).map(child => child.id));
     for (let i = 0; i < limit; i++) {
       if (children[i].kind === kGroup) continue;
-      const childXmp = await readLayerXmp(doc.id, children[i].id);
+      const childXmp = await metadata.read(children[i].id);
       if (childXmp) return { groupId: candidate.id, groupName: candName, xmp: childXmp };
     }
     return { groupId: 0, groupName: '', xmp: '' };
@@ -177,16 +259,28 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     if (!ps.app.documents.length) throw Error('请先在 Photoshop 中打开文档');
     const doc = ps.app.activeDocument;
     const target = await safeTarget();
+    if (target.session !== session || target.document_id !== doc.id) throw Error('标注读取期间文档已切换');
     const w = doc.width, h = doc.height, res = doc.resolution;
     if (![w, h, res].every(v => Number.isFinite(v) && v > 0)) {
       throw Error('当前文档尺寸或分辨率无效');
     }
     const hist = await historyID(doc.id);
-    const existingGroups = await findAllDimensionGroups(doc);
-    const { groupId, groupName: existingGroupName, xmp } = await findExistingGroup(doc, existingGroups);
+    const started = Date.now();
+    let index;
+    try { index = await readLayerIndex(target); } catch (_) {}
+    const metrics = { route: index ? 'multiGet' : 'dom', tree_ms: Date.now() - started,
+      xmp_batches: 0, xmp_layers: 0 };
+    const tree = index || doc, metadata = metadataReader(doc.id, metrics);
+    const existingGroups = await findAllDimensionGroups(tree, metadata);
+    const { groupId, groupName: existingGroupName, xmp } = await findExistingGroup(tree, existingGroups, metadata);
     const existingGroupIds = new Set(existingGroups.map(g => g.id));
     if (groupId > 0) existingGroupIds.add(groupId);
-    const existingGroupNames = collectGroupNames(doc);
+    const existingGroupNames = collectGroupNames(tree);
+    metrics.groups_ms = Date.now() - started - metrics.tree_ms;
+    if (hist !== await historyID(doc.id) || !sameTarget(target, await safeTarget()) ||
+        doc.width !== w || doc.height !== h || doc.resolution !== res) {
+      throw Error('标注读取期间文档、选层或历史已改变，请重新读取画布');
+    }
     const revision = `${session}:dim:${++revisionSeq}`;
     const hasImaging = typeof ps.imaging?.getPixels === 'function';
     const hasSaveProof = typeof options.saveProof === 'function' &&
@@ -209,6 +303,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       document: [w, h, res],
       canvas_history: hist,
       canvas_reference_available: canvasRefAvailable,
+      read_metrics: metrics,
       existing_group_id: groupId,
       existing_group_name: existingGroupName,
       existing_group_names: existingGroupNames,
@@ -221,7 +316,8 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     const saved = snapshot;
     const expected = request.dimension_canvas;
     if (!saved || !expected || expected.revision !== saved.revision ||
-        !Number.isSafeInteger(expected.history) || !sameTarget(saved.target, request.target)) {
+        !Number.isSafeInteger(expected.history) || expected.history !== saved.history ||
+        !sameTarget(saved.target, request.target)) {
       return { stale: true };
     }
     const excludeGroupId = Number.isSafeInteger(expected.exclude_group_id) && expected.exclude_group_id > 0
@@ -245,7 +341,17 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     };
     async function withOptionalHiddenGroup(context, fn) {
       if (excludeGroupId <= 0) return fn(false);
-      const targetGroup = findGroupById(doc.layers, excludeGroupId);
+      let targetGroup;
+      try {
+        const [row] = await batch([{
+          _obj: 'multiGet', _target: { _ref: [{ _ref: 'layer', _id: excludeGroupId }, { _ref: 'document', _id: doc.id }] },
+          extendedReference: [['layerID', 'layerSection', 'visible']],
+          options: { failOnMissingProperty: false, failOnMissingElement: true }, _options: silent
+        }]);
+        if (row?.layerID === excludeGroupId && row.layerSection?._value === 'layerSectionStart' &&
+            typeof row.visible === 'boolean') targetGroup = { id: excludeGroupId, kind: ps.constants.LayerKind.GROUP, visible: row.visible };
+      } catch (_) {}
+      if (!targetGroup) targetGroup = findGroupById(doc.layers, excludeGroupId);
       if (!targetGroup || targetGroup.kind !== ps.constants.LayerKind.GROUP || !targetGroup.visible) {
         return fn(false);
       }
@@ -262,7 +368,9 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           }]);
         } catch (_) {
           // If locked ancestor/group blocks hide in some PS builds, temporarily unlock inside suspendHistory
-          await unlockAncestorChain(doc.id, targetGroup);
+          const group = findGroupById(doc.layers, excludeGroupId);
+          if (!group || group.kind !== ps.constants.LayerKind.GROUP) throw Error('标注组已改变');
+          await unlockAncestorChain(doc.id, group);
           await batch([{
             _obj: 'hide',
             _target: [{ _ref: 'layer', _id: excludeGroupId }],
@@ -281,20 +389,42 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         await context.hostControl.resumeHistory(history, false);
       }
     }
+    const scale = Math.min(1, 1024 / Math.max(w, h));
+    const width = Math.max(1, Math.round(w * scale));
+    const height = Math.max(1, Math.round(h * scale));
     if (typeof ps.imaging?.getPixels !== 'function') {
       if (typeof options.saveProof !== 'function') return { unavailable: true };
       return ps.core.executeAsModal(async context => {
         if (!await current()) return { stale: true };
         await withOptionalHiddenGroup(context, async () => {
-          await options.saveProof(request, doc);
+          if (scale === 1) return options.saveProof(request, doc);
+          // Older hosts encode the entire document for saveAs.png. Resize a
+          // merged temporary document only, never the user's layered source.
+          const inventory = () => Array.from(ps.app.documents, d => d.id);
+          const before = inventory();
+          if (context.isCancelled || !before.includes(doc.id) || ps.app.activeDocument.id !== doc.id)
+            throw Error('标注参考画布的文档已改变');
+          const copy = await doc.duplicate('Dimension-' + request.id, true);
+          const id = copy?.id;
+          if (!Number.isSafeInteger(id) || id <= 0 || before.includes(id))
+            throw Error('无法确认标注参考画布副本');
+          const active = () => !context.isCancelled && ps.app.activeDocument.id === id && copy.id === id;
+          try {
+            if (!active() || copy.width !== w || copy.height !== h) throw Error('标注参考画布副本不匹配');
+            await copy.resizeImage(width, height, copy.resolution, ps.constants.ResampleMethod.BICUBIC);
+            if (!active() || copy.width !== width || copy.height !== height) throw Error('标注参考图缩放失败');
+            await options.saveProof(request, copy);
+          } finally {
+            if (copy.id === id && inventory().includes(id)) await copy.closeWithoutSaving();
+          }
+          const after = inventory();
+          if (after.length !== before.length || !before.every(key => after.includes(key)) ||
+              ps.app.activeDocument.id !== doc.id) throw Error('标注参考图读取后原文档未恢复');
         });
         if (!await current()) return { stale: true };
-        return { ...frame, width: w, height: h, encoding: 'png', restored: true };
+        return { ...frame, width, height, encoding: 'png', restored: true };
       }, { commandName: '读取标注参考画布', timeOut: 0 });
     }
-    const scale = Math.min(1, 1024 / Math.max(w, h));
-    const width = Math.max(1, Math.round(w * scale));
-    const height = Math.max(1, Math.round(h * scale));
     return ps.core.executeAsModal(async context => {
       if (!await current()) return { stale: true };
       const captured = await withOptionalHiddenGroup(context, async hiddenActive => {
@@ -312,7 +442,8 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         try {
           const data = image.imageData, b = image.sourceBounds, level = image.level ?? 0;
           if (!Number.isInteger(level) || level < 0 || level > 30 || !data || data.componentSize !== 8 ||
-              ![3, 4].includes(data.components) || ![data.width, data.height].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1024)) {
+              ![3, 4].includes(data.components) || ![data.width, data.height].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1024) ||
+              data.width > width || data.height > height) {
             throw Error('原画布像素格式无效');
           }
           const rgba = new Uint8Array(width * height * 4);
@@ -326,6 +457,10 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
             const oy = Math.max(0, Math.min(height - data.height, Math.round((b.top / step) * height / (h / step))));
             const comp = data.components;
             for (let y = 0; y < data.height; y++) {
+              if (comp === 4 && typeof raw.subarray === 'function') {
+                rgba.set(raw.subarray(y * data.width * 4, (y + 1) * data.width * 4), ((oy + y) * width + ox) * 4);
+                continue;
+              }
               for (let x = 0; x < data.width; x++) {
                 const s = (y * data.width + x) * comp;
                 const d = ((oy + y) * width + (ox + x)) * 4;

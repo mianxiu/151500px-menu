@@ -511,6 +511,20 @@ static int runMenuHostImpl(int argc, wchar_t** argv) {
     } else {
         allowed=true;document="示例文档.psd";
         if (selfTest) {
+            {
+                Json row={{"id","task"},{"state","running"},{"pre_dispatch",true},{"elapsed_ms",25},
+                    {"timeline",Json::array({{{"state_label","reading"},{"start_elapsed_ms",0},{"duration_ms",18}}})},
+                    {"predecessor_issue",{{"reason","changed target"}}},
+                    {"completed_step_count",3},{"completed_steps",Json::array({{{"message","kept operation"}}})}};
+                const auto details=ManagerPanel::taskReport(row,true);
+                if(!ManagerPanel::canCancelTask(row) || details.find("18 ms")==std::string::npos ||
+                   details.find("changed target")==std::string::npos || details.find("kept operation")==std::string::npos ||
+                   details.find("most recent steps")==std::string::npos)return 1;
+                row["pre_dispatch"]=false;
+                if(ManagerPanel::canCancelTask(row))return 1;
+                row["state"]="queued";row["restored"]=true;row.erase("timeline");
+                if(ManagerPanel::canCancelTask(row) || ManagerPanel::taskReport(row,false).find("未采集")==std::string::npos)return 1;
+            }
             const auto focusPacket=[](uint32_t epoch,DWORD expires){return LPARAM((uint64_t(epoch)<<32)|expires);};
             const HWND menu=reinterpret_cast<HWND>(1),other=reinterpret_cast<HWND>(2);
             const auto packet=focusPacket(7,1500);
@@ -794,6 +808,10 @@ static int runMenuHostImpl(int argc, wchar_t** argv) {
     const int frameResult=runHostFrames(io,testOrigin,fontAtlas);
     stopSharedMapPipe();
     sharedGradientOffer.close();
+    // A DLL's static destructors can run after Windows has stopped its other
+    // threads. Release GDI+ and join font workers while the UI thread still
+    // owns the windows, including when a self-test frame returned an error.
+    gradientCanvas.shutdown();
     // Failed frames still own the renderer and windows. Tear those down on
     // the UI thread before the unified launcher unloads the menu component.
     ImGui_ImplDX11_Shutdown();ImGui_ImplWin32_Shutdown();ImGui::DestroyContext();releaseTarget();
@@ -804,6 +822,8 @@ static int runMenuHostImpl(int argc, wchar_t** argv) {
     ShortcutCornerTip::clear();
     PreviewPendingHint::shutdown();
     if (IsWindow(window)) DestroyWindow(window);UnregisterClassW(wc.lpszClassName,wc.hInstance);
+    fontSampleOwner().reset();
+    canvasCursorOwner().reset();
     if (iconHandle) DestroyIcon(iconHandle);CoUninitialize();return frameResult;
 }
 

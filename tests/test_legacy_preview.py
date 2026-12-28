@@ -44,7 +44,7 @@ class LegacyTransportTests(unittest.TestCase):
   self.heartbeat.update(photoshop_version='24.0.0',probe_version='0.3.44')
   for changes in ({'legacy_preview_available':False},{'legacy_preview_available':None},
                   {'document_redraw_available':True},{'document_redraw_available':None},
-                  {'probe_version':'0.3.43'}):
+                  {'probe_version':'0.3.31'}):
    before=dict(self.heartbeat);self.heartbeat.update(changes);self.save_heartbeat();native=Mock()
    with patch('backend.uxp_bridge.publish_request') as publish:
     with self.assertRaisesRegex(RuntimeError,'未就绪'):self.call(native)
@@ -73,8 +73,22 @@ class LegacyTransportTests(unittest.TestCase):
   with patch('backend.uxp_bridge.publish_request',side_effect=self.publish),patch('backend.uxp_management.photoshop_running',return_value=True),patch('backend.uxp_bridge.time.monotonic',side_effect=clock),patch('backend.uxp_bridge.time.sleep'):
    with self.assertRaises(UxpResultUnknown):self.call(callback)
   self.assertEqual(callback.call_count,1);self.assertIsNotNone(self.transport.pending.value)
- def test_old_plugin_modern_host_and_missing_capability_reject_before_publication(self):
-  for changes in ({'probe_version':'0.3.31'},{'probe_version':'0.3.42'},{'photoshop_version':'24.2.0'},{'photoshop_version':'23.3.0'},{'photoshop_version':'24.0.0'},{'document_redraw_available':True},{'legacy_preview_available':False}):
+ def test_explicit_legacy_capability_does_not_depend_on_host_version(self):
+  # Match UxpCapabilities. Only the executor and live capability signals
+  # decide the route. Stop at the pre-publication barrier for every case.
+  for host in ('24.2.0','23.3.0','24.0.0'):
+   with self.subTest(host=host),patch('backend.uxp_bridge.publish_request') as publish:
+    self.heartbeat.update(photoshop_version=host,probe_version='0.3.43')
+    self.save_heartbeat()
+    native=Mock()
+    with self.assertRaisesRegex(RuntimeError,'reached guard'):
+     self.transport.call('set_label',preview=self.preview,native_preview=native,
+         command='shape.legacy.preview',target={'session':'session'},
+         before_publish=Mock(side_effect=RuntimeError('reached guard')))
+    publish.assert_not_called();native.assert_not_called()
+    self.assertIsNone(self.transport.pending.value)
+ def test_old_plugin_and_missing_capability_reject_before_publication(self):
+  for changes in ({'probe_version':'0.3.31'},{'probe_version':'0.3.42'},{'document_redraw_available':True},{'legacy_preview_available':False}):
    before=dict(self.heartbeat);self.heartbeat.update(changes);self.save_heartbeat()
    with self.assertRaisesRegex(RuntimeError,'未就绪|0.3.43'):self.call(Mock())
    self.assertIsNone(self.transport.pending.value);self.assertFalse((self.folder/'probe-request.json').exists());self.heartbeat=before

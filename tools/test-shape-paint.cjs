@@ -56,6 +56,20 @@ async function main(){
  assert.deepEqual((await inspect()).mask,oldMask);assert.equal(rollbacks,1);
  const finalMaskHistory=history;
  data=await inspect();r=request(data);r.target={...target,document_id:99};await assert.rejects(api.setLabel(r));assert.equal(history,finalMaskHistory);
+ // A contentLayer set cannot change the fill class of a vector-backed layer.
+ // The first update may already include the angle from a canvas drag.
+ for(const style of ['linear','radial','angle','reflected','diamond']){
+  const keepStroke=copy(stroke),prior=copy(fill),initialHistory=history,initialSets=sets;
+  data=await inspect();r=request(data);
+  const angle=style==='angle'?-0.48:73.82;
+  r.paint.fill={kind:'gradient',enabled:true,method:'perceptual',options:{style,angle},
+    stops:[{rgb:[238,17,17],location:983},{rgb:[255,255,255],location:4096}]};
+  assert.equal((await api.setLabel(r)).verified,true);
+  assert.equal(history,initialHistory+1);assert.equal(sets,initialSets+1);
+  assert.equal(fill.type._value,style);assert.equal(fill.angle._value,angle);
+  assert.deepEqual(stroke,keepStroke);
+  fill=prior;
+ }
  data=await inspect();r=request(data);r.paint.fill={kind:'gradient',enabled:true,stops:[{rgb:[0,0,0],location:0},{rgb:[255,255,255],location:4096}]};
  await api.setLabel(r);assert.equal(fill._obj,'gradientLayer');assert.equal(fill.gradient.transparency.length,2);
  fill.angle._value=40;fill.gradient.colors[0].midpoint=37;fill.gradient.transparency[0].opacity._value=80;

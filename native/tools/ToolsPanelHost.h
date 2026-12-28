@@ -1570,7 +1570,8 @@ struct MenuToolsPanel {
         const bool editableRead=typeset && (pendingAction=="text.canvas" || pendingAction=="text.fonts" || pendingAction=="text.find");
         ImGui::BeginDisabled((pending && mode!="search" && !editableRead && pendingAction!="text.preview" && pendingAction!="text.proof" && pendingAction!="arrange.plan") || !available);
         if(mode=="arrange"){
-            arrangement.draw(scale,pending,hostForeground && available && !composingText(),error,
+            arrangement.draw(scale,pending,hostForeground && available && !composingText() &&
+                (!pending || pendingAction=="arrange.plan"),error,
                 [&](const char* action,const Json& args){submit(action,args);});
         }else if(standaloneDimension){
             drawStandaloneDimension(scale,gap,h,pasteboardColor,available,hostForeground,toolbarInTitle,titleStart,windowButtonsX,titleHeight);

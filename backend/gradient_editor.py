@@ -17,7 +17,7 @@ from . import gradient_map
 from .gradient_css import export_gradient, import_gradient
 from .layer_search import require_available
 from .layer_context import fresh
-from .mask_preview import MaskPreview, checked_effect_order, checked_effect_stack, dispatch_preview, run_preview
+from .mask_preview import MaskPreview, checked_effect_order, checked_effect_stack, dispatch_preview, overlay_bytes, run_preview
 from .operation_target import guarded_script, validate_target
 from .paths import overlay_command
 from .photoshop_com_default import PhotoshopComUnavailable
@@ -213,7 +213,7 @@ class OverlayStack:
         fill,active=self.select(index,rows)
         value=checked_draft({**base,'fill':fill},draft)
         if value['fill']!=active:raise ValueError('当前渐变与叠加列表不匹配')
-        if len(json.dumps([rows,value],ensure_ascii=False).encode())>14000:
+        if len(overlay_bytes([rows,value]))>14000:
             raise ValueError('渐变叠加超出预览容量，请减少条目或色标')
         return rows,value
 

@@ -68,6 +68,43 @@ inline std::string text(const Json& value){
 }
 inline bool yes(const Json& value){return value.is_boolean() && value.get<bool>();}
 
+inline bool canCancelTask(const Json& row){
+    if(yes(valueAt(row,{"restored"})) || text(valueAt(row,{"id"})).empty())return false;
+    const auto& phase=valueAt(row,{"state"});
+    return phase=="queued" || phase=="capturing" || (phase=="running" && yes(valueAt(row,{"pre_dispatch"})));
+}
+inline std::string taskReport(const Json& row,bool english){
+    const auto field=[](const Json& item,const char* key){return text(valueAt(item,{key}));};
+    const auto get=[&](const char* key){return field(row,key);};
+    std::string out=get("label")+"   "+get("state_label")+"   "+get("elapsed_ms")+" ms\n";
+    if(yes(valueAt(row,{"restored"})))out+=english?"Read-only history. No automatic retry.\n":"上次服务的历史记录，只读，不自动重跑。\n";
+    if(get("state")=="queued" && !get("queue_timeout_seconds").empty())
+        out+=std::string(english?"Waiting for the previous operation, up to ":"等待前一项操作，最多 ")+get("queue_timeout_seconds")+" s\n";
+    if(!get("error").empty())out+=get("error")+"\n";
+    if(!get("message").empty() && get("message")!=get("error"))out+=get("message")+"\n";
+    if(!get("wait_error").empty() && get("wait_error")!=get("error"))
+        out+=(english?"Earlier wait error  ":"曾停止等待  ")+get("wait_error")+"\n";
+    const auto& issue=valueAt(row,{"predecessor_issue"});
+    if(issue.is_object()){
+        out+=(english?"Step that stopped the workflow  ":"中止后续操作的步骤  ")+field(issue,"label")+"   "+field(issue,"state_label")+
+             "   "+field(issue,"elapsed_ms")+" ms\n"+field(issue,"reason")+"\n"+get("predecessor_id")+"\n";
+    }
+    const auto& steps=valueAt(row,{"completed_steps"});
+    if(steps.is_array() && !steps.empty()){
+        out+=(english?"Completed prior steps  ":"已完成的前置步骤  ")+get("completed_step_count")+"\n";
+        if(std::to_string(steps.size())!=get("completed_step_count"))
+            out+=english?"Only the most recent steps are listed.\n":"仅列出最近的步骤。\n";
+        for(const auto& step:steps)out+=field(step,"label")+"   "+field(step,"elapsed_ms")+" ms   "+field(step,"message")+"\n";
+    }
+    const auto& phases=valueAt(row,{"timeline"});
+    if(phases.is_array() && !phases.empty()){
+        out+=english?"\nStage     Start offset     Duration\n":"\n阶段     开始于     耗时\n";
+        for(const auto& phase:phases)out+=field(phase,"state_label")+"     +"+field(phase,"start_elapsed_ms")+" ms     "+
+            field(phase,"duration_ms")+" ms"+(yes(valueAt(phase,{"active"}))?(english?" · In progress":" · 进行中"):"")+"\n";
+    }else out+=english?"Older history has no stage timing.\n":"旧版本记录未采集阶段耗时。\n";
+    return out+"\n"+get("id")+"   "+get("channel")+"\n"+get("created_at");
+}
+
 class Pipe {
     static constexpr DWORD maxRequest=32768;
     static constexpr size_t maxResponse=8*1024*1024;
@@ -133,7 +170,7 @@ class Panel {
     Clock::time_point refresh{},sent{},shortcutCheckAfter{};
     ManagerDiagnosticClock diagnosticClock;
     int lastDiagnosticSeconds=0;
-    bool isEnglish=false,taskSelectionInitialized=false,reportedTransportFailure=false,slow=false;
+    bool isEnglish=false,showTaskRaw=false,reportedTransportFailure=false,slow=false;
     bool showDiagnosticDetails=false,showComDetails=false,showUxpDetails=false,showFilterDetails=false,showCanvasDetails=false,showAllAuditChecks=false;
     bool showAdvancedExtensions=false,confirmClosePsForInstall=false;
     bool comCanRestore=false,comLoaded=false,logsLoaded=false,expectingDisconnect=false;
@@ -1835,14 +1872,20 @@ class Panel {
             const auto id=text(valueAt(task,{"id"}));
             if(!id.empty())rows.emplace_back(text(valueAt(task,{"label"}))+"  "+text(valueAt(task,{"state_label"})),id);
         }
-        if(!taskSelectionInitialized && !rows.empty()){taskId=rows.front().second;taskSelectionInitialized=true;}
+        if(rows.empty())taskId.clear();
+        else if(taskId.empty())taskId=rows.front().second;
         choose("##task-list",rows,taskId);
         const Json* selected=nullptr;
         if(tasks.is_array())for(const auto& task:tasks)if(valueAt(task,{"id"})==taskId){selected=&task;break;}
-        action({"取消任务","Cancel task"},"tasks.cancel",selected!=nullptr,{{"id",taskId}});
+        action({"取消任务","Cancel task"},"tasks.cancel",selected && canCancelTask(*selected),{{"id",taskId}});
         uxpRecovery();
         exportReport({"导出任务诊断","Export task diagnostics"},"tasks.list");
-        if(selected)report("##task-report",selected->dump(2));
+        if(selected && button(showTaskRaw?Label{"任务详情","Task details"}:Label{"原始记录","Raw record"}))showTaskRaw=!showTaskRaw;
+        auto content=s({"tasks","persistence_error"});
+        if(!content.empty())content+="\n";
+        if(selected)content+=showTaskRaw?selected->dump(2):taskReport(*selected,isEnglish);
+        else content+=rows.empty()?t({"尚无任务记录。","No task history."}):t({"请选择任务","Select a task"});
+        report("##task-report",content);
     }
     void logs(){
         action({"刷新日志","Refresh logs"},"logs.read");

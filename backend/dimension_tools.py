@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import logging
 import math
 from pathlib import Path
 import re
@@ -499,12 +500,20 @@ class DimensionTools:
     async def read(self, params=None):
         if params is not None and (not isinstance(params, dict) or params):
             raise ValueError('无效的尺寸标注读取参数')
+        started = time.monotonic()
         response = await asyncio.to_thread(
-            self.app.bridge.transport.call, 'inspect', dimension_inspect=True
+            self.app.bridge.transport.call, 'inspect', dimension_inspect=True, timeout=20
         )
         dim = response.get('dimension') if isinstance(response, dict) else None
         if not isinstance(dim, dict):
             raise RuntimeError('尺寸标注信息读取失败，请确认 UXP 插件已加载')
+        metrics = dim.get('read_metrics')
+        if isinstance(metrics, dict):
+            timings = {k: metrics[k] for k in ('tree_ms', 'groups_ms', 'xmp_layers', 'xmp_batches')
+                       if type(metrics.get(k)) is int and 0 <= metrics[k] <= 1000000}
+            logging.info('Dimension inspect elapsed_ms=%d route=%s metrics=%s',
+                         (time.monotonic() - started) * 1000,
+                         'multiGet' if metrics.get('route') == 'multiGet' else 'dom', timings)
         raw_target = dim.get('target')
         if not isinstance(raw_target, dict) or not raw_target.get('session'):
             raise RuntimeError('当前 Photoshop 文档目标无效')

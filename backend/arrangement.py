@@ -108,17 +108,48 @@ def _layer(item):
                 opacity=number(item.get('opacity'),0,100),rgb=_color(item.get('rgb')))
 
 
+def measure_step(layers):
+    """Measure two samples without inferring rotation from an axis-aligned box."""
+    if len(layers)!=2:
+        return None
+    a,b=layers
+    step=[b['x']-a['x'],b['y']-a['y']]
+    sx,sy=(100*b[k]/a[k] for k in ('width','height'))
+    if not (1<=sx<=1000 and 1<=sy<=1000) or max(map(abs,step))>LIMIT:
+        return None
+    hue=0
+    if a['rgb'] and b['rgb']:
+        left,right=(colorsys.rgb_to_hsv(*row['rgb']) for row in (a,b))
+        if min(left[1],right[1])>1e-6:
+            hue=((right[0]-left[0])*360+180)%360-180
+    return dict(step=step,scale=sx,scale_y=sy,opacity=b['opacity']-a['opacity'],hue=hue)
+
+
+def _stored_params(params):
+    # A compact command must reopen with the same defaults as its preview.
+    full = dict(columns=1, step=[0,0], center=[0,0], sweep=360, scale=100,
+                rotate=0, opacity=0, hue=0, jitter=0, seed=0, spacing=0, perceptual=True)
+    full.update(params)
+    if not full.get('path'):
+        full.pop('path', None)
+    return full
+
+
 def plan(layers, params):
     if not isinstance(layers,list) or not 1<=len(layers)<=16 or not isinstance(params,dict):
         raise ValueError('请选择 1 至 16 个有效源图层')
     layers = [_layer(layer) for layer in layers]
     if len({layer['id'] for layer in layers})!=len(layers):
         raise ValueError('源图层重复')
-    if params.keys()-{'mode','count','spacing','columns','step','center','sweep','scale','rotate',
+    if params.keys()-{'mode','count','spacing','columns','step','center','sweep','scale','scale_y','rotate',
                       'opacity','hue','jitter','seed','path','perceptual','morph'}:
         raise ValueError('存在不支持的阵列参数')
     mode = params.get('mode')
-    if mode not in ('line','grid','radial','path','blend') or (mode=='blend') != (len(layers)>1):
+    if mode=='repeat':
+        if len(layers)!=2:
+            raise ValueError('续排需要两个样本图层')
+        layers=layers[1:]
+    elif mode not in ('line','grid','radial','path','blend') or (mode=='blend') != (len(layers)>1):
         raise ValueError('阵列需要一个源图层，混合需要至少两个源图层')
     count = number(params.get('count'),1,MAX_COPIES,integer=True)
     step = point(params.get('step',[0,0]))
@@ -126,6 +157,7 @@ def plan(layers, params):
     columns = number(params.get('columns',1),1,MAX_COPIES,integer=True)
     sweep = number(params.get('sweep',360),-360,360)
     scale = number(params.get('scale',100),1,1000)/100
+    scale_y = number(params.get('scale_y',params.get('scale',100)),1,1000)/100
     rotation = number(params.get('rotate',0),-360,360)
     opacity = number(params.get('opacity',0),-100,100)
     hue = number(params.get('hue',0),-360,360)
@@ -182,7 +214,7 @@ def plan(layers, params):
                 y+=rng.uniform(-jitter,jitter)
             fraction=t if mode=='blend' else k
             width=(start['width']+t*(end['width']-start['width']))*scale**fraction
-            height=(start['height']+t*(end['height']-start['height']))*scale**fraction
+            height=(start['height']+t*(end['height']-start['height']))*scale_y**fraction
             alpha=start['opacity']+t*(end['opacity']-start['opacity'])+opacity*fraction
             color=_mix(start['rgb'],end['rgb'],t,perceptual) if mode=='blend' else start['rgb']
             result.append(dict(source=start['id'],x=number(x,-LIMIT,LIMIT),y=number(y,-LIMIT,LIMIT),
@@ -227,10 +259,10 @@ class Arrangement:
                       'opacity','hue','jitter','seed','perceptual'}
             if (not isinstance(saved,dict) or required-saved.keys() or
                     saved.get('morph') and not observed.get('vector_sources') or
-                    ('path' in saved and (not isinstance(saved['path'],list) or len(saved['path'])!=3))):
+                    ('path' in saved and (not isinstance(saved['path'],list) or not 2<=len(saved['path'])<=64))):
                 raise ValueError('保存的阵列参数不完整')
             plan(layers,saved)
-        observed={**observed,'layers':layers}
+        observed={**observed,'layers':layers,'increment':measure_step(layers)}
         self.snapshot = copy.deepcopy(observed)
         return observed
 
@@ -255,5 +287,5 @@ class Arrangement:
             raise ValueError('阵列快照已过期')
         self.snapshot = self.preview = None
         result = await self.app.bridge.execute_arrangement(
-            data['target'],{**args,'items':rows},before_dispatch=guard)
+            data['target'],{**args,'params':_stored_params(approved['params']),'items':rows},before_dispatch=guard)
         return {'message':'已创建 %d 个副本，可一次撤销'%len(rows),'task_id':result.get('task_id')}

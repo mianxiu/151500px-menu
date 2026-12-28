@@ -68,6 +68,7 @@ class TaskStore:
                         item['id'] in records or item.get('state') not in STATES):
                     raise ValueError('无效任务记录')
                 item.pop('state_label', None)
+                item.pop('pre_dispatch', None)
                 item['restored'] = True
                 # An old COM instance cannot be queried reliably after restart.
                 # Never infer success or resubmit a modifying command.
@@ -200,11 +201,14 @@ class TaskStore:
     def _updated(self, previous, state, details):
         if previous.get('restored'):raise ValueError('历史任务只读，不能重新执行或更改结果')
         old = previous['state']
-        if state != old and state not in TRANSITIONS.get(old, set()):
+        cancelling_before_submit = (old == 'running' and state == 'cancel-requested'
+                                    and previous.get('pre_dispatch') is True)
+        if state != old and state not in TRANSITIONS.get(old, set()) and not cancelling_before_submit:
             raise ValueError(f'Invalid task transition: {old} -> {state}')
         elapsed = round((time.monotonic()-previous['_started'])*1000)
         record = dict(previous)
         if state != old:
+            record.pop('pre_dispatch', None)
             timeline = previous['timeline']
             last = timeline[-1]
             record['timeline'] = [*timeline[:-1], {**last,'duration_ms':max(0, elapsed-last['start_elapsed_ms'])},
@@ -262,6 +266,15 @@ class TaskStore:
             record = self.records[task_id]
         return self._item(record)
 
+    def cancel_requested(self, task_id):
+        # Avoid copying large targets and timelines at every safe point.
+        with self._condition:
+            return self.records[task_id].get('cancel_requested') is True
+
+    def preparing(self, task_id):
+        with self._condition:
+            return self.records.get(task_id, {}).get('pre_dispatch') is True
+
     def _item(self, record, *, copy_details=True):
         if copy_details:record = deepcopy(record)
         else:
@@ -270,7 +283,8 @@ class TaskStore:
         started=record.pop('_started')
         if started is not None and record['state'] in TRANSITIONS:
             record['elapsed_ms']=round((time.monotonic()-started)*1000)
-        record['state_label']=STATES[record['state']]
+        record['state_label']=('提交前核验' if record['state']=='running' and record.get('pre_dispatch') is True
+                               and started is not None else STATES[record['state']])
         for index, phase in enumerate(record.get('timeline', [])):
             phase['state_label'] = STATES[phase['state']]
             phase['active'] = started is not None and record['state'] in TRANSITIONS and index == len(record['timeline'])-1

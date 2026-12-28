@@ -29,6 +29,11 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         pulse.write_text(json.dumps(heartbeat),'utf-8')
         target={'session':'one','document_id':1,'active_layer_id':2,'layer_ids':[2,3]}
         payload=dict(revision='one-arr-1',items=[dict(source=2),dict(source=2)],params=dict(mode='blend'))
+        with patch('backend.uxp_bridge.publish_request') as publish:
+            with self.assertRaisesRegex(RuntimeError,'0.3.316'):
+                self.bridge.transport.call('set_label',command='layer.arrange',target=target,
+                                           arrangement=dict(payload,params=dict(mode='repeat')))
+            publish.assert_not_called()
         with patch('backend.uxp_bridge.publish_request',wraps=publish_request) as publish:
             with self.assertRaises(UxpResultUnknown):
                 await self.bridge.execute_arrangement(target,payload)

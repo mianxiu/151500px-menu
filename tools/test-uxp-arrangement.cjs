@@ -13,7 +13,7 @@ function paths(x){
 
 function host(fault=''){
   let seq=1,history=5,groupId;
-  const transactions=[];
+  const transactions=[],progress=[];
   const doc={id:11,layers:[],activeLayers:[]};
   const make=(x,rgb=null)=>{
     const layer={id:seq++,kind:'shape',opacity:100,rgb,paths:paths(x),
@@ -51,7 +51,10 @@ function host(fault=''){
     doc.activeLayers=[group];
     return group;
   };
-  const modal={hostControl:{
+  const modal={reportProgress(step){
+    progress.push(step);
+    if(fault==='cancel-before' || fault==='cancel-last' && step.value>0)this.isCancelled=true;
+  },hostControl:{
     async suspendHistory(){return 1;},
     async resumeHistory(id,commit){
       assert.equal(id,1);transactions.push(commit);
@@ -117,13 +120,19 @@ function host(fault=''){
         opacity:70,angle:0,rgb:[0,255,0]}));
     return {arrangement:{revision,params:{mode:'line',count},items},expires_at_ms:Date.now()+8000,target:{...target}};
   }
-  return {prepare,tool,doc,original,transactions,change(){history++;},group:()=>lookup(groupId)};
+  return {prepare,tool,doc,original,transactions,progress,modal,change(){history++;},group:()=>lookup(groupId)};
 }
 (async()=>{
   for(const n of [1,2,128]){
     const h=host(),cmd=await h.prepare(n);
     const result=await h.tool.apply(cmd);
     assert.equal(result.count,n);
+    if(n<8)assert.deepEqual(h.progress,[]);
+    else {
+      assert.equal(h.progress[0].value,0);
+      assert.equal(h.progress.at(-1).value,n/(n+1));
+      assert.ok(h.progress.every((p,i)=>p.commandName && p.value<1 && (!i||p.value>h.progress[i-1].value)));
+    }
     assert.deepEqual(h.transactions,[true]);
     assert.deepEqual(h.original.rgb,[255,0,0]);
     assert.equal(h.group().layers.length,n);
@@ -134,6 +143,19 @@ function host(fault=''){
     assert.equal(read.layers[0].id,1);
     await assert.rejects(h.tool.apply(cmd));
     assert.deepEqual(h.transactions,[true]);
+  }
+  for(const fault of ['cancel-before','cancel-last']){
+    const h=host(fault),cmd=await h.prepare(16);
+    await assert.rejects(h.tool.apply(cmd),/取消/);
+    assert.deepEqual(h.transactions,fault==='cancel-before'?[]:[false]);
+    assert.deepEqual(h.doc.layers,[h.original]);
+    assert.deepEqual(h.doc.activeLayers,[h.original]);
+    await assert.rejects(h.tool.apply(cmd),/过期/);
+  }
+  {
+    const h=host(),cmd=await h.prepare(8);
+    delete h.modal.reportProgress;
+    assert.equal((await h.tool.apply(cmd)).count,8);
   }
   for(const edit of [
     (h,c)=>h.change(),(h,c)=>h.doc.id++,(h,c)=>h.original.locked=true,
@@ -170,5 +192,26 @@ function host(fault=''){
     }
     assert.deepEqual(h.original.paths,paths(10));
   }
-  console.log('PASS 29 arrangement cases: 1..128, vector paths, XMP, identity, stale plan, rollback and lost exits');
+  for(const fault of ['','source','count','path','morph','spacing','third']){
+    const h=host(fault==='third'?'':'path'),cmd=await h.prepare(2);
+    const params=cmd.arrangement.params={mode:'repeat',count:2,step:[12,6],scale:100,scale_y:100};
+    for(const item of cmd.arrangement.items)item.source=fault==='source'||fault==='third'?1:2;
+    if(fault==='count')params.count=3;
+    if(fault==='path')params.path=[[1,1],[2,2]];
+    if(fault==='morph')params.morph=true;
+    if(fault==='spacing')params.spacing=2;
+    if(fault){
+      await assert.rejects(h.tool.apply(cmd),/第二个样本/);
+      assert.deepEqual(h.transactions,[]);
+    }else{
+      const reply=await h.tool.apply(cmd);
+      assert.equal(reply.count,2);
+      assert.deepEqual(h.transactions,[true]);
+      const reopened=await h.tool.inspect();
+      assert.deepEqual(reopened.saved,params);
+      assert.deepEqual(reopened.layers.map(x=>x.id),[1,2]);
+    }
+    assert.deepEqual(h.original.rgb,[255,0,0]);
+  }
+  console.log('PASS arrangement: 1..128, two-sample repeats, vector paths, XMP, identity, stale plan, rollback and lost exits');
 })().catch(e=>{console.error(e);process.exitCode=1;});

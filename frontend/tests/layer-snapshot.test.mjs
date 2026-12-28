@@ -11,7 +11,30 @@ function host(layers){
  const ps={constants:{LayerKind:k,DocumentMode:{RGB:'RGB',CMYK:'CMYK',LAB:'LAB',GRAYSCALE:'GRAY'},BitsPerChannelType:{EIGHT:8,SIXTEEN:16}},app:{documents:[doc],activeDocument:doc},action:{batchPlay(){throw Error('No AM calls on snapshot path');}}};
  return {doc,ps,old:reference(ps,'s'),next:current(ps,'s')};
 }
-function equal(h,quick=false){assert.deepEqual(h.next.selectionContext(quick),h.old.selectionContext(quick));}
+function equal(h,quick=false){
+ // Keep every frozen UXP18 field. Group folding was introduced later.
+ const expected=h.old.selectionContext(quick);
+ if(expected?.layer_ids?.length){
+  const groups=new Set();
+  for(const layer of h.doc.activeLayers){
+   if(layer.kind==='group' && !layer.isBackgroundLayer)groups.add(layer.id);
+   else if(layer.parent?.kind==='group')groups.add(layer.parent.id);
+  }
+  if(groups.size)expected.collapse_group_ids=[...groups].sort((a,b)=>a-b);
+ }
+ assert.deepEqual(h.next.selectionContext(quick),expected);
+}
+
+test('collapse targets include the selected group or direct parent exactly once in numeric order',()=>{
+ const root={id:22,kind:'group',parent:null},inner={id:10,kind:'group',parent:root};
+ const leaf={id:11,kind:'pixel',parent:inner},other={id:2,kind:'group',parent:null};
+ inner.layers=[leaf];root.layers=[inner];other.layers=[];
+ const h=host([root,other]);
+ h.doc.activeLayers=[leaf,other,inner];
+ assert.deepEqual(h.next.selectionContext().collapse_group_ids,[2,10]);
+ h.doc.activeLayers=[inner];
+ assert.deepEqual(h.next.selectionContext(true).collapse_group_ids,[10]);
+});
 
 test('optimized snapshots match frozen UXP18 fields for all root selections, locks, kinds and background positions',()=>{
  let comparisons=0;

@@ -526,6 +526,26 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 if (testedActions.back()!="moveToBottom" || testedActions.size()!=3) throw std::runtime_error("Hold release must execute exactly once");
                 holdFinished=false;pieReady=true;finishHold(point(0,0));
                 if (testedActions.back()!="hide") throw std::runtime_error("Empty hold release must cancel");
+                // The last visible action must never become the fallback when
+                // release lands on the title, an empty area or the invocation.
+                const auto expectCancel=[&](POINT frozen,POINT current,bool moved){
+                    holdFinished=false;pieReady=true;holdMoved=moved;renderedHit=3;
+                    const auto before=testedActions.size();
+                    finishHold(frozen,true,&current);
+                    finishHold(rowPoint,true,&rowPoint);
+                    if(!holdFinished || testedActions.size()!=before+1 || testedActions.back()!="hide")
+                        throw std::runtime_error("Release outside the highlighted action did not cancel once");
+                };
+                holdOrigin=rowPoint;
+                expectCancel(rowPoint,rowPoint,false);
+                holdOrigin=point(0,0);
+                const auto titlePoint=point(0,-34),gapPoint=point(30,0);
+                for(const auto neutral:{holdOrigin,titlePoint,gapPoint}){
+                    expectCancel(neutral,neutral,true);
+                    expectCancel(neutral,rowPoint,true);
+                    expectCancel(rowPoint,neutral,true);
+                }
+                renderedHit=-1;
                 holdFinished=false;pieReady=false;finishHold(rowPoint);
                 if (testedActions.back()!="hide") throw std::runtime_error("Release before first render must cancel");
                 for (int i=0;i<8;++i) {

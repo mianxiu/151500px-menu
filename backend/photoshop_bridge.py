@@ -44,6 +44,8 @@ class PhotoshopBridge:
         self.focus_guard = None
         self.tasks = TaskStore(path=task_history)
         self.operation_timeout = 45
+        self.capture_timeout = None  # default to the ordinary command budget
+        self.batch_timeout = 120
         self._captured_app = self._captured_target = None
         self.ui_theme = 'dark'
         self.ui_font_size = 'small'
@@ -179,16 +181,41 @@ class PhotoshopBridge:
             self._queue_changed.set()
             return {'task_id':task_id,'message':'排队任务已取消，未提交修改'}
         if task['state'] == 'cancel-requested':
-            return {'task_id':task_id,'message':'取消已请求，等待目标读取结束；不会提交修改'}
-        if task['state'] != 'capturing':
-            raise ValueError('仅可取消尚在读取目标的任务；已提交的操作不能强制中断，等待 Photoshop 返回结果')
+            return {'task_id':task_id,'message':'已请求取消，等待当前检查结束，不会提交修改'}
+        if task['state'] != 'capturing' and not (task['state']=='running' and task.get('pre_dispatch') is True):
+            raise ValueError('仅可取消尚未提交的任务。已提交的操作不能强制中断，等待 Photoshop 返回结果')
         self.tasks.update(task_id,'cancel-requested',cancel_requested=True,
-                          message='已请求取消，等待目标读取结束；不会提交修改')
+                          message='已请求取消，等待当前检查结束，不会提交修改')
         return {'task_id':task_id,'message':'已请求取消；不会提交修改'}
 
     def _check_cancel(self, task_id):
-        if self.tasks.get(task_id).get('cancel_requested'):
+        if self.tasks.cancel_requested(task_id):
             raise TaskCancelled('任务已取消，未提交 Photoshop 修改')
+
+    def _record_dependency(self, task_id, previous):
+        # Bind to the actual predecessor at the head of the queue. Multiple
+        # requests may have been waiting on the same original active command.
+        completed = list(previous.get('completed_steps', ()))
+        succeeded = previous['state']=='succeeded' and not previous.get('operation_cancelled')
+        if succeeded:
+            completed.append(dict(id=previous['id'],action=previous['action'],
+                                  label=previous['label'],message=previous.get('message',''),
+                                  elapsed_ms=previous['elapsed_ms']))
+        # A blocked follower may outlive the failing row in the bounded history.
+        # Keep the reason, never the command payload or a nested chain of records.
+        issue = {}
+        if not succeeded or previous.get('wait_error'):
+            issue['predecessor_issue'] = {
+                'label':previous['label'], 'elapsed_ms':previous['elapsed_ms'],
+                'state_label':'已取消' if previous.get('operation_cancelled') else previous['state_label'],
+                'reason':previous.get('error') or previous.get('wait_error') or previous.get('message',''),
+            }
+        self.tasks.update(task_id,'queued',persist=False,
+                          predecessor_id=previous['id'],predecessor_state=previous['state'],
+                          predecessor_wait_error=bool(previous.get('wait_error')),
+                          predecessor_cancelled=bool(previous.get('operation_cancelled')),
+                          completed_step_count=previous.get('completed_step_count',0)+int(succeeded),
+                          completed_steps=completed[-self.queue_limit:],**issue)
 
     async def execute(self, action, before_dispatch=None, enqueue=False):
         command = validate_command(action)
@@ -204,7 +231,7 @@ class PhotoshopBridge:
         target, app = dict(active['target']), self._captured_app
         task_id = self.tasks.create(action,command.label,state='queued',target=target,
                                     wait_reason='previous-operation',queue_timeout_seconds=self.queue_timeout,
-                                    predecessor_id=active['id'],
+                                    predecessor_id=active['id'],bound_to_task_id=active['id'],
                                     message='等待前一项任务结束；目标改变时取消')
         self._queue.append(task_id)
         deadline = time.monotonic()+self.queue_timeout
@@ -218,6 +245,9 @@ class PhotoshopBridge:
                 if remaining<=0:raise TaskCancelled('排队期限已到，未提交 Photoshop 修改')
                 if self._queue[0]==task_id and not self.busy:
                     previous = self.tasks.get(self._active_task_id)
+                    self._record_dependency(task_id,previous)
+                    if previous.get('operation_cancelled'):
+                        raise TaskCancelled('前一项操作已取消，未提交后续修改')
                     if previous['state']!='succeeded' or previous.get('wait_error'):
                         raise TaskCancelled('前一项操作失败或曾超时，排队任务已取消；请检查 Photoshop')
                     self._queue.pop(0)
@@ -255,8 +285,15 @@ class PhotoshopBridge:
             raise RuntimeError("服务正在退出")
         if self.busy:
             raise RuntimeError("上一项操作尚未完成，请稍后再试")
+        capture_timeout = self.operation_timeout if self.capture_timeout is None else self.capture_timeout
+        # A layer.arrange request can legitimately spend 90 s inside the modal
+        # after entry. Leave time for entry, verification and the terminal receipt.
+        batch = action in ('text.split','text.object','text.proof','layer.arrange')
+        execution_timeout = self.batch_timeout if batch else self.operation_timeout
+        if action=='editStyle' or interactive:
+            execution_timeout = None
         self.busy = True
-        if task_id:self.tasks.update(task_id,'capturing',persist=False,wait_reason='',message='开始重新核验固定目标')
+        if task_id:self.tasks.update(task_id,'capturing',persist=False,wait_reason='',message='')
         else:task_id = self.tasks.create(action, command.label, persist=False, **({'channel':channel} if channel else {}))
         self._active_task_id = task_id
         future = None
@@ -271,7 +308,10 @@ class PhotoshopBridge:
                     if error:raise error
                     if result_target:target=result_target(completed.result())
                     message = self._result_message(action, completed.result())
-                    self.tasks.update(task_id, 'succeeded', message=message, error='',target=target)
+                    cancelled=(action in ('shape.paint','editStyle','pasteStyle') and
+                               json.loads(completed.result()).get('cancelled') is True)
+                    self.tasks.update(task_id, 'succeeded', message=message, error='',target=target,
+                                      **({'operation_cancelled':True} if cancelled else {}))
                 except Exception as exc:
                     error = exc
                     if getattr(exc,'result_unknown',False):
@@ -290,18 +330,24 @@ class PhotoshopBridge:
             self._check_cancel(task_id)
             reader = self._capture_queued_target if binding else capture or self._capture_target
             future = asyncio.get_running_loop().run_in_executor(self.executor, run_with_deadline,
-                time.monotonic()+self.operation_timeout, reader, *((binding,) if binding else ()))
-            target = await asyncio.wait_for(asyncio.shield(future), self.operation_timeout)
+                time.monotonic()+capture_timeout, reader, *((binding,) if binding else ()))
+            target = await asyncio.wait_for(asyncio.shield(future), capture_timeout)
             self._check_cancel(task_id)
             logging.info('Operation target captured: action=%s target=%s', action, target)
-            self.tasks.update(task_id, 'running', target=target)
+            # The durable running record must precede dispatch. The disk wait
+            # and the final menu/target check are still safe cancellation points.
+            self.tasks.update(task_id, 'running', target=target, pre_dispatch=True,
+                              capture_timeout_seconds=capture_timeout,
+                              execution_timeout_seconds=execution_timeout)
             await self._check_dispatch_history(channel)
+            self._check_cancel(task_id)
             # Recheck the menu session after the durable-write wait, so opening
             # a new menu while disk I/O completes cancels the old operation.
             if before_dispatch:
                 await before_dispatch(target)
-            execution_timeout = 120 if action in ('text.split','text.object','text.proof') else self.operation_timeout
-            if action=='editStyle' or interactive:execution_timeout = None
+                self._check_cancel(task_id)
+            # No await between closing the gate and handing work to the executor.
+            self.tasks.update(task_id, 'running', persist=False, pre_dispatch=False)
             deadline = time.monotonic()+execution_timeout if execution_timeout is not None else None
             future = asyncio.get_running_loop().run_in_executor(self.executor, run_with_deadline, deadline, execute or self._execute, action)
             self._operation_future = future
@@ -312,12 +358,15 @@ class PhotoshopBridge:
             return {"message": self._result_message(action,result), "result": str(result or ""), "target":target, 'task_id':task_id}
         except asyncio.TimeoutError:
             if not dispatched:
-                message='目标读取超时，未执行操作'
-                self.tasks.update(task_id,'cancel-requested',error=message)
+                message='提交前核验超时，未执行操作' if target is not None else '目标读取超时，未执行操作'
+                self.tasks.update(task_id,'cancel-requested',error=message,
+                                  timeout_stage='pre-dispatch' if target is not None else 'capture',
+                                  capture_timeout_seconds=capture_timeout)
             else:
                 message='操作超时，结果尚未确定；请检查 Photoshop，避免重复操作'
                 if self.tasks.get(task_id)['state']=='running':
-                    self.tasks.update(task_id,'result-unknown',error=message,wait_error=message)
+                    self.tasks.update(task_id,'result-unknown',error=message,wait_error=message,
+                                      timeout_stage='execution-wait')
             error=RuntimeError(message);error.task_id=task_id
             raise error from None
         except asyncio.CancelledError:
@@ -343,7 +392,7 @@ class PhotoshopBridge:
                 else:
                     self.busy = False
                     if self.tasks.get(task_id)['state']=='cancel-requested':
-                        self.tasks.update(task_id,'cancelled',message='目标读取已结束，未提交修改')
+                        self.tasks.update(task_id,'cancelled',message='提交前检查已结束，未提交修改')
                     self._queue_changed.set()
 
     def _result_message(self, action, result):

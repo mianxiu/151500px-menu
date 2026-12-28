@@ -437,6 +437,10 @@ class UxpTransport:
                     raise RuntimeError('画布表格需要加载 UXP 0.3.161')
                 if (payload.get('new_text') or payload.get('text',{}).get('new_text')) and version(heartbeat.get('probe_version'))<(0,3,163):
                     raise RuntimeError('画布新建文字需要加载 UXP 0.3.163')
+                if (payload.get('command')=='layer.arrange' and
+                        (payload.get('arrangement') or {}).get('params',{}).get('mode')=='repeat' and
+                        version(heartbeat.get('probe_version'))<(0,3,316)):
+                    raise RuntimeError('两层续排需要正常重启 Photoshop 加载 UXP 0.3.316 或更新版本')
                 if (payload.get('arrangement_inspect') or payload.get('command')=='layer.arrange') and version(heartbeat.get('probe_version'))<(0,3,313):
                     raise RuntimeError('混合与阵列需要正常重启 Photoshop 加载 UXP 0.3.313 或更新版本')
                 if (payload.get('dimension_inspect') or payload.get('dimension_canvas') or payload.get('command')=='dimension.apply') and version(heartbeat.get('probe_version'))<(0,3,285):
@@ -652,7 +656,11 @@ class UxpTransport:
                     data={**{k:request[k] for k in ('id','session','operation','token')},'params':params}
                     if len(json.dumps(data,ensure_ascii=False).encode('utf-8'))>2097152:raise ValueError('文字对象参数超出上限')
                     input_path=folder/('text-object-input-'+identity+'.json')
-                encoded=json.dumps(request,ensure_ascii=False)
+                if payload.get('command') in ('gradient.effect','shape.paint','shape.preview','shape.legacy.preview'):
+                    from .mask_preview import overlay_bytes
+                    encoded=overlay_bytes(request)
+                else:
+                    encoded=json.dumps(request,ensure_ascii=False).encode('utf-8')
                 limit=16384 if (operation=='set_label' and payload.get('command')=='gradient.pasteLayers' and
                                 version(heartbeat.get('probe_version'))>=(0,3,145)) else 4096
                 if payload.get('command')=='gradient.effect':limit=16384
@@ -660,7 +668,7 @@ class UxpTransport:
                 if (payload.get('command') in ('shape.paint','shape.preview','shape.legacy.preview') and
                         version(heartbeat.get('probe_version'))>=(0,3,308)):limit=16384
                 if 'layer_move' in payload or payload.get('command')=='layer.moveToTarget':limit=32768
-                if len(encoded.encode('utf-8'))>limit:raise ValueError('UXP 请求超出本地协议长度，未提交操作')
+                if len(encoded)>limit:raise ValueError('UXP 请求超出本地协议长度，未提交操作')
                 temporary=folder/(identity+'.tmp')
                 task_deadline=worker_deadline.get()
                 if task_deadline is not None and time.monotonic() >= task_deadline:
@@ -695,7 +703,7 @@ class UxpTransport:
                     if text_request is not None:
                         from .settings import atomic_json
                         atomic_json(text_request,request)
-                    temporary.write_text(encoded,'utf-8')
+                    temporary.write_bytes(encoded)
                     if modifying and self.task_history is not None:self.task_history.check_persistence()
                     # Arm after staging to avoid consuming our own temporary
                     # file events, but before a reply can possibly arrive.
@@ -732,6 +740,10 @@ class UxpTransport:
                         response=self.pending.read_result(allow_unknown=True) if modifying else json.loads(response_path.read_text('utf-8-sig'))
                         if trace_group:max_read=max(max_read,time.perf_counter()-reading)
                         if response is not None and response.get('id')==identity and (native_wait is None or native_wait.done()):
+                            if operation=='inspect' and ('dimension_inspect' in payload or 'dimension_canvas' in payload) and (
+                                    response.get('schema')!=1 or response.get('session')!=request['session'] or
+                                    response.get('operation')!='inspect' or response.get('phase') not in ('completed','failed')):
+                                raise RuntimeError('标注读取回执身份不符')
                             if smart_copy and (response.get('schema')!=1 or
                                     any(response.get(key)!=request[key] for key in ('session','operation'))):
                                 raise UxpRequestFailed('剪贴板读取回执身份不符')
@@ -841,6 +853,9 @@ class UxpTransport:
                         'elapsed_ms':round((time.monotonic()-started)*1000)})
                     logging.info('Typeset UXP request=%s stage=receipt outcome=unknown elapsed_ms=%d',identity,(time.monotonic()-started)*1000)
                     raise UxpResultUnknown('Photoshop 正文和样式读取未获回执，已保留原读取记录')
+                if operation=='inspect' and payload.get('dimension_inspect') is True:
+                    logging.warning('Dimension inspect id=%s outcome=unknown elapsed_ms=%d',identity,(time.monotonic()-started)*1000)
+                    raise UxpResultUnknown('尺寸标注读取未获回执，未重发，请检查 Photoshop 是否仍在忙碌')
                 if smart_copy:raise RuntimeError('复制未获回执，未重发；请核对剪贴板')
                 raise UxpResultUnknown('UXP 回应超时，结果待核对；已阻止新操作，不自动重发')
             finally:

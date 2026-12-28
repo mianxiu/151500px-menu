@@ -255,6 +255,28 @@ class MaskPreviewTests(unittest.TestCase):
         regular.release_drag()
         self.assertNotIn('dragging',json.loads(self.path.read_text('utf-8')))
 
+    def test_utf8_mailbox_drops_optional_hint_at_byte_limit_and_preserves_last_frame(self):
+        def bind(token):
+            preview=MaskPreview(1,paint())
+            preview.gradient_overlay=True
+            preview.effect_stack=[dict(source=0,mode='normal',opacity=80,enabled=True,name='色标🌈')]
+            preview.bind(self.folder,dict(self.request,token=token))
+            return self.path.read_bytes()
+
+        with patch('backend.mask_preview.time.time',return_value=1800000000):
+            sample=bind('x')
+            self.assertTrue(json.loads(sample)['dragging'])
+            # Vary the envelope length to test the exact protocol boundary.
+            token='x'*(16384-len(sample)+len(b',"dragging":true')+1)
+            full=bind(token)
+            self.assertEqual(len(full),16384)
+            self.assertNotIn('dragging',json.loads(full))
+            self.assertEqual(json.loads(full)['paint']['effect_stack'][0]['name'],'色标🌈')
+            with self.assertRaisesRegex(ValueError,'协议长度'):
+                bind(token+'x')
+            self.assertEqual(self.path.read_bytes(),full)
+            self.assertFalse(list(self.folder.glob('*.tmp')))
+
     def test_identical_drag_does_not_wake_writer_but_same_commit_does(self):
         preview=MaskPreview(8,paint());preview.bind(self.folder,self.request)
         wakes=[];preview.set_publish_notifier(lambda:wakes.append(preview.seq))

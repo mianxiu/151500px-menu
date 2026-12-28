@@ -14,11 +14,33 @@ from backend.menu_tools import MenuTools, document_view_from_gradient
 from backend.text_tools import TextTools
 from backend.layer_search import LayerSearch
 from backend.desktop import Desktop, typeset_bounds
-from backend.text_canvas import CanvasTargetChanged, CanvasUnavailable, connection, read as read_canvas, valid_text_frame
+from backend.text_canvas import CanvasTargetChanged, CanvasUnavailable, connection, read as read_canvas, read_reference, valid_text_frame
 from backend.paths import ROOT
 
 
 class CanvasGeometryTests(unittest.TestCase):
+    def test_dimension_png_thumbnail_checks_source_and_actual_size(self):
+        key='a'*32
+        target={'session':'s','document_id':1,'active_layer_id':2}
+        saved={'target':target,'revision':'r','canvas_history':3,'document':[6240,4160,72]}
+        frame={'frame_id':key,'document_id':1,'layer_id':2,'history':3,'width':1024,'height':683,
+               'source_width':6240,'source_height':4160,'encoding':'png','restored':True}
+        with TemporaryDirectory() as folder:
+            bridge=Mock()
+            bridge.transport.folder=folder
+            bridge.transport.call.return_value={'id':key,'session':'s','result':frame}
+            path=Path(folder)/('text-proof-'+key+'.png')
+            header=b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR'+(1024).to_bytes(4,'big')
+            path.write_bytes(header+(683).to_bytes(4,'big'))
+            with self.assertRaises(CanvasUnavailable):read_reference(bridge,saved)
+            with self.assertRaises(CanvasTargetChanged):read_reference(bridge,{**saved,'document':[6241,4160,72]},dimension=True)
+            memory,info=read_reference(bridge,saved,dimension=True)
+            with memory:
+                self.assertEqual((info['width'],info['height'],info['source_width'],info['source_height']),(1024,683,6240,4160))
+            path.write_bytes(header+(682).to_bytes(4,'big'))
+            with self.assertRaisesRegex(RuntimeError,'实际尺寸'):read_reference(bridge,saved,dimension=True)
+            self.assertFalse(path.exists())
+
     def test_generator_connection_uses_limited_process_query_and_verifies_both_paths(self):
         code='a'*32
         ready={'version':3,'token':code,'photoshopPid':11,'pid':12}
@@ -279,6 +301,18 @@ class MenuToolsTests(unittest.IsolatedAsyncioTestCase):
 
     def request(self,action='layers.search',request=1,epoch=7,args=None):
         return {'menu_epoch':epoch,'params':{'request':request,'action':action,'args':args or {}}}
+
+    async def test_dimension_read_does_not_wait_for_a_gradient_view(self):
+        target={'session':'s','document_id':1,'active_layer_id':2,'layer_ids':[2]}
+        read=Mock(return_value={'dimension':{'target':target,'revision':'d','document':[1024,512,72],
+                                            'canvas_history':5,'canvas_reference_available':True}})
+        self.app.bridge=SimpleNamespace(transport=SimpleNamespace(call=read))
+        self.tools.dimension_only=True
+        self.tools._read_document_view=AsyncMock(side_effect=AssertionError('unused gradient view'))
+        result=await self.tools.request(self.request('dimension.read'))
+        self.assertTrue(result['canvas_available'])
+        read.assert_called_once_with('inspect',dimension_inspect=True,timeout=20)
+        self.tools._read_document_view.assert_not_awaited()
 
     async def test_arrangement_menu_owns_the_preview_and_rechecks_before_write(self):
         from tests.test_arrangement import source

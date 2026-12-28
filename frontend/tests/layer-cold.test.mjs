@@ -61,9 +61,9 @@ test('native parent and group-end indices never become unverified sibling positi
  const nested={id:901,kind:'group',parent:group,layers:[{id:902,kind:'text'}]};nested.layers[0].parent=nested;
  group.layers=h.layers.slice(10,70);for(const l of group.layers)l.parent=group;group.layers.splice(5,0,nested);
  h.control.layers=[...h.layers.slice(0,10),group,...h.layers.slice(70)];h.doc.activeLayers=[group.layers[30]];
- assert.deepEqual(await h.api.selectionContextFresh(),h.expected());assert.equal(h.control.calls.length,2);
+ assert.deepEqual(await h.api.selectionContextFresh(),{...h.expected(),collapse_group_ids:[900]});assert.equal(h.control.calls.length,2);
  group.layers.reverse();group.allLocked=true;
- assert.deepEqual(await h.api.selectionContextFresh(),h.expected());
+ assert.deepEqual(await h.api.selectionContextFresh(),{...h.expected(),collapse_group_ids:[900]});
 });
 test('fresh DOM identity validates incorrect native positions and mutations made while awaiting native IDs',async()=>{
  for(const mode of ['wrong-order','wrong-parent','missing-field','changed-order','changed-lock-and-type','duplicate-id']) {

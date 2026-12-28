@@ -105,9 +105,10 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
     return {};
    }
    if(viewFault==='fractional-angle' && c.to._obj==='gradientLayer'){
+     assert.equal(fill._obj,'gradientLayer','direct set cannot convert a solid or pattern fill');
      assert.ok(!Number.isInteger(c.to.angle._value));
    }else if(!ordinary && c.to._obj!=='shapeStyle')throw Error('Set unavailable: vector-backed fills require shapeStyle');
-   if(c.to.fillContents?.angle)assert.ok(Number.isInteger(c.to.fillContents.angle._value));
+   if(c.to.fillContents?.angle && fill._obj==='gradientLayer')assert.ok(Number.isInteger(c.to.fillContents.angle._value));
    assert.deepEqual(c._target,[{_ref:'contentLayer',_enum:'ordinal',_value:'targetEnum'}]);
    assert.equal(ps.app.activeDocument.id,12);assert.deepEqual(doc.activeLayers.map(l=>l.id),[30]);
    if(viewFault==='profile')doc.colorProfileName='Changed';
@@ -162,6 +163,27 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
 }
 async function main(){
  let count=0;
+ for(const sync of [false,true])for(const finish of ['commit','cancel']){
+   const f=await fixture(false,false,!sync,false,sync,'fractional-angle','25.5.1');
+   const original=f.raw(),initial=copy(f.request.paint);
+   const frames=['linear','radial',null,'angle','reflected','diamond'].map((style,i)=>{
+     const frame=f.packet(i+1,i===5?finish:'preview',initial.mask);
+     if(style)frame.paint.fill={kind:'gradient',enabled:true,method:'perceptual',
+       options:{style,angle:i===3?-0.48:73.82},
+       stops:[{rgb:[238,17,17],location:983},{rgb:[255,255,255],location:4096}]};
+     return frame;
+   });
+   const result=await f.api.setLabel({...f.request,paint:frames[0].paint,...(sync?{gradient_view_v1:true}:{})},
+     {gradientView:sync,read:async()=>frames.shift()});
+   assert.equal(result.verified,true);assert.equal(f.state().histories,1);
+   if(finish==='cancel')assert.deepEqual(f.raw(),original);
+   else {
+     assert.equal(f.raw().fill.type._value,'diamond');
+     assert.equal(f.raw().fill.angle._value,73.82);
+     assert.deepEqual(f.raw().stroke,original.stroke);
+   }
+   count++;
+ }
  for(const [host,fault] of [['23.3.1','commit'],['23.3.1','negative'],['23.3.1','cancel'],['24.0.1','other-host'],['23.5.0','other-host'],
         ['23.3.1','wrong-angle'],['23.3.1','wrong-color'],['23.3.1','wrong-location']]){
    const f=await fixture(false,true,false,false,true,'fractional-angle',host,desc=>{

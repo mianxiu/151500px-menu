@@ -34,6 +34,7 @@ sealed partial class ControlHost : Form
     FlowLayoutPanel actions;
     TextBox photoshopPath;
     ComboBox diagnosticScope, testProfile, taskList, comVersions;
+    CheckBox taskRaw;
     Map state = new Map();
     bool busy, reading, loading, english;
     string taskKey = "", packageToken, packageKind;
@@ -244,10 +245,14 @@ sealed partial class ControlHost : Form
             Command("清理测试文档","stability.cleanup",()=>Flag("stability","cleanup_available"));
             Export("导出测试报告","stability.export");
             Page("tasks","最近任务"); taskList=Select("任务"); taskList.Width=320;
+            reports["tasks"].AccessibleName=T("任务详情");
             taskList.SelectedIndexChanged+=(sender,e)=>{if(!loading){PaintTask();UpdateButtons();}};
             Command("取消任务","tasks.cancel",CanCancelTask,()=>new {id=TaskId()});
             Command("核对 UXP 任务结果","tasks.reconcile",()=>Uxp);
             Export("导出任务诊断","tasks.list");
+            taskRaw=new CheckBox { Text=T("原始记录"), AutoSize=true, Anchor=AnchorStyles.Left };
+            taskRaw.CheckedChanged+=(sender,e)=>PaintTask();
+            actions.Controls.Add(taskRaw);
             Page("logs","日志");Button("刷新日志",async()=>SetReport("logs",Convert.ToString(ControlClient.Get(await client.Call("logs.read"),"text"))));
             BuildNavigation(); ShowSection(selected);
         } finally {
@@ -406,7 +411,8 @@ sealed partial class ControlHost : Form
         var row=Rows(tasks,"items").FirstOrDefault(item=>Equals(ControlClient.Get(item,"id"),id));
         if(row==null || Equals(ControlClient.Get(row,"restored"),true))return false;
         var phase=Convert.ToString(ControlClient.Get(row,"state"));
-        return phase=="queued" || phase=="capturing";
+        return phase=="queued" || phase=="capturing" ||
+               (phase=="running" && Equals(ControlClient.Get(row,"pre_dispatch"),true));
     }
     void TestTaskAndPackageState()
     {
@@ -416,8 +422,15 @@ sealed partial class ControlHost : Form
             row["state"]=phase;PaintTask();
             if(CanCancelTask()!=(phase=="queued" || phase=="capturing"))throw new InvalidDataException("Invalid cancel state "+phase);
         }
+        row["state"]="running";row["pre_dispatch"]=true;PaintTask();
+        if(!CanCancelTask())throw new InvalidDataException("Cannot cancel at the dispatch barrier");
+        row["pre_dispatch"]=false;PaintTask();
+        if(CanCancelTask())throw new InvalidDataException("Can cancel after submission");
+        row["pre_dispatch"]=true;row["restored"]=true;PaintTask();
+        if(CanCancelTask())throw new InvalidDataException("Can cancel a restored dispatch");
         row["state"]="queued";row["restored"]=true;PaintTask();
         if(CanCancelTask())throw new InvalidDataException("Restored history became executable");
+        TestTaskReport();
         state.Remove("tasks");
         state["photoshop"]=new Map{{"execution_backend","com-jsx"}};
         var entry=new Map{{"id","moveToTop"},{"label","test"},{"file","move.jsx"},{"capability","order.write"},
@@ -455,27 +468,114 @@ sealed partial class ControlHost : Form
         if(preview)lines.AppendLine(T("校验只能确认文件与清单一致。请只安装来源可信的脚本。"));
         return lines.ToString();
     }
+    static string Field(Map row,string key) { return Convert.ToString(ControlClient.Get(row,key)); }
+
+    void TestTaskReport()
+    {
+        var row=new Map{{"id","qa2"},{"label","move"},{"state","cancelled"},{"state_label","已取消"},
+            {"restored",true},{"predecessor_id","qa1"},{"completed_step_count",3},
+            {"predecessor_issue",new Map{{"label","style"},{"state_label","失败"},{"elapsed_ms",10},{"reason","different document"}}},
+            {"completed_steps",new[]{new Map{{"label","color"},{"message","verified"},{"elapsed_ms",8}}}},
+            {"timeline",new[]{new Map{{"state_label","排队中"},{"start_elapsed_ms",0},{"duration_ms",43},{"active",false}}}}};
+        var tasks=new Map{{"items",new[]{row}},{"persistence_error","disk error"}};
+        state["tasks"]=tasks;
+        PaintTask();
+        var report=reports["tasks"].Text;
+        foreach(var expected in new[]{"disk error","different document","qa1","43 ms","verified","仅列出最近的步骤。","上次服务的历史记录"})
+            if(!report.Contains(expected))throw new InvalidDataException("Missing task information: "+expected);
+        taskRaw.Checked=true;
+        if(!reports["tasks"].Text.Contains("predecessor_issue"))throw new InvalidDataException("Raw task missing");
+        taskRaw.Checked=false;
+        tasks["items"]=new[]{new Map{{"id","qa3"},{"label","new"}},row};
+        PaintTask();
+        if(TaskId()!="qa2")throw new InvalidDataException("Task selection changed on refresh");
+        taskList.SelectedIndex=0;
+        if(!reports["tasks"].Text.Contains("旧版本记录未采集阶段耗时。"))throw new InvalidDataException("Legacy task gained a timeline");
+        state.Remove("tasks");
+        PaintTask();
+        if(TaskId()!=null || CanCancelTask() || !reports["tasks"].Text.Contains("尚无任务记录。"))
+            throw new InvalidDataException("Empty task response left stale details");
+    }
+
+    string TaskReport(Map row)
+    {
+        if(row==null)return T("尚无任务记录。");
+        if(taskRaw.Checked)return Details(row);
+        var text=new StringBuilder();
+        text.Append(T(Field(row,"label"))).Append("    ").Append(T(Field(row,"state_label")));
+        if(row.ContainsKey("elapsed_ms"))text.Append("    ").Append(Field(row,"elapsed_ms")).Append(" ms");
+        text.AppendLine();
+        if(Equals(ControlClient.Get(row,"restored"),true))
+            text.AppendLine(T("上次服务的历史记录 · 只读，不自动重跑"));
+        if(Field(row,"state")=="queued" && row.ContainsKey("queue_timeout_seconds"))
+            text.Append(T("等待前一项操作，最多")).Append(" ").Append(Field(row,"queue_timeout_seconds")).Append(" ").AppendLine(T("秒；执行前重新核验原文档与图层。"));
+        var error=Field(row,"error");
+        var message=Field(row,"message");
+        if(error!="")text.AppendLine(T(error));
+        if(message!="" && message!=error)text.AppendLine(T(message));
+        var wait=Field(row,"wait_error");
+        if(wait!="" && wait!=error)text.Append(T("曾停止等待：")).AppendLine(T(wait));
+
+        var issue=ControlClient.Get(row,"predecessor_issue") as Map;
+        if(issue!=null){
+            text.Append(T("中止后续操作的步骤")).Append("    ").Append(T(Field(issue,"label")))
+                .Append("    ").Append(T(Field(issue,"state_label"))).Append("    ").Append(Field(issue,"elapsed_ms")).AppendLine(" ms");
+            if(Field(issue,"reason")!="")text.AppendLine(T(Field(issue,"reason")));
+            text.Append(T("任务 ID：")).AppendLine(Field(row,"predecessor_id"));
+        }
+        var steps=Rows(row,"completed_steps").ToList();
+        if(steps.Count>0){
+            text.Append(T("已完成的前置步骤")).Append("    ").AppendLine(Field(row,"completed_step_count"));
+            if(Field(row,"completed_step_count")!=steps.Count.ToString())text.AppendLine(T("仅列出最近的步骤。"));
+            foreach(var step in steps){
+                text.Append(T(Field(step,"label"))).Append("    ").Append(Field(step,"elapsed_ms")).Append(" ms    ")
+                    .AppendLine(T(Field(step,"message")));
+            }
+        }
+        var phases=Rows(row,"timeline").ToList();
+        if(phases.Count==0)text.AppendLine(T("旧版本记录未采集阶段耗时。"));
+        else {
+            text.AppendLine().Append(T("阶段")).Append("\t\t").Append(T("开始于")).Append("\t").AppendLine(T("耗时"));
+            foreach(var phase in phases){
+                text.Append(T(Field(phase,"state_label"))).Append("\t\t").Append(Field(phase,"start_elapsed_ms"))
+                    .Append(" ms\t").Append(Field(phase,"duration_ms")).Append(" ms");
+                if(Equals(ControlClient.Get(phase,"active"),true))text.Append(T(" · 进行中"));
+                text.AppendLine();
+            }
+        }
+        var target=ControlClient.Get(row,"target") as Map;
+        if(target!=null && target.ContainsKey("document_id")){
+            text.Append(T("目标文档 ID：")).Append(Field(target,"document_id"));
+            var layers=ControlClient.Get(target,"layer_ids") as IList;
+            if(layers!=null)text.Append(" ").Append(T("· 选中")).Append(" ").Append(layers.Count).Append(" ").Append(T("个图层"));
+            text.AppendLine();
+        }
+        text.Append(T("任务 ID：")).Append(Field(row,"id")).Append(" ").Append(T("· 通道：")).AppendLine(Field(row,"channel"));
+        if(row.ContainsKey("created_at"))text.Append(T("开始时间：")).AppendLine(Field(row,"created_at"));
+        return text.ToString();
+    }
     void PaintTask()
     {
         var tasks=Value("tasks") as Map;
-        if(tasks==null)return;
         var items=Rows(tasks,"items").ToList();
-        var key=string.Join("|",items.Select(row=>Convert.ToString(ControlClient.Get(row,"id"))+Convert.ToString(ControlClient.Get(row,"state"))));
+        var key=string.Join("|",items.Select(row=>Field(row,"id")+" "+Field(row,"state_label")+" "+Field(row,"label")));
         if(key!=taskKey){
             string previous=TaskId();loading=true;
             try {
                 taskList.Items.Clear();taskList.DisplayMember="Key";taskList.ValueMember="Value";
                 foreach(var row in items){
                     string id=Convert.ToString(ControlClient.Get(row,"id"));
-                    taskList.Items.Add(new KeyValuePair<string,string>(Convert.ToString(ControlClient.Get(row,"label"))+"   "+Convert.ToString(ControlClient.Get(row,"state_label")),id));
+                    taskList.Items.Add(new KeyValuePair<string,string>(T(Field(row,"label"))+"   "+T(Field(row,"state_label")),id));
                     if(id==previous)taskList.SelectedIndex=taskList.Items.Count-1;
                 }
                 if(taskList.SelectedIndex<0 && items.Count>0)taskList.SelectedIndex=0;
                 taskKey=key;
             } finally {loading=false;}
         }
-        SetReport("tasks",T("保留最近 64 次操作，并额外保留进行中和结果未知的任务。忙碌时新菜单操作会被拒绝。排队或读取目标时可取消。已提交的操作不会自动重试，迟到的结果按原任务更新。重启后历史记录只读。")+Environment.NewLine+Environment.NewLine+
-            Details(items.FirstOrDefault(row=>Equals(ControlClient.Get(row,"id"),TaskId()))));
+        var failure=Field(tasks,"persistence_error");
+        var report=TaskReport(items.FirstOrDefault(row=>Equals(ControlClient.Get(row,"id"),TaskId())));
+        SetReport("tasks",(failure==""?"":failure+Environment.NewLine)+report+Environment.NewLine+
+            T("保留最近 64 次操作，并额外保留进行中和结果未知的任务。忙碌时新菜单操作会被拒绝。排队、读取目标和提交前核验时可取消。已提交的操作不会自动重试，迟到的结果按原任务更新。重启后历史记录只读。"));
     }
     void PaintState()
     {
