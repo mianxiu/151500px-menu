@@ -58,7 +58,7 @@ inline void MenuToolsPanel::resetDimensionForDocument(double docW,double docH,do
     dimensionAutoSaveStatus.clear();
     std::snprintf(dimensionGroupNameBuf,sizeof(dimensionGroupNameBuf),"%s",dimensionModel.groupName.c_str());
     requireText("标注图层属性双击数值编辑整条铅笔字体搜索字形跟随自定边框底色恢复默认透视畸变近远端压缩倾斜颜色实线选中拖动选择目录加载刷新不可用已删除");
-    requireText("Ø＋·透视盒圆柱体轴测多物体基准体底面直径高度椭圆扁率比组标识原位更新自动去重长度半径一键三轴调拉标注重置当前显示线框自定义字反转外拉方向切换引出轴按轴自动分色平行参考立侧斜贴合所属独立自由角度文字水平直接编辑目标只该新建已隐藏旧线本地预设存为跨文档复用可选无需建比例尺按文档部件缩放移动双击整体等比输入数值画布倍率确定取消缩小放大删除仅保留快捷右键菜单隐藏实时保存恢复草稿丢弃原稿正在修改实际尺寸距离放置后立即设为纯数字自动补单位工程电商极简建筑醒目胶囊参考虚线实点划无白黑底色菱形空圆加粗出头放入生成后锁组写入至误防");
+    requireText("Ø＋·透视盒圆柱体轴测多物体基准体底面直径高度椭圆扁率比组标识原位更新自动去重长度半径一键三轴调拉标注重置当前显示线框自定义字反转外拉方向切换引出轴按轴自动分色平行参考立侧斜贴合所属独立自由角度文字水平直接编辑目标只该新建已隐藏旧线本地预设存为跨文档复用可选无需建比例尺按文档部件缩放移动双击整体等比输入数值画布倍率确定取消缩小放大删除仅保留快捷右键菜单隐藏实时保存恢复草稿丢弃原稿正在修改实际尺寸距离放置后立即设为纯数字自动补单位工程电商极简建筑醒目胶囊参考虚线实点划无白黑底色菱形空圆加粗出头放入生成后锁组写入至误防父子单独加没有时");
     requireText(dimensionModel.groupName);
     dimensionDirty=false;
     dimensionEditingGroupId=0;
@@ -1672,7 +1672,7 @@ inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool 
         }
         if(scrollGroups)ImGui::EndChild();
         MenuControls::detailLine(dimensionEditingGroupId>0
-            ?"已隐藏该组旧线，提交时仅原位更新选中组"
+            ?"已隐藏该组旧线，提交时仅原位更新当前标注组"
             :"点上方已有组名可只编辑该组（自动隐藏旧线）",scale);
     }
 
@@ -2287,9 +2287,9 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             ?"原位更新保持该组当前所在位置"
             :"新建标注默认放入顶层 SIZE 组，与 151500px 导出工具直接衔接",scale);
     ImGui::SameLine(0,menuPanelGap*scale);
-    if(MenuControls::check("生成后锁组",style.autoLockGroup)){dimensionPanelChanged();}
+    if(MenuControls::check("只锁父组",style.autoLockGroup)){dimensionPanelChanged();}
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        MenuControls::tip("生成后自动锁定该标注组防止误移动；重新打开标注工具仍可自动解锁原位编辑",scale);
+        MenuControls::tip("写入后只锁定 SIZE 父组，标注子组不单独加锁；没有 SIZE 父组时不加锁",scale);
     auto editInk=[&](const char* name,const char* id,DimensionMath::Ink& ink,bool reset=false){
         MenuControls::fieldLabel(name,lw);
         float col[3]={ink[0]/255.f,ink[1]/255.f,ink[2]/255.f};

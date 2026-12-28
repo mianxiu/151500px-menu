@@ -191,7 +191,7 @@ class DimensionToolsTests(unittest.TestCase):
             async def execute_dimension(self, target, params, before_dispatch=None):
                 executed['target'] = target
                 executed['params'] = params
-                return json.dumps({'verified': True, 'group_id': 11, 'count': len(params['rendered'])})
+                return {'result': json.dumps({'verified': True, 'group_id': 11, 'locked_parent_id': 12, 'count': len(params['rendered'])})}
 
         tools = DimensionTools(SimpleNamespace(bridge=FakeBridge()))
         read_res = asyncio.run(tools.read())
@@ -210,6 +210,7 @@ class DimensionToolsTests(unittest.TestCase):
             'rendered': _sample_rendered(),
         }))
         self.assertIn('尺寸标注 · 透视盒 #01', apply_res['message'])
+        self.assertIn('已锁定 SIZE 父组', apply_res['message'])
         self.assertEqual(executed['target']['document_id'], 7)
         self.assertEqual(executed['params']['existing_group_id'], 11)
         self.assertEqual(executed['params']['group_uid'], 'deadbeef1234')

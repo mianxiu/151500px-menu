@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const create = require('../uxp/offline-probe/src/dimension.js');
 const marker = 'https://15100px.menu/ns/dimension/1.0/';
 
-function fixture({bg=false, legacy=false, partial=false, selected=43, change='', count=311}={}) {
+function fixture({bg=false, legacy=false, partial=false, selected=43, change='', count=311, prepare=null}={}) {
   const outer={id:1,kind:'group',name:'Reference',layers:[]};
   const inner={id:2,kind:'group',name:'  Dimensions  ',layers:[],parent:outer};
   outer.layers.push(inner);
@@ -17,15 +17,16 @@ function fixture({bg=false, legacy=false, partial=false, selected=43, change='',
       rows.push({layerSection:{_value:'layerSectionEnd'}});
     }
   }
-  emit(outer);
   const roots=[outer];
+  if(prepare)prepare(roots,outer,inner);
+  roots.forEach(emit);
   if(bg){const l={id:9999,kind:'pixel'};roots.push(l);emit(l);}
   rows.reverse().forEach((row,i)=>row.itemIndex=i+1);
-  const doc={id:8,width:4,height:3,resolution:72,activeLayers:[inner.layers[selected-3]],
+  const doc={id:8,width:4,height:3,resolution:72,activeLayers:selected===null?[]:[roots.find(l=>l.id===selected)||inner.layers[selected-3]],
     get layers(){if(!legacy)throw Error('unexpected host tree walk');return roots;}};
   let history=33,hidden=false,disposed=0;
   const lookups=[],events=[],stored=new Map([[43,marker+'child']]);
-  const target={session:'s',document_id:8,active_layer_id:selected,layer_ids:[selected]};
+  const target={session:'s',document_id:8,active_layer_id:selected,layer_ids:selected===null?[]:[selected]};
   const ps={app:{documents:[doc],activeDocument:doc},constants:{LayerKind:{GROUP:'group'}},
     action:{batchPlay:async(commands,options)=>{
       const c=commands[0],prop=c._target?.[0]?._property;
@@ -67,7 +68,7 @@ function fixture({bg=false, legacy=false, partial=false, selected=43, change='',
       }};
     }}};
   const make=options=>create(ps,'s',async()=>structuredClone(target),options);
-  return {api:make(),make,ps,stored,events,lookups,rows,disposed:()=>disposed};
+  return {api:make(),make,ps,stored,events,lookups,rows,roots,disposed:()=>disposed};
 }
 
 async function pngReference(failure='',beta=false){
@@ -108,7 +109,163 @@ async function pngReference(failure='',beta=false){
   assert.deepEqual(ps.app.documents,[doc]);
 }
 
+async function sizeDiscovery(){
+  const configure=(roots,outer)=>{
+    outer.name='  sIzE ';
+    roots.push({id:820,kind:'pixel',name:'Product image'});
+  };
+  for(const legacy of [false,true])for(const selected of [820,null,1]){
+    const f=fixture({prepare:configure,legacy,selected,count:45});
+    const read=await f.api.inspect();
+    assert.equal(read.read_metrics.route,legacy?'dom':'multiGet');
+    assert.equal(read.existing_group_id,2);
+    assert.equal(read.read_metrics.auto_size_group_id,2);
+    assert.equal(read.existing_group_name,'Dimensions');
+    assert.equal(read.xmp,marker+'child');
+    assert.equal(read.target.active_layer_id,selected);
+    assert.deepEqual(f.events,[]);
+    assert.ok(f.lookups.length<=46);
+    f.stored.clear();
+    assert.equal((await f.api.inspect()).existing_group_id,0);
+    f.stored.set(2,marker+'group');
+    const found=await f.api.inspect();
+    assert.equal(found.xmp,marker+'group');
+    assert.equal(found.existing_group_id,2);
+    await f.api.canvas({id:'size',target:found.target,dimension_canvas:{
+      revision:found.revision,history:33,exclude_group_id:2}},async()=>{});
+    assert.deepEqual(f.events,['suspend','hide','show','restore']);
+  }
+  for(const selected of [820,43]){
+    const f=fixture({selected,count:45,prepare(roots,outer){
+      configure(roots,outer);
+      outer.layers.push({id:90,kind:'group',name:'Dimensions',layers:[],parent:outer});
+    }});
+    f.stored.set(90,marker+'other');
+    const r=await f.api.inspect();
+    assert.deepEqual(r.existing_groups.map(g=>g.id),[2,90]);
+    assert.equal(r.existing_group_id,selected===820?0:2);
+    assert.equal(r.read_metrics.auto_size_group_id,0);
+  }
+  const crowded=fixture({selected:820,count:45,prepare(roots,outer){
+    configure(roots,outer);
+    for(let i=0;i<80;i++)roots.unshift({id:400+i,kind:'group',name:'Other',layers:[]});
+  }});
+  assert.equal((await crowded.api.inspect()).existing_group_id,2);
+  assert.ok(crowded.lookups.length<=256);
+  const incomplete=fixture({selected:820,count:45,prepare(roots,outer){
+    configure(roots,outer);
+    for(let i=0;i<65;i++)outer.layers.push({id:400+i,kind:'group',name:'Other',layers:[],parent:outer});
+  }});
+  assert.equal((await incomplete.api.inspect()).existing_group_id,0);
+  const explicit=fixture({selected:43,count:45,prepare(roots,outer){
+    configure(roots,outer);
+    for(let i=0;i<65;i++)outer.layers.unshift({id:400+i,kind:'group',name:'Other',layers:[],parent:outer});
+  }});
+  const picked=await explicit.api.inspect();
+  assert.equal(picked.existing_group_id,2);
+  assert.equal(picked.read_metrics.size_groups,1);
+  assert.equal(picked.read_metrics.auto_size_group_id,0);
+  const unrelated=fixture({selected:820,count:45,prepare(roots,outer){
+    configure(roots,outer);outer.name='SIZE reference';
+  }});
+  unrelated.stored.set(2,marker+'other');
+  assert.equal((await unrelated.api.inspect()).existing_group_id,0);
+  for(const change of ['source','added','deleted','renamedContainer','missing','wrongId']){
+    const f=fixture({selected:820,legacy:true,prepare:configure,count:45});
+    const doc=f.ps.app.activeDocument, outer=doc.layers[0], inner=outer.layers[0];
+    const r=await f.api.inspect();
+    if(change==='source')f.stored.set(43,marker+'changed');
+    if(change==='added')inner.layers.push({id:955,kind:'pixel',parent:inner});
+    if(change==='deleted')inner.layers.pop();
+    if(change==='renamedContainer')outer.name='Ordinary';
+    if(change==='missing')outer.layers=[];
+    await assert.rejects(()=>f.api.apply({target:r.target,expires_at_ms:Date.now()+5000,
+      dimension:{revision:r.revision,existing_group_id:change==='wrongId'?1:2,rendered:[{}]}}),
+      /标注组|身份不匹配/);
+    assert.deepEqual(f.events,[]);
+  }
+}
+
+async function updateSize({stale=false, auto=true, locked=false, fail=false, cascade=false}={}){
+  const f=fixture({selected:820,legacy:true,count:5,prepare(roots,outer){
+    outer.name='SIZE';roots.push({id:820,kind:'pixel',name:'Photo'});
+  }});
+  const group=f.roots[0].layers[0];
+  const xml=token=>marker+' m15100:dimensionSource="'+token+'"';
+  f.stored.set(2,xml('YQ=='));
+  const r=await f.api.inspect();
+  assert.equal(r.existing_group_id,2);
+  const before=f.ps.action.batchPlay;
+  const locks=new Map([[2,{protectAll:true}],[820,{protectPosition:true}]]);
+  if(locked)locks.set(1,{protectAll:true});
+  let selected=[],id=100;
+  f.ps.action.batchPlay=async(commands,options)=>{
+    const c=commands[0],p=c._target?.[0];
+    if(c._obj==='get' && p._property==='layerLocking')return [{layerLocking:locks.get(c._target[1]._id)||{}}];
+    assert.notEqual(c._obj,'applyLocking','Photoshop propagates this action to all descendants');
+    if(c._obj==='set' && c.to.layerLocking){
+      assert.deepEqual(selected,[p._id]);
+      if(c.to.layerLocking.protectNone)locks.delete(p._id);
+      else if(!fail){
+        locks.set(p._id,c.to.layerLocking);
+        if(cascade)locks.set(2,c.to.layerLocking);
+      }
+      return [{}];
+    }
+    if(c._obj==='get')return before(commands,options);
+    if(c._obj==='select'){
+      selected=c.selectionModifier?[...selected,p._id]:[p._id];
+      f.ps.app.activeDocument.activeLayers=selected.map(id=>({id}));
+    }
+    else if(c._obj==='make'){
+      const layer={id:++id,kind:'pixel',parent:group};
+      group.layers.unshift(layer);
+      return [{layerID:layer.id}];
+    }else if(c._obj==='delete'){
+      assert.deepEqual(selected,[3,4,5]);
+      group.layers=group.layers.filter(l=>!selected.includes(l.id));
+    }else if(c._obj==='set' && p._property==='XMPMetadataAsUTF8'){
+      if(!stale || selected[0]!==2)f.stored.set(selected[0],c.to.XMPMetadataAsUTF8);
+    }else assert.equal(c._obj,'set');
+    return [{}];
+  };
+  const commits=[];
+  f.ps.core.executeAsModal=fn=>fn({hostControl:{
+    suspendHistory:async()=>17,
+    resumeHistory:async(h,commit)=>{assert.equal(h,17);commits.push(commit);}
+  }});
+  const item={name:'2D',color:[3,4,5],stroke_width:1,stroke_segments:[[[0,1],[4,1]]],
+    font_pt:12,text:'123 mm',text_pos:[2,1],text_matrix:[1,0,0,1]};
+  const apply=()=>f.api.apply({target:r.target,expires_at_ms:Date.now()+5000,dimension:{
+    existing_group_id:r.existing_group_id,group_name:r.existing_group_name,revision:r.revision,
+    lock_group:auto,xmp:xml('Yg=='),rendered:[item]}});
+  if(stale || fail || cascade){
+    await assert.rejects(apply,cascade?/子组仍被锁定/:fail?/父组锁定核验失败/:/原标注组的源数据未更新/);
+    assert.deepEqual(commits,[false]);
+  }else{
+    const result=await apply();
+    assert.equal(result.group_id,2);assert.equal(result.parent_group_id,1);
+    assert.equal(result.locked_parent_id,auto?1:0);
+    assert.equal(Boolean(locks.get(1)?.protectAll),auto||locked);
+    assert.equal(locks.has(2),false);
+    assert.deepEqual(locks.get(820),{protectPosition:true});
+    assert.equal(f.roots.length,2);assert.equal(f.roots[0].layers.length,1);
+    assert.equal(f.roots[1].id,820);assert.equal(f.stored.get(2),xml('Yg=='));
+    assert.deepEqual(commits,[true]);
+    f.ps.app.activeDocument.activeLayers=[f.roots[1]];
+    assert.equal((await f.api.inspect()).xmp,xml('Yg=='));
+  }
+}
+
 async function run(){
+  await sizeDiscovery();
+  await updateSize();
+  await updateSize({locked:true});
+  await updateSize({auto:false});
+  await updateSize({auto:false,locked:true});
+  await updateSize({fail:true});
+  await updateSize({cascade:true});
+  await updateSize({stale:true});
   {
     const {api,ps,events}=fixture({legacy:true});
     const s=await api.inspect(), made=[];
@@ -251,6 +408,6 @@ async function run(){
   const read=await empty.api.inspect();
   assert.equal(read.existing_group_id,0);
   assert.equal(read.xmp,'');
-  console.log('PASS dimension: bulk/DOM, background, nested XMP, active child 41, stale targets, RGBA, rollback');
+  console.log('PASS dimension: SIZE auto discovery, group reuse and stale XMP, bulk/DOM, background, nested XMP, active child 41, stale targets, RGBA, rollback');
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

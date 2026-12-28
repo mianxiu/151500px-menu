@@ -127,43 +127,59 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     return null;
   }
 
-  async function findAllDimensionGroups(doc, metadata) {
-    const groups = [];
+  const isSize = layer => typeof layer?.name === 'string' && layer.name.trim().toUpperCase() === 'SIZE';
+
+  // SIZE is an organizer, never an implicit replacement target. Inspect its
+  // subgroups first so unrelated folders cannot spend the metadata budget.
+  async function findAllDimensionGroups(doc, metadata, indexed) {
+    const groups = [], sizeProofs = new Map(), size = [], other = [];
     const kGroup = ps.constants.LayerKind.GROUP;
-    let groupChecks = 0;
-    let totalChecks = 0;
-    const walk = async list => {
-      if (!list || groupChecks >= 64 || totalChecks >= 256) return;
-      const arr = Array.from(list);
-      for (let i = 0; i < arr.length && groupChecks < 64 && totalChecks < 256; i++) {
-        const l = arr[i];
-        if (l.kind !== kGroup) continue;
-        groupChecks++;
-        totalChecks++;
-        const candName = typeof l.name === 'string' && l.name.trim() ? l.name.trim() : '尺寸标注';
-        const children = l.layers ? Array.from(l.layers) : [];
-        const candidates = children.slice(0, 32).filter(child => child.kind !== kGroup)
-          .slice(0, 256 - totalChecks);
-        await metadata.load([l.id, ...candidates.map(child => child.id)]);
-        let foundXmp = await metadata.read(l.id);
-        if (!foundXmp) {
-          const limit = Math.min(children.length, 32);
-          for (let c = 0; c < limit && totalChecks < 256; c++) {
-            if (children[c].kind === kGroup) continue;
-            totalChecks++;
-            const childXmp = await metadata.read(children[c].id);
-            if (childXmp) { foundXmp = childXmp; break; }
-          }
-        }
-        if (foundXmp) {
-          groups.push({ id: l.id, name: candName, xmp: foundXmp });
-        } else if (children.length) {
-          await walk(children);
-        }
+    let complete = true, visited = 0;
+    const collect = (list, container = 0) => {
+      for (const layer of Array.from(list || [])) {
+        if (layer.kind !== kGroup) continue;
+        if (!indexed && ++visited > 512) { complete = false; return; }
+        const wrapper = isSize(layer);
+        if (!wrapper) (container ? size : other).push({ layer, container });
+        collect(layer.layers, wrapper ? layer.id : container);
       }
     };
-    await walk(doc.layers);
-    return groups;
+    collect(doc.layers);
+    const candidates = size.concat(other).slice(0, 64);
+    if (size.length > candidates.length) complete = false;
+    await metadata.load(candidates.map(({ layer }) => layer.id));
+    const lookups = [];
+    for (const entry of candidates) {
+      entry.xmp = await metadata.read(entry.layer.id);
+      if (!entry.container && entry.xmp) continue;
+      entry.children = Array.from(entry.layer.layers || []);
+      if (entry.xmp) continue;
+      const leaves = (entry.container ? entry.children : entry.children.slice(0, 32)).filter(l => l.kind !== kGroup);
+      entry.ids = leaves.slice(0, 256 - candidates.length - lookups.length).map(l => l.id);
+      entry.truncated = entry.ids.length < leaves.length;
+      lookups.push(...entry.ids);
+    }
+    await metadata.load(lookups);
+    for (const { layer, container, children, ids, truncated, xmp: own } of candidates) {
+      let owner = layer.id, xmp = own;
+      if (!own) {
+        for (const id of ids) {
+          xmp = await metadata.read(id);
+          if (xmp) { owner = id; break; }
+        }
+        if (container && !xmp && truncated) complete = false;
+      }
+      if (!xmp) continue;
+      const name = String(layer.name || '').trim() || '尺寸标注';
+      groups.push({ id: layer.id, name, xmp });
+      if (container) {
+        sizeProofs.set(layer.id, { container, owner, xmp, children: children.map(l => l.id),
+          hasFolders: children.some(l => l.kind === kGroup) });
+      }
+    }
+    const only = complete && sizeProofs.size === 1 ? groups.find(g => sizeProofs.has(g.id)) : null;
+    const autoGroup = only && !sizeProofs.get(only.id).hasFolders ? only : null;
+    return { groups, sizeProofs, autoGroup };
   }
 
   async function findExistingGroup(doc, existingGroups, metadata) {
@@ -180,20 +196,21 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       cur = cur.parent;
     }
     const candidate = active.kind === kGroup ? active : active.parent;
+    if (candidate?.kind === kGroup && isSize(candidate)) return { groupId: 0, groupName: '', xmp: '' };
     if (!candidate || candidate.kind !== kGroup) {
       const own = await metadata.read(active.id);
       return own ? { groupId: 0, groupName: '', xmp: own } : { groupId: 0, groupName: '', xmp: '' };
     }
     const candName = typeof candidate.name === 'string' ? candidate.name.trim() : '';
     const groupXmp = await metadata.read(candidate.id);
-    if (groupXmp) return { groupId: candidate.id, groupName: candName, xmp: groupXmp };
     const children = candidate.layers ? Array.from(candidate.layers) : [];
+    if (groupXmp) return { groupId: candidate.id, groupName: candName, xmp: groupXmp, candidate, owner: candidate.id };
     const limit = Math.min(children.length, 64);
     await metadata.load(children.slice(0, limit).filter(child => child.kind !== kGroup).map(child => child.id));
     for (let i = 0; i < limit; i++) {
       if (children[i].kind === kGroup) continue;
       const childXmp = await metadata.read(children[i].id);
-      if (childXmp) return { groupId: candidate.id, groupName: candName, xmp: childXmp };
+      if (childXmp) return { groupId: candidate.id, groupName: candName, xmp: childXmp, candidate, owner: children[i].id };
     }
     return { groupId: 0, groupName: '', xmp: '' };
   }
@@ -231,8 +248,23 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     const metrics = { route: index ? 'multiGet' : 'dom', tree_ms: Date.now() - started,
       xmp_batches: 0, xmp_layers: 0 };
     const tree = index || doc, metadata = metadataReader(doc.id, metrics);
-    const existingGroups = await findAllDimensionGroups(tree, metadata);
-    const { groupId, groupName: existingGroupName, xmp } = await findExistingGroup(tree, existingGroups, metadata);
+    const { groups: existingGroups, sizeProofs, autoGroup } = await findAllDimensionGroups(tree, metadata, !!index);
+    const selected = await findExistingGroup(tree, existingGroups, metadata);
+    // An explicitly selected group can lie beyond the bounded automatic scan.
+    if (selected.candidate) {
+      let parent = selected.candidate.parent;
+      while (parent?.kind === ps.constants.LayerKind.GROUP && !isSize(parent)) parent = parent.parent;
+      if (parent?.kind === ps.constants.LayerKind.GROUP && isSize(parent)) {
+        sizeProofs.set(selected.groupId, { container: parent.id, owner: selected.owner, xmp: selected.xmp,
+          children: Array.from(selected.candidate.layers || [], l => l.id) });
+      }
+    }
+    const useSize = !selected.xmp && !!autoGroup;
+    const groupId = useSize ? autoGroup.id : selected.groupId;
+    const existingGroupName = useSize ? autoGroup.name : selected.groupName;
+    const xmp = useSize ? autoGroup.xmp : selected.xmp;
+    metrics.size_groups = sizeProofs.size;
+    metrics.auto_size_group_id = useSize ? groupId : 0;
     const existingGroupIds = new Set(existingGroups.map(g => g.id));
     if (groupId > 0) existingGroupIds.add(groupId);
     const existingGroupNames = collectGroupNames(tree);
@@ -251,6 +283,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       document: [w, h, res],
       existingGroupId: groupId,
       existingGroupIds,
+      sizeProofs,
       time: Date.now()
     };
     return {
@@ -603,7 +636,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     const kGroup = ps.constants.LayerKind.GROUP;
     for (let i = 0; i < doc.layers.length; i++) {
       const l = doc.layers[i];
-      if (l.kind === kGroup && l.name === name) return l;
+      if (l.kind === kGroup && (l.name === name || (name === 'SIZE' && isSize(l)))) return l;
     }
     return null;
   }
@@ -644,10 +677,15 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
 
   async function setLayerLocking(layerId, locking) {
     if (!Number.isSafeInteger(layerId) || layerId <= 0) return;
+    // applyLocking propagates to all descendants. Photoshop also applies
+    // set(layerLocking) to the active selection even with an explicit ID.
+    await selectLayerIds([layerId]);
+    const active = ps.app.activeDocument?.activeLayers;
+    if (active?.length !== 1 || active[0].id !== layerId) throw Error('标注锁定目标已改变');
     await batch([{
-      _obj: 'applyLocking',
+      _obj: 'set',
       _target: [{ _ref: 'layer', _id: layerId }],
-      layerLocking: { _obj: 'layerLocking', ...locking },
+      to: { _obj: 'layer', layerLocking: { _obj: 'layerLocking', ...locking } },
       _options: silent
     }]);
   }
@@ -656,7 +694,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
   async function unlockAncestorChain(docId, node) {
     const chain = [];
     let cur = node;
-    while (cur && Number.isSafeInteger(cur.id) && cur.id > 0) {
+    while (cur?.kind === ps.constants.LayerKind.GROUP && Number.isSafeInteger(cur.id) && cur.id > 0) {
       chain.push(cur);
       cur = cur.parent;
     }
@@ -667,12 +705,23 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       if (isLockingActive(lk)) {
         savedLocks.push({ id: item.id, locking: lk });
         await setLayerLocking(item.id, { protectNone: true });
+      } else if (isSize(item)) {
+        // Keep its place between any locked outer folders and descendants.
+        savedLocks.push({ id: item.id, locking: null });
       }
     }
     return savedLocks;
   }
 
+  function sourceToken(xmp) {
+    const match = /m15100:dimensionSource="([^"]+)"/.exec(xmp) ||
+      /<m15100:dimensionSource[^>]*>([^<]+)<\/m15100:dimensionSource>/.exec(xmp);
+    return match ? match[1].replace(/\s+/g, '') : '';
+  }
+
   async function writeXmpWithVerify(docId, candidateIds, xmp) {
+    const token = sourceToken(xmp);
+    if (!token) throw Error('无法识别待保存的尺寸标注源数据');
     const attempt = async layerId => {
       if (!Number.isSafeInteger(layerId) || layerId <= 0) return false;
       try {
@@ -687,7 +736,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           _options: silent
         }]);
         const back = await readLayerXmp(docId, layerId);
-        return back.includes(XMP_MARKER);
+        return sourceToken(back) === token;
       } catch (_) {
         return false;
       }
@@ -747,6 +796,30 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           ps.app.activeDocument?.id !== doc.id || !sameTarget(await safeTarget(), request.target))) {
         throw Error('Photoshop 文档或选区已改变，未写入标注');
       }
+      // Revalidate before unlocking or deleting anything. A stale edit may
+      // never fall through to creation, or replace another folder by name.
+      let reuseGroup = null;
+      if (existingGroupId > 0) {
+        reuseGroup = findGroupById(doc.layers, existingGroupId);
+        if (!reuseGroup || reuseGroup.kind !== ps.constants.LayerKind.GROUP || isSize(reuseGroup)) {
+          throw Error('原标注组已不存在或已变更，请重新打开尺寸标注');
+        }
+        const proof = saved.sizeProofs.get(existingGroupId);
+        if (proof) {
+          let parent = reuseGroup.parent;
+          while (parent?.kind === ps.constants.LayerKind.GROUP && !isSize(parent)) parent = parent.parent;
+          const ids = Array.from(reuseGroup.layers || [], l => l.id);
+          if (parent?.id !== proof.container || !isSize(parent) ||
+              ids.length !== proof.children.length || ids.some((id, i) => id !== proof.children[i]) ||
+              (await readLayerXmp(doc.id, proof.owner)) !== proof.xmp) {
+            throw Error('SIZE 中的标注组或标注源已改变，请重新读取');
+          }
+        }
+        if (saved.history !== await historyID(doc.id) || !sameTarget(await safeTarget(), saved.target) ||
+            ps.app.activeDocument?.id !== doc.id || context.isCancelled || Date.now() > request.expires_at_ms) {
+          throw Error('标注读取后文档、选层或历史已改变，未写入标注');
+        }
+      }
       const groupName = existingGroupId > 0
         ? requestedGroupName
         : deduplicateGroupName(requestedGroupName, collectGroupNames(doc));
@@ -756,12 +829,6 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       });
       let commit = false;
       try {
-        let reuseGroup = null;
-        if (existingGroupId > 0) {
-          const found = findGroupById(doc.layers, existingGroupId);
-          if (found && found.kind === ps.constants.LayerKind.GROUP) reuseGroup = found;
-        }
-
         // Track any temporarily unlocked ancestor groups (e.g. SIZE if user locked it) to restore afterward.
         const restoreLocks = [];
         let targetParentGroup = null;
@@ -772,7 +839,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           // Unlock reuseGroup and any locked parent groups (e.g. SIZE) before modifying children or XMP
           const unlocked = await unlockAncestorChain(doc.id, reuseGroup);
           for (const entry of unlocked) {
-            if (entry.id !== reuseGroup.id) restoreLocks.push(entry);
+            if (entry.id !== reuseGroup.id || !saved.sizeProofs.has(reuseGroup.id)) restoreLocks.push(entry);
           }
           const children = reuseGroup.layers ? Array.from(reuseGroup.layers) : [];
           for (const ch of children) {
@@ -998,19 +1065,52 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           ? await writeXmpWithVerify(doc.id, [groupId, firstTextId, createdIds[0]], params.xmp)
           : 0;
 
-        // Auto-lock the generated dimension group (prevents accidental move/edit in Photoshop)
-        let appliedLocked = false;
-        if (lockGroup) {
-          await setLayerLocking(groupId, { protectAll: true });
-          const afterLock = await getLayerLocking(doc.id, groupId);
-          appliedLocked = isLockingActive(afterLock);
+        if (params.xmp && !xmpLayerId) throw Error('标注源写入后无法核验，已取消本次标注操作');
+        if (reuseGroup && xmpLayerId !== groupId && params.xmp &&
+            saved.sizeProofs.get(groupId)?.owner === groupId) {
+          // A stale group property would shadow a successful child fallback on reopen.
+          const current = await readLayerXmp(doc.id, groupId);
+          if (sourceToken(current) !== sourceToken(params.xmp)) throw Error('原标注组的源数据未更新，请重新读取');
         }
 
-        // Restore any previously-locked ancestor group (bottom-up)
+        // Existing locks outside this edit belong to the user. Never apply
+        // an automatic lock to the subgroup or to an arbitrary containing folder.
+        const sizeId = reuseGroup ? saved.sizeProofs.get(groupId)?.container
+          : (isSize({ name: resolvedParentName }) ? resolvedParentId : 0);
+        const lockParentId = lockGroup && sizeId ? sizeId : 0;
+        if (sizeId) {
+          let node = findGroupById(doc.layers, groupId)?.parent;
+          while (node?.kind === ps.constants.LayerKind.GROUP && !isSize(node)) node = node.parent;
+          if (node?.id !== sizeId || node.kind !== ps.constants.LayerKind.GROUP || !isSize(node)) {
+            throw Error('无法核验标注组所在的 SIZE 父组，已取消写入');
+          }
+          // Check before locking the parent so inherited locks cannot mask
+          // whether the old subgroup's own lock has actually been removed.
+          const childLock = await getLayerLocking(doc.id, groupId);
+          if (!childLock || isLockingActive(childLock)) throw Error('无法核验标注子组已解锁，已取消写入');
+        }
+
+        // Restore from the inside out. Lock SIZE before restoring any of
+        // its ancestors, but after restoring temporary locks inside SIZE.
+        if (lockParentId && !restoreLocks.some(e => e.id === lockParentId)) {
+          restoreLocks.unshift({ id: lockParentId });
+        }
         for (let i = restoreLocks.length - 1; i >= 0; i--) {
-          await setLayerLocking(restoreLocks[i].id, lockingToDescriptor(restoreLocks[i].locking));
+          const entry = restoreLocks[i];
+          if (entry.id === lockParentId) {
+            await setLayerLocking(entry.id, { protectAll: true });
+            if (!(await getLayerLocking(doc.id, entry.id))?.protectAll) {
+              throw Error('SIZE 父组锁定核验失败，已取消写入');
+            }
+          } else if (entry.locking) {
+            await setLayerLocking(entry.id, lockingToDescriptor(entry.locking));
+          }
         }
 
+        if (sizeId) {
+          const finalLock = await getLayerLocking(doc.id, groupId);
+          if (!finalLock || isLockingActive(finalLock)) throw Error('标注子组仍被锁定，已取消写入');
+        }
         await selectLayerIds([groupId]);
 
         commit = true;
@@ -1021,7 +1121,8 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           group_name: groupName,
           parent_group_id: resolvedParentId,
           parent_group_name: resolvedParentName,
-          locked: appliedLocked,
+          locked: restoreLocks.some(entry => entry.id === groupId && isLockingActive(entry.locking)),
+          locked_parent_id: lockParentId,
           layer_ids: createdIds,
           count: params.rendered.length,
           xmp_layer_id: xmpLayerId,

@@ -527,7 +527,8 @@ class DimensionTools:
             raise RuntimeError('尺寸标注信息读取失败，请确认 UXP 插件已加载')
         metrics = dim.get('read_metrics')
         if isinstance(metrics, dict):
-            timings = {k: metrics[k] for k in ('tree_ms', 'groups_ms', 'xmp_layers', 'xmp_batches')
+            timings = {k: metrics[k] for k in ('tree_ms', 'groups_ms', 'xmp_layers', 'xmp_batches',
+                                              'size_groups', 'auto_size_group_id')
                        if type(metrics.get(k)) is int and 0 <= metrics[k] <= 1000000}
             logging.info('Dimension inspect elapsed_ms=%d route=%s metrics=%s',
                          (time.monotonic() - started) * 1000,
@@ -664,7 +665,13 @@ class DimensionTools:
         suffix = []
         if checked.get('parent_group_name') and 'existing_group_id' not in checked:
             suffix.append(f"已放入 {checked['parent_group_name']} 组")
-        if checked.get('lock_group'):
-            suffix.append('已锁组')
+        receipt = result.get('result', result) if isinstance(result, dict) else result
+        if isinstance(receipt, str):
+            try:
+                receipt = json.loads(receipt)
+            except ValueError:
+                receipt = None
+        if isinstance(receipt, dict) and receipt.get('locked_parent_id'):
+            suffix.append('已锁定 SIZE 父组')
         note = f"（{' · '.join(suffix)}）" if suffix else ''
         return {'message': f"已写入尺寸标注组「{checked['group_name']}」{note}", 'result': result}
