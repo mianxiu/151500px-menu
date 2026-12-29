@@ -59,6 +59,7 @@ struct ShapeColorEditor {
     std::string hexKey;
     ULONGLONG copiedAt=0;
     bool copyFailed=false;
+    RECT gradientKindBounds{},strokeRowBounds{},fillRowBounds{};
     RECT channelBounds{},bounds{},maskBounds{},copyBounds{},gradientBounds{},featherBounds{},densityBounds{},hexBounds{},strokeWidthBounds{};
     bool gradientDragging=false;
     std::array<ImGuiID,2> maskInputIDs{};
@@ -791,6 +792,17 @@ static void openShapeGradient(){
     send("gradient.open",{{"channel",shapeEditor.channel?"stroke":"fill"},
         {"draft",shapeEditor.dirty || maskPreviewStarted?shapeEditor.draft:Json()},{"preview",maskPreviewStarted}});
 }
+// Only follow an explicit selection. A fresh gradient snapshot still
+// offers a read-only timeline until the pointer enters it.
+static void activateShapeGradient(){
+    const auto& paint=shapeEditor.current();
+    if(shapeDirectGradient && paint.value("kind","")=="gradient" && paint.value("enabled",true) &&
+       !pieAnimating && !shapeEyedropActive && shapeGradientReady()){
+        shapePanelOpen=false;
+        shapeExpansion={};
+        openShapeGradient();
+    }
+}
 static bool shapeReturnedToEntry(int entryUnderPointer,bool blocked) {
     if(!shapePanelOpen || shapeEditor.batchMask || shapeExpansion.epoch!=menuEpoch || shapeExpansion.entry<0)return false;
     const auto& bounds=shapeModeRows[shapeExpansion.entry];
@@ -908,6 +920,7 @@ static void drawShapeChannelHeader(float inner,bool compactOfferOnly) {
             shapeEditor.channel=1-shapeEditor.channel;shapeEditor.stop=0;shapeEditor.gradientDragging=false;
             shapeHoverMode=shapePaintIndex(shapeEditor.current().at("kind"));
             shapePanelOpen=true;shapeExpansion={};
+            activateShapeGradient();
         }
         ImGui::SetKeyOwner(ImGuiKey_X,ImGui::GetID("shape-channel-header"),ImGuiInputFlags_LockThisFrame);
     }
@@ -932,6 +945,7 @@ static void drawShapeChannelHeader(float inner,bool compactOfferOnly) {
         const auto& paint=shapeEditor.draft.at(ch?"stroke":"fill");
         const bool enabled=paint.value("enabled",ch==0);
         const float bodyRight=ch==0?swapX:widthBoxX-pad;
+        (ch?shapeEditor.strokeRowBounds:shapeEditor.fillRowBounds)={LONG(rowA.x),LONG(rowTop),LONG(bodyRight),LONG(rowTop+rowH)};
 
         ImGui::PushID(ch);
         ImGui::SetCursorScreenPos(rowA);
@@ -973,9 +987,8 @@ static void drawShapeChannelHeader(float inner,bool compactOfferOnly) {
             shapeEditor.channel=ch;shapeEditor.stop=0;shapeEditor.gradientDragging=false;
             shapeHoverMode=shapePaintIndex(shapeEditor.current().at("kind"));
             const bool wasOpen=shapePanelOpen;
-            if(compactOfferOnly && ch==0 && paint.value("kind","")=="gradient" && enabled && shapeDirectGradient && shapeGradientReady())
-                openShapeGradient();
-            else shapePanelOpen=true;
+            shapePanelOpen=true;
+            activateShapeGradient();
             if(!wasOpen)shapeExpansion={};
         }
 
@@ -1497,24 +1510,30 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
     inner=ImGui::GetContentRegionAvail().x;
     if(!shapeEditor.vector)shapeEditor.channel=0;
     const auto toolsAt=ImGui::GetCursorScreenPos();
-    auto& p=shapeEditor.current();
     if(shapeEditor.vector){
         drawShapeChannelHeader(inner,compactOfferOnly);
     }
-    if(!compactOfferOnly){
+    auto& p=shapeEditor.current();
+    if(!compactOfferOnly && !gradientLaunching){
     if(shapeEditor.vector){
         int mode=shapePaintIndex(p.at("kind"));
         if(!ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Tab,false) && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyAlt){
             mode=(mode+(ImGui::GetIO().KeyShift?2:1))%3;shapeEditor.mode(mode);shapeHoverMode=mode;
+            if(mode==1)activateShapeGradient();
             ImGui::SetKeyOwner(ImGuiKey_Tab,ImGui::GetID("shape-kind"),ImGuiInputFlags_LockThisFrame);
         }
         const auto kindAt=ImGui::GetCursorScreenPos();
         const float kindWidth=std::min(4*cell,std::max(4*20.f*scale,inner-cell-gap));
         int paintChoice=p.value("enabled",true)?mode+1:0;
+        if(!gradientLaunching && !pieAnimating){
+            const float x=kindAt.x+kindWidth*.5f;
+            shapeEditor.gradientKindBounds={LONG(x),LONG(kindAt.y),LONG(x+kindWidth*.25f),LONG(kindAt.y+figmaDisplayWidgetHeight*scale)};
+        }
         if(shapeSegment("kind",{"无","纯色","渐变","图案"},paintChoice,kindWidth,false,{23,13,14,15},-1,{}, {5,2,3,4})){
             if(paintChoice){if(paintChoice!=mode+1)shapeEditor.mode(paintChoice-1);p["enabled"]=true;shapeHoverMode=paintChoice-1;}
             else p["enabled"]=false;
             shapeEditor.changed();
+            if(paintChoice==2)activateShapeGradient();
         }
         const bool sample=p.at("kind")!="pattern" && !shapeEditor.nativePaint() &&
             !shapeEditor.gradients[shapeEditor.channel].editingOpacity();
@@ -1526,7 +1545,9 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
     }
     const std::string paintKind=p.at("kind");
     const bool needsType=shapeHoverMode>=0 && paintKind!=shapePaintKinds[shapeHoverMode];
-    if(needsType && shapeHoverMode<2){
+    if(gradientLaunching){
+        // Do not paint or handle a second, inline editor during handoff.
+    }else if(needsType && shapeHoverMode<2){
         if(MenuControls::button(shapeHoverMode==0?"使用纯色":"使用渐变",scale)){
             shapeEditor.mode(shapeHoverMode);p["enabled"]=true;shapeEditor.changed();
             if(shapeHoverMode==1 && shapeDirectGradient && shapeGradientReady())openShapeGradient();
@@ -1679,6 +1700,7 @@ static void drawShapeEditor(const RECT& anchor) {
     }
     shapeEditor.bounds=shapeEditor.maskBounds=shapeEditor.copyBounds=shapeEditor.gradientBounds=shapeEditor.featherBounds=shapeEditor.densityBounds=shapeEditor.hexBounds=shapeEditor.strokeWidthBounds={};shapeEditor.rgbBounds={};
     shapeEditor.channelBounds={};
+    shapeEditor.gradientKindBounds=shapeEditor.strokeRowBounds=shapeEditor.fillRowBounds={};
     if(layerKind==6 && gradientInvitation=="style" && shapeDirectGradient && !pieAnimating && !holdFinished && !gradientLaunching &&
        !gradientOffered && !gradientOfferFailed && !inputFocused && !shapeEditor.channel && !shapeEditor.dirty &&
        !maskPreviewStarted && canExecute() && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput){

@@ -82,9 +82,22 @@ public static class QaPointer {
     public static void Layers(){
         Focus();
         RECT r; var h=FindLayersList(main);
+        // A detached Layers palette lives under a separate Photoshop window.
+        if(h==IntPtr.Zero){
+            EnumWindows(delegate(IntPtr w,IntPtr l){
+                if(w!=main && Owner(w)==ps && IsWindowVisible(w)){
+                    var candidate=FindLayersList(w);
+                    if(candidate!=IntPtr.Zero){
+                        if(h!=IntPtr.Zero && h!=candidate){h=IntPtr.Zero;return false;}
+                        h=candidate;
+                    }
+                }
+                return true;
+            },IntPtr.Zero);
+        }
         if(h==IntPtr.Zero||Owner(h)!=ps||!GetWindowRect(h,out r))throw new Exception("Missing layer list");
         var pt=new Point((r.Left+r.Right)/2,(r.Top+r.Bottom)/2);
-        if(Owner(WindowFromPoint(pt))!=ps||!SetCursorPos(pt.X,pt.Y))throw new Exception("Layer list obscured");
+        if(WindowFromPoint(pt)!=h||Owner(h)!=ps||!SetCursorPos(pt.X,pt.Y))throw new Exception("Layer list obscured");
     }
     static int Corner(IntPtr h,int id,int side){
         IntPtr res;
@@ -101,7 +114,7 @@ public static class QaPointer {
             // The pie host draws in workspace coordinates. The independent
             // gradient window returns client coordinates for its own rails.
             if(q.X<=p.X||q.Y<=p.Y)return true;
-            if(id>=3 && (!ClientToScreen(h,ref p)||!ClientToScreen(h,ref q)))return true;
+            if(id>=3 && id<=16 && (!ClientToScreen(h,ref p)||!ClientToScreen(h,ref q)))return true;
             area=new int[]{p.X,p.Y,q.X,q.Y,h.ToInt32()};return false;
         },IntPtr.Zero);
         return area;

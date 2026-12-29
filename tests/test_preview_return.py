@@ -80,7 +80,13 @@ class PreviewReturnWireTests(unittest.TestCase):
         from backend.desktop import Desktop
         d=object.__new__(Desktop);d.process=None;d.menu_epoch=7;d.notify=Mock()
         draft=paint(9,50);event={'type':'action','action':'mask.preview.commit','session':7,'params':draft,'return_to_menu':True}
+        d.process=SimpleNamespace(stdout=[json.dumps(event)])
+        d.overlay_closing=None
+        d.layer_tab_stage=None
+        d.menu_ready=Mock()
         d._menu_events(SimpleNamespace(stdout=[json.dumps(event)]))
+        d.notify.assert_not_called()
+        d._menu_events(d.process)
         d.notify.assert_called_once_with({'action':'mask.preview.commit','menu_epoch':7,'params':draft,'return_to_menu':True})
 
     def test_heartbeat_cannot_end_return_feedback_before_guard_release(self):
@@ -107,7 +113,7 @@ class DraftHoverReturnTests(unittest.IsolatedAsyncioTestCase):
         from backend.main import Application
         for returning in (True,False):
             with tempfile.TemporaryDirectory() as folder:
-                b=object.__new__(UxpBridge);b.busy=False;b._queue=[];b.layer_context={}
+                b=object.__new__(UxpBridge);b.busy=False;b._queue=[];b.layer_context={};b.transport=SimpleNamespace(pending=None)
                 app=Application(15190,bridge=b,runtime=folder);app.require_uxp_enabled=lambda:None
                 app.desktop=SimpleNamespace(menu_epoch=7,visible=True,require_action_focus=lambda:None,
                     menu_layer_context={'session':'s','document_id':3,'layer_ids':[4]},

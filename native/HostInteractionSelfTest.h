@@ -4444,6 +4444,29 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                     testedActions.resize(actionCount);
                 }
             }
+            for(int channel=0;channel<2;++channel){
+                setHoldMode(true);shapeDirectGradient=true;pointer(-1000,-1000);
+                layerKind=6;layerCount=1;
+                auto solid=shapeFixture;solid["gradient_editor"]=true;
+                shapeEditor.prepare(solid);shapeEditor.channel=channel;expandCurrentShapeFill();
+                numberFrame(ImGuiKey_None,false);numberFrame(ImGuiKey_None,false);
+                const auto hit=shapeEditor.gradientKindBounds;
+                if(IsRectEmpty(&hit))throw std::runtime_error("Missing gradient kind segment");
+                pointer((hit.left+hit.right)/2,(hit.top+hit.bottom)/2);
+                numberFrame(ImGuiKey_None,false);
+                if(gradientLaunching || shapeEditor.dirty)throw std::runtime_error("Browsing converted a solid");
+                io.AddMouseButtonEvent(0,true);numberFrame(ImGuiKey_None,false);
+                io.AddMouseButtonEvent(0,false);numberFrame(ImGuiKey_None,false);
+                if(!gradientLaunching || shapePanelOpen || !shapeEditor.dirty || shapeEditor.channel!=channel ||
+                   shapeEditor.current().at("kind")!="gradient" || testedActions.size()!=actionCount+1 ||
+                   testedActions.back()!="gradient.open" || testedMaskEvents.size()!=savedUpdates)
+                    throw std::runtime_error("Gradient switch did not hand off directly on channel "+std::to_string(channel));
+                // Discard this synthetic menu's draft before resetting the next session.
+                shapeEditor.prepare(Json{{"available",false}});
+                accept({{"type","gradient.open.failed"},{"epoch",menuEpoch}});
+                testedActions.resize(actionCount);
+            }
+            shapeEditor.prepare(Json{{"available",false}});pointer(-1000,-1000);
             shapeDirectGradient=savedDirect;setHoldMode(true);
             std::cout<<"Shape menu packets passed: basic, conversion, mixed feather, split gradient, mixed feather again\n";
         }

@@ -4,9 +4,88 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../jsx/text_object.jsx'), 'utf8');
-const functions = source.slice(source.indexOf('    function proofStep('), source.indexOf('    function renderProof('));
+const functions = source.slice(source.indexOf('    function axisScale('), source.indexOf('    function renderSource(')) +
+    source.slice(source.indexOf('    function proofStep('), source.indexOf('    function renderProof('));
 const documentFileStamp = source.slice(source.indexOf('    function documentFileStamp('), source.indexOf('    function proofStamp('));
 const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
+
+// PS 25.5.1, 72 ppi, 9.37 pt. One ULP straddled the last decimal
+// digit of the right text bound. This guard also runs after source export.
+{
+    const same = vm.runInNewContext(source.slice(source.indexOf('    function sameTextSource('),
+        source.indexOf('    function name(id)')) + 'sameTextSource', {Array});
+    const original = {textKey:'Small text', bounds:{right:{_unit:'pixelsUnit', _value:41.135581970214844}},
+        styles:[{size:9.37, from:0}, {size:11.11, from:5}]};
+    const copy = structuredClone(original);
+    copy.bounds.right._value += 2 ** -47;
+    assert.notEqual(original.bounds.right._value, copy.bounds.right._value);
+    assert.equal(same(original,copy),true);
+    for(const change of [
+        d=>d.bounds.right._value+=1e-10, d=>d.bounds.right._unit='pointsUnit',
+        d=>d.styles[0].size+=.001, d=>d.styles.reverse(), d=>d.styles[1].from++,
+        d=>d.textKey+=' ', d=>delete d.bounds, d=>d.extra=true, d=>d.styles={...d.styles}
+    ]){
+        const other=structuredClone(copy);change(other);
+        assert.equal(same(original,other),false);
+    }
+}
+
+{
+    const doc={activeLayer:{id:9,visible:true}};
+    const restore=vm.runInNewContext(source.slice(source.indexOf('    function restoreObjectVisibility('),
+        source.indexOf('    function replace(factor)'))+'restoreObjectVisibility',{doc});
+    restore(9,false);
+    assert.equal(doc.activeLayer.visible,false);
+    assert.throws(()=>restore(7,true),/selection/);
+    assert.equal(doc.activeLayer.visible,false);
+    restore(9,true);
+    Object.freeze(doc.activeLayer);
+    assert.throws(()=>restore(9,false),/visibility/);
+}
+
+// The indexed snapshot must retain hidden children, their own switches
+// and the parent boundaries without querying unrelated layer metadata.
+{
+    const layers = [[7,true,'Content'],[0,false,'End'],[3,true,'Content'],[4,false,'Start']];
+    let background=true, reads=0;
+    const child={id:3,visible:false},doc={layers:[{id:4,layers:[child]}]};
+    class Ref {
+        putProperty(_,key){this.key=key;}
+        putEnumerated(){}
+        putIndex(_,index){this.index=index;}
+    }
+    const state = vm.runInNewContext(source.slice(source.indexOf('    function sourceLayerState('),
+        source.indexOf('    function proofStamp('))+'sourceLayerState',{
+        doc,ActionReference:Ref,s:key=>key,
+        executeActionGet(ref){
+            ++reads;
+            const row=layers[ref.index];
+            const get=key=>{
+                assert.equal(key,ref.key);
+                if(key==='numberOfLayers')return layers.length-1;
+                if(key==='hasBackgroundLayer')return background;
+                if(key==='layerSection')return 'layerSection'+row[2];
+                if(key==='layerID')return row[0];
+                if(key==='visible')return row[1];
+                assert.fail(key);
+            };
+            return {getInteger:get,getBoolean:get,getEnumerationValue:get};
+        }
+    });
+    assert.deepEqual(structuredClone(state()),[[4,false,false,1,true,false],[3,false,true,2,false,false],[7,true,true,1,false,true]]);
+    assert.equal(reads,12);
+    background=false;
+    child.visible=true;
+    assert.deepEqual(structuredClone(state()[1]),[3,true,true,2,false,false]);
+    child.id=6;
+    assert.throws(state,/顺序/);
+    layers[2][1]=false;
+    assert.deepEqual(structuredClone(state()),[[4,false,false,1,true,false],[3,false,false,2,false,false]]);
+    layers[1][2]='Content';
+    assert.throws(state,/不完整/);
+    layers[3][2]='End';
+    assert.throws(state,/边界异常/);
+}
 
 // PDF generation must apply the unscaled type once, then set matrix and anchor
 // together. A DOM position assignment after that can change the type size.
@@ -336,7 +415,7 @@ function fixture({limit = 20, documentName = name + '.psd', undoRestores = true,
         saved: !unsaved, mode: 'rgb', bitsPerChannel: 8, colorProfileName: 'sRGB IEC61966-2.1', resolution: 72,
         width: {as: () => width}, height: {as: () => 400}};
     const ctx = {
-        doc, proof: false, inPlaceFixture: name, proofUnknown: false, work: null, historyId: 42,
+        doc, proof: false, inlinePdf: false, inPlaceFixture: name, proofUnknown: false, work: null, historyId: 42,
         request: {id: 'b'.repeat(32)},
         anchor: {visible:true, parent:{typename:'Document'}},
         source: {schema: 1, layer:{text:{}}, canvas: {width: 600, height: 400, resolution: 72, mode: 'RGB', depth: 8, profile: doc.colorProfileName}},
@@ -400,6 +479,35 @@ for (const [visible,parent,scale] of [[false,'Document',1],[true,'LayerSet',1],[
     isolated.source.layer.text.transform={xx:scale,yy:1,xy:0,yx:0};
     assert.equal(vm.runInContext(functions + 'currentSourceStamp()', isolated), null);
     assert.equal(isolated.groups,0);
+}
+for (const [visible,parent] of [[false,'LayerSet'],[true,'LayerSet'],[true,'Document']]) {
+    const inline=fixture();
+    inline.inlinePdf=true;
+    inline.anchor={visible,parent:{typename:parent}};
+    inline.source.layer.text.transform={xx:1.28,yy:.86,xy:0,yx:0};
+    assert.deepEqual([...vm.runInContext(renderOwned,inline)], [41,42]);
+    inline.source.layer.text.transform.xy=.1;
+    assert.equal(vm.runInContext(functions+'currentSourceStamp()',inline),null);
+}
+for (const after of [[41,42,43],[41,42,44],[40,42,43],[41,42,44,43]]) {
+    const inline=fixture();
+    inline.inlinePdf=true;
+    inline.executeAction=action=>{
+        assert.equal(action, 'undoEvent');
+        inline.doc.historyStates=after;
+        inline.currentHistoryId=()=>42;
+    };
+    // Exercise the real stamp with only the document properties mocked.
+    const stamp=source.slice(source.indexOf('    function proofStamp('),source.indexOf('    function grouped('));
+    Object.assign(inline.doc,{layers:[],pathItems:[],activeLayer:{id:27}});
+    Object.assign(inline,{metadata:()=>'',documents:()=>[7],item:()=>1,documentFileStamp:()=>null,sourceLayerState:()=>[],
+        encode:JSON.stringify,ActionReference:class {putProperty(){} putEnumerated(){}},
+        executeActionGet:()=>({getList:()=>({count:0})})});
+    if(after.join() === '41,42,43')assert.deepEqual([...vm.runInContext(stamp+renderOwned,inline)],[41,42]);
+    else {
+        assert.throws(()=>vm.runInContext(stamp+renderOwned,inline),/状态不一致/);
+        assert.equal(inline.proofUnknown,true);
+    }
 }
 production.inPlaceFixture = undefined;
 assert.deepEqual([...vm.runInContext(renderOwned, production)], [41, 42]);
@@ -571,14 +679,14 @@ for (const options of [{restoreLayer: false}, {restoreSaved: false}, {history: [
 console.log('In-place vector prototype: single export; full history or foreign fixture rejected; unknown restore stops.');
 
 {
-    const inline = source.slice(source.indexOf('    function cropReceipt('), source.indexOf('    function finalMetadata('));
+    const inline = source.slice(source.indexOf('    function openWorkerReceipt('), source.indexOf('    function finalMetadata('));
     const id = 'a'.repeat(32), nonce = 'b'.repeat(32), digest = 'c'.repeat(64), prior = 'd'.repeat(64);
     const root = '/reservation';
     const pdfPath = path.posix.join(root, 'text-object-' + id + '.pdf');
     const reply = path.posix.join(root, 'text-object-crop-response-' + id + '.txt');
     function exercise(kind, beforeRender = prior) {
         const files = new Map([[pdfPath, 'a'.repeat(180)]]);
-        let now = 1000, marker;
+        let now = 1000, marker, opens = 0, requests = 0;
         class File {
             constructor(location) {
                 this.fsName = location;
@@ -590,7 +698,16 @@ console.log('In-place vector prototype: single export; full history or foreign f
             get name() { return path.posix.basename(this.fsName); }
             get exists() { return this.pdfStat?.exists ?? files.has(this.fsName); }
             get length() { return this.pdfStat?.length ?? files.get(this.fsName)?.length ?? 0; }
-            open(mode) { return mode === 'w' || this.exists; }
+            open(mode) {
+                if (mode === 'w') return true;
+                if (this.fsName === reply) {
+                    assert.ok(!this.openAttempted, 'retry with a fresh File');
+                    this.openAttempted = true;
+                    ++opens;
+                    if (kind === 'busy' || (kind === 'transient' && opens <= 2)) return false;
+                }
+                return this.exists;
+            }
             write(data) { files.set(this.fsName, data); }
             read() { return files.get(this.fsName); }
             close() {}
@@ -602,6 +719,7 @@ console.log('In-place vector prototype: single export; full history or foreign f
                 files.set(target, raw);
                 files.delete(this.fsName);
                 this.fsName = target;
+                assert.equal(++requests, 1);
                 marker = JSON.parse(raw);
                 if (kind === 'timeout') return true;
 
@@ -617,7 +735,7 @@ console.log('In-place vector prototype: single export; full history or foreign f
                     files.set(pdfPath, 'b'.repeat(kind === 'wrong-size' ? 239 : 240));
                 }
                 if (kind === 'late') now += 5001;
-                files.set(reply, fields.join('|'));
+                files.set(reply, kind === 'oversize' ? 'x'.repeat(513) : fields.join('|'));
                 return true;
             }
         }
@@ -635,6 +753,7 @@ console.log('In-place vector prototype: single export; full history or foreign f
             retained_history:[1,2],font_fallbacks:[],export_ms:4,render_ms:8};
         return {run:()=>funcs.useStagedPdf(funcs.cropReceipt(rendered)),context,exportedPdf,files,marker:()=>marker};
     }
+    assert.deepEqual(exercise('transient').run(),[1,2]);
     for (const before of [prior,null]){
         const fixture=exercise('ready',before);
         assert.deepEqual(fixture.run(),[1,2]);
@@ -651,6 +770,7 @@ console.log('In-place vector prototype: single export; full history or foreign f
         ['wrong-id',/不符/,true],['existing',/已经存在/,true],['collision',/不符/,true],
         ['wrong-digest',/无效/,false],['wrong-old-digest',/无效/,false],['wrong-size',/尺寸不符/,false],
         ['missing-pdf',/尺寸不符/,false],['late',/已失效/,false],['failed',/校验失败/,false],
+        ['busy',/无法读取/,false],['oversize',/无法读取/,false],
         ['timeout',/有效期/,false],['changed-during-crop',/原文档/,false]
     ]){
         const fixture=exercise(kind);

@@ -2187,6 +2187,36 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         editor.read_view.assert_not_awaited()
         editor.send.assert_awaited_once_with({'type':'gradient.view','serial':1,'view':editor.view,'message':''})
 
+    async def test_shape_switch_opens_a_draft_without_committing_the_type(self):
+        for channel in ('fill','stroke'):
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as root:
+                source=deepcopy(BASE)
+                source['fill']={'kind':'solid','enabled':True,'rgb':[12,34,56]}
+                seed=deepcopy(source)
+                seed[channel]=deepcopy(BASE['fill'])
+                if channel=='stroke':seed[channel]['width']=1
+                target={'session':'s','document_id':5,'layer_ids':[4],'active_layer_id':4}
+                shape={**source,'available':True,'baseline':'solid','vector':True,'gradient_editor':True}
+                desktop=SimpleNamespace(visible=True,menu_epoch=9,target=77,color_editor_active=True,
+                    menu_layer_context={**target,'shape_editor':shape},panel_context=SimpleNamespace(current={}),
+                    preview_input_guard=None,require_action_focus=Mock(),hide_if_epoch=Mock())
+                inspect=Mock(return_value={'gradient_target':target,'shape_editor':shape})
+                app=SimpleNamespace(desktop=desktop,operation_lock=asyncio.Lock(),runtime=root,
+                    bridge=SimpleNamespace(transport=SimpleNamespace(call=inspect),_status_snapshot=lambda:{}),
+                    dispatch=AsyncMock())
+                editor=GradientEditor(app)
+                editor.prepare_window=AsyncMock(return_value=(SimpleNamespace(stdin=Mock()),99))
+                editor.show_loading=AsyncMock()
+                editor.start_window=AsyncMock()
+                args={'menu_epoch':9,'params':{'channel':channel,'draft':seed,'preview':False}}
+                with patch('backend.gradient_editor.require_available'):
+                    await editor.open(args)
+                app.dispatch.assert_not_awaited()
+                editor.start_window.assert_awaited_once()
+                self.assertEqual(editor.transition_origin,source)
+                self.assertEqual(editor.draft,seed)
+                self.assertNotEqual(editor.path,draft_path(root,target,shape))
+
     async def test_caps_adjustment_opens_only_after_verified_confirmation(self):
         for live, verified in ((False,True),(True,True),(True,False)):
             with self.subTest(live=live,verified=verified), tempfile.TemporaryDirectory() as root:

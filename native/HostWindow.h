@@ -567,6 +567,9 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(!gradientWindow && shapeEditor.ready() && !holdFinished && !taskBusy && !busyFeedback){
             if(wp==1)r=shapeEditor.featherBounds;
             if(wp==2)r=shapeEditor.densityBounds;
+            if(wp==17)r=shapeEditor.gradientKindBounds;
+            if(wp==18)r=shapeEditor.strokeRowBounds;
+            if(wp==19)r=shapeEditor.fillRowBounds;
         }
         if(gradientWindow && !gradientPanel.terminal){
             if(wp==3 && gradientLoadingEpoch)r=gradientPanel.invitationBounds;

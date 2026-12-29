@@ -301,6 +301,7 @@ class GradientWindow:
 class GradientEditor:
     def __init__(self, app):
         self.app = app
+        self.transition_origin = None
         self.process = None
         self.standby = None
         self.standby_at = 0.0
@@ -985,7 +986,7 @@ class GradientEditor:
                 await asyncio.to_thread(self.require_focus)
             except (RuntimeError, OSError):
                 return
-            value = self.base if active else self.draft
+            value = (self.transition_origin or self.base) if active else self.draft
             if self.update_preview(preview,value,original=active):
                 self.compared_preview = preview if active else None
                 self.compare_release_pending = False
@@ -1306,7 +1307,7 @@ class GradientEditor:
         # restored drafts on Photoshop's own canvas until an actual edit.
         if (generation == self.view_generation and (not self.legacy_preview and entering and not self.initial_preview_attempted or self.resume_preview_after_view)
                 and self.live and view is not None
-                and self.phase == 'editing' and not self.cancel_requested and (self.draft != self.base or self.effect_edits or self.effect_order or self.stack and self.stack.changed)):
+                and self.phase == 'editing' and not self.cancel_requested and (self.transition_origin or self.draft != self.base or self.effect_edits or self.effect_order or self.stack and self.stack.changed)):
             if self.legacy_preview:
                 # F/rotation require the PS view command to finish first. A
                 # changed, unsupported view must not start blocking COM.
@@ -1503,6 +1504,13 @@ class GradientEditor:
             if not separate_fill and ((paint or source).get(channel, {}).get('kind') != 'gradient' or
                     paint and (paint.get('mask_batch') or paint['revision'] != source.get('revision'))):
                 raise ValueError('Caps 渐变状态已改变，请重新打开')
+            # A type selection alone is a draft. Do not commit the seeded
+            # gradient before opening the editor (Esc must keep the solid).
+            other = 'stroke' if channel == 'fill' else 'fill'
+            switching = bool(paint and not request['preview'] and source.get('vector') and
+                source.get('gradient_editor') and source[channel]['kind'] in ('solid','pattern') and
+                paint[channel]['enabled'] and paint[channel].get('width') == source[channel].get('width') and
+                paint[other] == source[other] and paint.get('mask') == source.get('mask'))
             panel_hint = dict(desktop.panel_context.current)
             if not separate_fill:
                 owner = desktop.target
@@ -1518,7 +1526,7 @@ class GradientEditor:
                     raise RuntimeError('Caps 调整结果未确认，渐变编辑未打开')
             else:
                 require_available(app)
-                if paint:
+                if paint and not switching:
                     result = await app.dispatch('action.execute', {
                         'name':'shape.paint', 'menu_epoch':epoch, 'params':paint, 'return_to_menu':True,
                     })
@@ -1581,16 +1589,25 @@ class GradientEditor:
                     validate_target(target)
                     if (not base.get('available') or not shape.get('baseline') or
                         any(target.get(key) != snapshot.get(key) for key in ('session', 'document_id', 'layer_ids')) or
-                        base[channel]['kind'] != 'gradient' or 'options' not in base[channel]):
+                        not switching and (base[channel]['kind'] != 'gradient' or 'options' not in base[channel])):
                         raise RuntimeError('当前目标没有可编辑的渐变，或需要重新加载新版 UXP')
                 if desktop.menu_epoch != epoch or desktop.target != owner:
                     raise RuntimeError('菜单或 Photoshop 工作区已改变')
                 await asyncio.to_thread(desktop.require_action_focus)
                 self.base = parameters({key: base[key] for key in ('revision', 'fill', 'stroke', 'mask') if key in base})
+                self.transition_origin = None
+                if switching:
+                    if (not base.get('vector') or not base.get('gradient_editor') or
+                            self.base['revision'] != paint['revision'] or self.base[channel] != source[channel]):
+                        raise RuntimeError('形状颜色已改变，请重新打开菜单')
+                    self.transition_origin = self.base
+                    seeded = {**self.base, channel:paint[channel]}
+                    self.base = checked_draft(seeded, seeded)
                 self.baseline, self.revision = shape['baseline'], self.base['revision']
                 self.refresh_revision = False
                 await self.flush_draft()
-                self.path = draft_path(app.runtime, target, shape)
+                draft_identity = {**shape, 'baseline':['switch', channel, self.baseline]} if switching else shape
+                self.path = draft_path(app.runtime, target, draft_identity)
                 self.stack=stack
                 if not stack and slots and self.path.exists() and self.path.stat().st_size<=65536:
                     index=json.loads(self.path.read_bytes()).get('overlay_index',index)
@@ -1764,7 +1781,7 @@ class GradientEditor:
                 not shape.get('available')):
             raise RuntimeError('填充／描边或渐变目标已改变，请重新打开；草稿已保留')
         fresh = parameters({key: shape[key] for key in ('revision', 'fill', 'stroke', 'mask') if key in shape})
-        if {**fresh, 'revision':self.base['revision']} != self.base:
+        if {**fresh, 'revision':self.base['revision']} != (self.transition_origin or self.base):
             raise RuntimeError('填充／描边已改变，请重新打开；草稿已保留')
         # Rollback invalidates the host cache, not the editor's original draft identity.
         self.revision = fresh['revision']
@@ -1791,7 +1808,7 @@ class GradientEditor:
                         and self.live and self.legacy_preview and not self.map_context and not window.shared
                         and not self.legacy_css_draft and not self.legacy_css_token
                         and len(self.effect_slots) <= 1 and not self.refresh_revision
-                        and not self.draft_dirty and self.base == self.draft and self.in_scope()
+                        and not self.transition_origin and not self.draft_dirty and self.base == self.draft and self.in_scope()
                         and self.app.desktop.gui.GetForegroundWindow() == self.owner)
             if not eligible() or not await self.native_view_available(self.base, preparing=True):
                 return
@@ -1921,7 +1938,7 @@ class GradientEditor:
             await asyncio.to_thread(self.require_preview_focus)
             if self.preview:
                 if (commit and not clear and not (self.stack and self.stack.creating) and getattr(self.preview,'prepared',False) is True and
-                        self.preview.seq == 1 and value == self.base and not (self.stack and self.stack.changed)):
+                        not self.transition_origin and self.preview.seq == 1 and value == self.base and not (self.stack and self.stack.changed)):
                     # Accepting untouched input must not issue even a nominal
                     # paint setter or create a Photoshop history entry.
                     self.phase = 'closing'
@@ -1934,7 +1951,7 @@ class GradientEditor:
                 elif self.legacy_preview and args.get('pointerReleased') is True:
                     self.preview.release_drag()
                 if delayed_flush:await self.flush_draft()
-            elif (clear or value != self.base or self.effect_edits or self.effect_order or
+            elif (clear or value != self.base or self.transition_origin or self.effect_edits or self.effect_order or
                   self.stack and (self.stack.changed or commit and self.stack.creating)) and (
                   commit or self.live and (changed or not self.legacy_preview or view_generation is not None)):
                 require_available(self.app)

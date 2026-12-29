@@ -9,7 +9,7 @@
     var externalPdf=externalTable||externalText;
     var nativeTimes={},splitSources=request.split_sources,splitIndex=-1,splitFinal=[],splitInventory=null;
     var isolated=proof&&request.proof_isolated===true;
-    var inPlaceFixture=request.in_place_fixture,inPlaceStamp=null;
+    var inPlaceFixture=request.in_place_fixture,inPlaceStamp=null,anchorVisible;
     var convert=prepared&&prepared.plain_conversion;
     var placementTitle=convert?'转为普通文字层':(splitSources?'拆成多个文字对象':'Vector text object'),placementBaseline=null,updatedOriginal=false,pdfBounds=null;
     var folder=new Folder(request.folder),pdf=new File(folder+'/text-object-'+request.id+'.pdf'),receipt=new File(folder+'/legacy-result-'+request.id+'.json');
@@ -23,6 +23,23 @@
         var a=[],i,keys=[];if(v instanceof Array){for(i=0;i<v.length;i++)a.push(encode(v[i]));return '['+a.join(',')+']';}
         for(i in v)if(v.hasOwnProperty(i)&&typeof v[i]!=='undefined')keys.push(i);
         keys.sort();for(i=0;i<keys.length;i++)a.push(encode(keys[i])+':'+encode(v[keys[i]]));return '{'+a.join(',')+'}';
+    }
+    // UXP JSON numbers can land one binary64 step away when ExtendScript
+    // parses the same descriptor. At a decimal rounding boundary even String()
+    // changes. Keep exact keys, types, units, integers and array order.
+    function sameTextSource(a,b){
+        if(a===b)return true;
+        if(typeof a==='number'&&typeof b==='number'){
+            if(!isFinite(a)||!isFinite(b))return false;
+            if(a===Math.floor(a)&&b===Math.floor(b))return false;
+            if(String(a)===String(b))return true;
+            return Math.abs(a-b)<=Math.max(Math.abs(a),Math.abs(b))*2.220446049250313e-16;
+        }
+        if(!a||!b||typeof a!=='object'||typeof b!=='object'||(a instanceof Array)!==(b instanceof Array))return false;
+        if(a instanceof Array&&a.length!==b.length)return false;
+        for(var key in a)if(a.hasOwnProperty(key)&&(!b.hasOwnProperty(key)||!sameTextSource(a[key],b[key])))return false;
+        for(var other in b)if(b.hasOwnProperty(other)&&!a.hasOwnProperty(other))return false;
+        return true;
     }
     function name(id){return typeIDToStringID(id)||typeIDToCharID(id);}
     function documents(){var ids=[];for(var i=0;i<app.documents.length;i++)ids.push(app.documents[i].id);ids.sort(function(a,b){return a-b;});return ids;}
@@ -65,6 +82,24 @@
         var file=exportRender(suffix);
         return backendRenderHash(file,suffix)||sha256(pdfBytes(file));
     }
+    // The worker publishes by rename. A File created before that rename may
+    // cache stale metadata, or Windows may briefly deny the first open.
+    // Only poll for a readable handle. Never republish or retry invalid data.
+    function openWorkerReceipt(path,limit,deadline,timeoutError,readError){
+        var found=false;
+        for(var i=0;i<=1000;i++){
+            var answer=new File(path);
+            if(answer.exists){
+                found=true;
+                answer.encoding='UTF-8';
+                if(answer.length>limit)throw Error(readError);
+                if(answer.open('r'))return answer;
+            }
+            if(new Date().getTime()>=deadline)break;
+            $.sleep(5);
+        }
+        throw Error(found?readError:timeoutError);
+    }
     function backendRenderHash(file,suffix){
         var nonce=request.native_hash_nonce;
         if(!(placingPdf||inlinePdf||externalPdf||splitSources||convert)||typeof nonce!=='string'||!/^[a-f0-9]{32}$/.test(nonce))return null;
@@ -82,10 +117,8 @@
         staging.encoding='UTF-8';if(!staging.open('w'))throw Error('Cannot publish embedded PDF verification');
         try{staging.write(encode(expected));}finally{staging.close();}
         if(!staging.rename(marker.name))throw Error('Cannot publish embedded PDF verification');
-        var deadline=new Date().getTime()+1500;
-        while(!answer.exists&&new Date().getTime()<deadline)$.sleep(5);
-        if(!answer.exists)throw Error('Embedded PDF hash worker did not return a receipt: '+suffix);
-        answer.encoding='UTF-8';if(answer.length>4096||!answer.open('r'))throw Error('Invalid embedded PDF verification receipt');
+        answer=openWorkerReceipt(answer.fsName,4096,new Date().getTime()+1500,
+            'Embedded PDF hash worker did not return a receipt: '+suffix,'Invalid embedded PDF verification receipt');
         var result;
         try{result=answer.read().split('|');}finally{answer.close();}
         if(result.length!==4||result[0]!==request.id||result[1]!==nonce||result[2]!==String(size))
@@ -108,11 +141,8 @@
         if(!staging.open('w'))throw Error('无法写入 PDF 裁切请求');
         try{staging.write(encode(data));}finally{staging.close();}
         if(!staging.rename(marker.name))throw Error('无法发布 PDF 裁切请求');
-        var waits=0;
-        while(!answer.exists&&new Date().getTime()-rendered.finished_ms<=5000&&waits++<1000)$.sleep(5);
-        if(!answer.exists)throw Error('PDF 裁切未在原确认有效期内完成');
-        answer.encoding='UTF-8';
-        if(answer.length>512||!answer.open('r'))throw Error('无法读取 PDF 裁切凭据');
+        answer=openWorkerReceipt(answer.fsName,512,rendered.finished_ms+5000,
+            'PDF 裁切未在原确认有效期内完成','无法读取 PDF 裁切凭据');
         var response;
         try{response=answer.read().split('|');}finally{answer.close();}
         if(response[0]!==request.id||response[1]!==nonce||response[2]!==String(rendered.pdf_size)||
@@ -678,12 +708,20 @@
         if(doc.channels.length!==count||canvasSelection()!==selection||doc.activeLayer.id!==result.layer_id)
             throw Error('Vector PDF selection restoration mismatch');
     }
+    // Placing or removing a layer may reveal the current selection. Read
+    // visibility before any scratch work and restore it on the final layer.
+    function restoreObjectVisibility(id,visible){
+        if(doc.activeLayer.id!==id)throw Error('Text object selection readback mismatch');
+        if(doc.activeLayer.visible!==visible)doc.activeLayer.visible=visible;
+        if(doc.activeLayer.id!==id||doc.activeLayer.visible!==visible)
+            throw Error('Text object visibility readback mismatch');
+    }
     function replace(factor){
         factor=factor||1;
         target();
         if(prepared.text_update){
             if(proof||prepared.kind!=='new-table'||doc.activeLayer.kind!==LayerKind.TEXT||
-               encode(rawText())!==encode(prepared.before_text)||metadata()!==prepared.before_xmp)
+               !sameTextSource(rawText(),prepared.before_text)||metadata()!==prepared.before_xmp)
                 throw Error('合并应用的原文字层已改变');
             changed=true;
             var update=prepared.text_update;
@@ -776,7 +814,11 @@
         if(prepared.kind==='new-table')created.name='表格';
         else if(prepared.kind==='new-text')created.name=source.layer.name;
         else if(splitSources){created.name=source.layer.name;created.visible=anchor.visible;}
-        else if(!updatedOriginal){created.name=anchor.name;created.visible=anchor.visible;anchor.remove();}
+        else{
+            var placedId=created.id;
+            if(!updatedOriginal){created.name=anchor.name;anchor.remove();}
+            restoreObjectVisibility(placedId,anchorVisible);
+        }
         if(doc.activeLayer.id!==created.id)throw Error('Text object selection readback mismatch');
         result={verified:true,count:1,layer_id:created.id,source_sha256:prepared.source_sha256,engine:'native-pdf-vector',placement:placement};
         if(prepared.text_update)result.text_layer_id=originalId;
@@ -986,6 +1028,14 @@
         var scaled=Math.abs(matrix.xx-1)>.00001||Math.abs(matrix.yy-1)>.00001;
         if(!shape||raw.textShape.length!==1||(shape['char']._value!=='paint'&&shape['char']._value!=='box')||raw.orientation._value!=='horizontal'||raw.warp&&raw.warp.warpStyle._value!=='warpNone'||(shape.columnCount||1)!==1||(shape.rowCount||1)!==1||
             (scaled?!axisScale(matrix):Math.abs(matrix.xy)>.00001||Math.abs(matrix.yx)>.00001))throw Error('Vector source currently requires horizontal, unwarped, single-column text');
+        // Start outside the selected group. Creating a layer inside a hidden
+        // group can reveal ancestors even after the scratch layer is undone.
+        if(inPlace&&inlinePdf&&anchor.parent.typename!=='Document'){
+            var first=work.layers[0],ref=new ActionReference(),cmd=new ActionDescriptor();
+            ref.putIdentifier(s('layer'),first.id);cmd.putReference(s('null'),ref);cmd.putBoolean(s('makeVisible'),false);
+            executeAction(s('select'),cmd,DialogModes.NO);
+            if(work.activeLayer.id!==first.id)throw Error('无法定位顶层文字草稿');
+        }
         var copy=work.artLayers.add();copy.kind=LayerKind.TEXT;
         if(inPlace&&copy.parent.typename!=='Document')copy.move(work.layers[0],ElementPlacement.PLACEBEFORE);
         if(inPlace&&copy.parent.typename!=='Document')throw Error('无法隔离草稿文字层');
@@ -1025,7 +1075,7 @@
     }
     function historyIds(){
         var ages=[];
-        for(var i=1;i<=doc.historyStates.length;i++)ages.push(historyAt(i));
+        for(var i=1,n=doc.historyStates.length;i<=n;i++)ages.push(historyAt(i));
         return ages;
     }
     function documentFileStamp(){
@@ -1043,22 +1093,70 @@
            descriptor.getPath(key).fsName!==file.fsName)throw Error('Document file identity mismatch');
         return file.fsName;
     }
-    function proofStamp(verifyDocument){
+    // The DOM walks the whole layer stack for many Layer accesses. Read
+    // only the three descriptor properties needed for this identity check.
+    // 'visible' is the layer switch, even inside a hidden group. Preserve both
+    // the switch and effective visibility, plus the complete group structure.
+    function sourceLayerState(){
+        function prop(key,index){
+            var r=new ActionReference();
+            r.putProperty(s('property'),s(key));
+            if(index===undefined)r.putEnumerated(s('document'),s('ordinal'),s('targetEnum'));
+            else r.putIndex(s('layer'),index);
+            return executeActionGet(r);
+        }
+        var n=prop('numberOfLayers').getInteger(s('numberOfLayers'));
+        var first=prop('hasBackgroundLayer').getBoolean(s('hasBackgroundLayer'))?0:1;
+        var states=[],parents=[{visible:true,next:0,layer:doc}];
+        // For children of a hidden group the DOM can report either the
+        // individual switch or inherited visibility. Preserve that reading too.
+        function resolve(row){
+            if(!row.layer){
+                row.layer=resolve(row.parent).layers[row.index];
+                if(row.layer.id!==row.id)throw Error('文字源图层顺序已改变');
+            }
+            return row.layer;
+        }
+        for(var i=n;i>=first;i--){
+            var section=prop('layerSection',i).getEnumerationValue(s('layerSection'));
+            if(section===s('layerSectionEnd')){
+                if(parents.length<=1)throw Error('文字源图层组边界异常');
+                parents.pop();
+                continue;
+            }
+            var group=section===s('layerSectionStart');
+            if(!group&&section!==s('layerSectionContent'))throw Error('文字源图层类型异常');
+            var id=prop('layerID',i).getInteger(s('layerID')),own=prop('visible',i).getBoolean(s('visible'));
+            var parent=parents[parents.length-1],visible=own&&parent.visible;
+            var row={id:id,visible:visible,next:0,index:parent.next++,parent:parent};
+            var dom=visible!==own?resolve(row).visible:visible;
+            states.push([id,dom,own,parents.length,group,visible]);
+            if(group)parents.push(row);
+        }
+        if(!states.length||parents.length!==1)throw Error('文字源图层组不完整');
+        return states;
+    }
+    function proofStamp(verifyDocument,ownRedo){
         var layers=[],paths=[];
         function visibility(parent){
             for(var j=0;j<parent.layers.length;j++){
                 var l=parent.layers[j];layers.push([l.id,l.visible]);
-                if((isolated||verifyDocument)&&l.typename==='LayerSet')visibility(l);
+                if(isolated&&l.typename==='LayerSet')visibility(l);
             }
         }
-        visibility(doc);
+        if(verifyDocument)layers=sourceLayerState();
+        else visibility(doc);
         for(var k=0;k<doc.pathItems.length;k++){var p=doc.pathItems[k];paths.push([p.name,String(p.kind)]);}
         function docProperty(name){
             var r=new ActionReference();r.putProperty(s('property'),s(name));
             r.putEnumerated(s('document'),s('ordinal'),s('targetEnum'));
             return item(executeActionGet(r),s(name));
         }
-        var state=[doc.saved,currentHistoryId(),historyIds(),layers,paths,doc.activeLayer.id,documents(),metadata(),
+        var ages=historyIds();
+        // Inside one synchronous render-and-place call only, Photoshop can
+        // keep our undone export at the very end. Verify the entire prefix.
+        if(ownRedo!==undefined&&ages[ages.length-1]===ownRedo)ages.pop();
+        var state=[doc.saved,currentHistoryId(),ages,layers,paths,doc.activeLayer.id,documents(),metadata(),
             doc.width.as('px'),doc.height.as('px'),doc.resolution,docProperty('zoom'),docProperty('center')];
         if(verifyDocument){
             var r=new ActionReference(),selection=s('targetLayersIDs'),ids=[];
@@ -1091,7 +1189,7 @@
         if(currentHistoryId()!==historyId||!historyMatches||
            doc.saved!==placementBaseline.saved||doc.activeLayer.id!==request.target.active_layer_id||metadata()!==prepared.before_xmp||
            doc.channels.length!==placementBaseline.channels||canvasSelection()!==placementBaseline.selection||
-           prepared.before_text&&encode(rawText())!==encode(prepared.before_text))throw Error('Vector placement rollback state mismatch');
+           prepared.before_text&&!sameTextSource(rawText(),prepared.before_text))throw Error('Vector placement rollback state mismatch');
         if((splitSources||convert)&&!near(layerInventory(doc),splitInventory))throw Error('分组回滚后图层结构未恢复');
         if(updatedOriginal||splitSources||convert){
             var evidence=exportRender('rollback');
@@ -1106,22 +1204,28 @@
         try{grouped(operation,name);}catch(e){failure=e;}
         try{
             if(!app.documents.length||app.activeDocument.id!==doc.id)throw Error('草稿文档已改变');
-            if(currentHistoryId()!==historyId){
+            var ownRedo,step=currentHistoryId();
+            if(step!==historyId){
                 if(doc.activeHistoryState.name!==name)throw Error('无法确认草稿历史归属');
+                if(documentStamp&&inlinePdf&&!failure){
+                    var n=doc.historyStates.length;
+                    if(n<2||historyAt(n)!==step||historyAt(n-1)!==historyId)throw Error('草稿历史顺序已改变');
+                    ownRedo=step;
+                }
                 executeAction(s('undoEvent'),new ActionDescriptor(),DialogModes.NO);
             }
-            if(proofStamp(!!documentStamp)!==before)throw Error('草稿后原文档状态不一致');
+            if(currentHistoryId()!==historyId||proofStamp(!!documentStamp,ownRedo)!==before)throw Error('草稿后原文档状态不一致');
         }catch(e){proofUnknown=true;throw e;}
         if(failure)throw failure;
     }
     function currentSourceStamp(){
         if(proof||source.schema!==1)return null;
         try{
-            // Undoing a draft can retain a redo state or change group visibility.
-            // Keep transformed text and hidden/nested targets off the original canvas.
             var matrix=source.layer.text.transform;
-            if(!anchor.visible||anchor.parent.typename!=='Document'||
-               matrix&&(matrix.xx!==1||matrix.yy!==1||matrix.xy!==0||matrix.yx!==0))return null;
+            if(inlinePdf){
+                if(matrix&&!axisScale(matrix))return null;
+            }else if(!anchor.visible||anchor.parent.typename!=='Document'||
+                     matrix&&(matrix.xx!==1||matrix.yy!==1||matrix.xy!==0||matrix.yx!==0))return null;
             var canvas=source.canvas,count=doc.historyStates.length,limit=app.preferences.numberOfHistoryStates;
             // Adding and undoing a temporary step would otherwise discard redo
             // states or evict the oldest history entry.
@@ -1213,7 +1317,7 @@
         }
         if(source.schema===3&&!externalTable)throw Error('缺少外部表格 PDF');
         if(sha256('abc')!=='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')throw Error('SHA256 self-check failed');
-        target(true);doc=app.activeDocument;anchor=doc.activeLayer;historyId=currentHistoryId();documentsBefore=documents();
+        target(true);doc=app.activeDocument;anchor=doc.activeLayer;anchorVisible=anchor.visible;historyId=currentHistoryId();documentsBefore=documents();
         if(splitSources&&prepared.measure_history!==historyId)throw Error('文字对象在测量后已改变');
         if(proof&&(!prepared.proofBefore||prepared.proofBefore.history!==historyId))throw Error('矢量草稿的文档历史已改变');
         dialogs=app.displayDialogs;app.displayDialogs=DialogModes.NO;
@@ -1225,7 +1329,7 @@
         }
         if(prepared.anchor_history!==undefined && ((prepared.kind!=='new-table'&&prepared.kind!=='new-text')||currentHistoryId()!==prepared.anchor_history))throw Error('Canvas placement target changed');
         if(metadata()!==prepared.before_xmp)throw Error('Text object metadata changed');
-        if(prepared.before_text&&encode(rawText())!==encode(prepared.before_text))throw Error('Text source changed');
+        if(prepared.before_text&&!sameTextSource(rawText(),prepared.before_text))throw Error('Text source changed');
         if(placingPdf&&(!request.rendered||!/^[0-9a-f]{64}$/.test(request.rendered.pdf_sha256)||
            prepared.before_render&&request.rendered.original_sha256!==prepared.before_render))throw Error('Vector PDF digest missing');
         if(prepared.before_render){
@@ -1288,8 +1392,10 @@
                     nativeTimes.com_round_trips=1;
                 }
             }
-            if(currentHistoryId()!==historyId||metadata()!==prepared.before_xmp||prepared.before_text&&encode(rawText())!==encode(prepared.before_text))throw Error('Original changed during source generation');
-            var beforeHistory=historyIds(),historyLimit=app.preferences.numberOfHistoryStates;
+            if(currentHistoryId()!==historyId||metadata()!==prepared.before_xmp||prepared.before_text&&!sameTextSource(rawText(),prepared.before_text))throw Error('Original changed during source generation');
+            // The placement replaces the owned redo. Its final history must
+            // equal the pre-export history followed by exactly one new state.
+            var beforeHistory=retainedHistory||historyIds(),historyLimit=app.preferences.numberOfHistoryStates;
             // Photoshop can retain the document's initial snapshot outside the undo limit.
             var initialSnapshot=beforeHistory.length===historyLimit+1&&doc.historyStates[0].snapshot===true;
             placementBaseline={histories:beforeHistory,fullHistory:beforeHistory.length===historyLimit||initialSnapshot,
