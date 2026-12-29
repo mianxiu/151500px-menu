@@ -31,28 +31,37 @@ function sameDescriptor(left,right) {
 const documentLayerCount=doc=>({_obj:'get',_target:[{_ref:'property',_property:'numberOfLayers'},
   {_ref:'document',_id:doc}],_options:{dialogOptions:'dontDisplay'}});
 
-async function readLayerEffects(ps,doc,ids,includeVectorMask=false,includePosition=false,includePaint=false,extraFields=[],onRoute=null,previewRead=false) {
+function layerEffectQueries(doc,ids,includeVectorMask,includePosition,includePaint,extraFields) {
   const fields=includeVectorMask?['layerID','layerEffects','hasVectorMask','AGMStrokeStyleInfo']:['layerID','layerEffects'];
   if(includePosition)fields.push('itemIndex','parentLayerID');
   if(includePaint)fields.push('adjustment','parentLayerID','layerLocking','background');
   fields.push(...extraFields);
+  return ids.map(id=>({_obj:'multiGet',
+    _target:{_ref:[{_ref:'layer',_id:id},{_ref:'document',_id:doc.id}]},
+    extendedReference:[fields],
+    options:{failOnMissingProperty:false,failOnMissingElement:true},_options:{dialogOptions:'dontDisplay'}}));
+}
+
+function checkedLayerEffects(values,ids) {
+  if(!Array.isArray(values) || values.length!==ids.length || values.some((v,i)=>!v || v._obj==='error' || v.layerID!==ids[i] ||
+      v.layerEffects!==undefined && (!v.layerEffects || typeof v.layerEffects!=='object' || Array.isArray(v.layerEffects))))
+    throw Error('Layer style readback unavailable or target changed');
+  return values;
+}
+
+async function readLayerEffects(ps,doc,ids,includeVectorMask=false,includePosition=false,includePaint=false,extraFields=[],onRoute=null,previewRead=false) {
   // A single bounded property query in a suspended preview can run in
   // this dispatch. Keep larger reads and the full-layer fallback async.
   const options=previewRead && ids.length===1?{synchronousExecution:true}:{};
   let values,route='multiGet';
-  try {values=await ps.action.batchPlay(ids.map(id=>({_obj:'multiGet',
-    _target:{_ref:[{_ref:'layer',_id:id},{_ref:'document',_id:doc.id}]},
-    extendedReference:[fields],
-    options:{failOnMissingProperty:false,failOnMissingElement:true},_options:{dialogOptions:'dontDisplay'}})),options);}
+  try {values=await ps.action.batchPlay(layerEffectQueries(doc,ids,includeVectorMask,includePosition,includePaint,extraFields),options);}
   catch(_) {} // Read-only compatibility fallback; no modifying command is retried.
   if(!values || Array.isArray(values) && values.some(v=>v?._obj==='error')){
     route='get-layer';
     values=await ps.action.batchPlay(ids.map(id=>({_obj:'get',
       _target:[{_ref:'layer',_id:id},{_ref:'document',_id:doc.id}],_options:{dialogOptions:'dontDisplay'}})),{});
   }
-  if(!Array.isArray(values) || values.length!==ids.length || values.some((v,i)=>!v || v._obj==='error' || v.layerID!==ids[i] ||
-      v.layerEffects!==undefined && (!v.layerEffects || typeof v.layerEffects!=='object' || Array.isArray(v.layerEffects))))
-    throw Error('Layer style readback unavailable or target changed');
+  checkedLayerEffects(values,ids);
   if(onRoute)onRoute(route);
   return values;
 }
@@ -179,4 +188,4 @@ function createStabilityFixture(ps,session,capture,documentTarget) {
   return {read,guard,accept,execute};
 }
 
-module.exports={implicitShapeStroke,effectPayload,sameDescriptor,documentLayerCount,readLayerEffects,createStabilityFixture};
+module.exports={implicitShapeStroke,effectPayload,sameDescriptor,documentLayerCount,layerEffectQueries,checkedLayerEffects,readLayerEffects,createStabilityFixture};

@@ -13,6 +13,17 @@ def event(kind, ms=END, **data):
 
 
 class HookEventSummaryTests(unittest.TestCase):
+    def test_first_data_and_frame_are_separate_without_exporting_triggers(self):
+        report=summarize([
+            event("menu.e2e",e2e_ms=16,hook_tick_ms=1234567),
+            event("menu.data_ready",data_ready_ms=48,after_publish_ms=31.5,hook_tick_ms=1234567),
+            event("menu.data_ready",data_ready_ms=-1,after_publish_ms=None),
+        ],END)
+        self.assertEqual(report["timings"]["e2e_ms"]["max"],16)
+        self.assertEqual(report["timings"]["data_ready_ms"],{"samples":1,"p95":48,"max":48})
+        self.assertEqual(report["timings"]["after_publish_ms"]["max"],31.5)
+        self.assertNotIn("1234567",json.dumps(report))
+
     def test_window_and_incomplete_last_line(self):
         start = END - 86400000
         report = summarize([

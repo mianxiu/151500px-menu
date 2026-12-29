@@ -140,6 +140,29 @@ class MenuFocusTests(unittest.TestCase):
         self.assertEqual(res,{'message':'pinned'})
         d.hold_begin.assert_called_once_with(cursor=(100,200),trigger_tick=1000)
         d.hold_begin.reset_mock();d.hold_pin.reset_mock()
+        for state in ('non-input','unknown'):
+            d.input_focus.shortcut_context.return_value={**guard,'state':state}
+            for flag in ('composition_busy','canvas_entry_pending','canvas_text_editing',
+                         'pending','legacy_pending','policy_residual','error_type'):
+                with self.subTest(state=state,flag=flag):
+                    with patch.dict(d.input_language.report,{flag:True}):
+                        res=d.recover_tab(cursor=(100,200),input_guard=guard,trigger_tick=1000)
+                        self.assertIn('忽略',res['message'])
+                        d.hold_begin.assert_not_called()
+        d.input_focus.shortcut_context.return_value={'state':'unknown','epoch':7}
+        for malformed in (None,{},dict(root=20,focus=30),dict(guard,epoch=7.0)):
+            res=d.recover_tab(cursor=(100,200),input_guard=malformed,trigger_tick=1000)
+            self.assertIn('忽略',res['message'])
+        with patch.dict(d.input_language.report,{},clear=True):
+            self.assertIn('忽略',d.recover_tab(cursor=(100,200),input_guard=guard,trigger_tick=1000)['message'])
+            d.input_language.report['state']='disabled'
+            self.assertEqual(d.recover_tab(cursor=(100,200),input_guard=guard,trigger_tick=1000),{'message':'pinned'})
+        with patch.dict(d.input_language.report,{'legacy_pending':True,'legacy_scope':'original-process-exited'}):
+            self.assertEqual(d.recover_tab(cursor=(100,200),input_guard=guard,trigger_tick=1000),{'message':'pinned'})
+        for state in ('outside','input'):
+            with patch.dict(d.input_language.report,{'state':state}):
+                self.assertIn('忽略',d.recover_tab(cursor=(100,200),input_guard=guard,trigger_tick=1000)['message'])
+        d.hold_begin.reset_mock();d.hold_pin.reset_mock()
         # Active canvas text editing must reject unknown-gap recovery.
         d.input_language.report['canvas_text_editing']=True
         res=Desktop.recover_tab.__wrapped__(d,cursor=(100,200),input_guard=guard,trigger_tick=1000)
@@ -204,8 +227,8 @@ class MenuFocusTests(unittest.TestCase):
         worker.join(2)
         self.assertFalse(worker.is_alive())
         rows=[c.kwargs for c in desktop.hook_event_log.append.call_args_list]
-        self.assertEqual(rows,[dict(epoch=3,e2e_ms=42,setup_ms=1.2,show_ms=60.1),
-                               dict(epoch=4,e2e_ms=None,setup_ms=2,show_ms=3)])
+        self.assertEqual(rows,[dict(epoch=3,hook_tick_ms=1000,e2e_ms=42,setup_ms=1.2,show_ms=60.1),
+                               dict(epoch=4,hook_tick_ms=0,e2e_ms=None,setup_ms=2,show_ms=3)])
 
     def test_floating_document_popup_uses_main_owner_and_survives_document_hide(self):
         desktop = Desktop('http://localhost', lambda action:None)
@@ -299,13 +322,16 @@ class MenuFocusTests(unittest.TestCase):
 
     def test_held_menu_publishes_basic_immediately_with_a_shape_deadline(self):
         desktop=Desktop('http://localhost',Mock());desktop.visible=True;desktop.menu_epoch=7
-        desktop.menu_context_pending={'epoch':7,'unpublished':True,'deadline':110,'shape_not_before_ms':100040}
+        desktop.menu_context_pending={'epoch':7,'unpublished':True,'deadline':110,'shape_not_before_ms':100040,
+                                      'hook_tick_ms':8800}
         desktop.menu_context_requester=Mock(return_value={'id':'new','epoch':7,'deadline':111})
         with patch('backend.desktop.time.monotonic',return_value=100.001):
             desktop._publish_menu_context()
             desktop._publish_menu_context()
         desktop.menu_context_requester.assert_called_once_with(7,shape_not_before_ms=100040)
         self.assertEqual(desktop.menu_context_pending['deadline'],110)
+        self.assertEqual(desktop.menu_context_pending['hook_tick_ms'],8800)
+        self.assertIn('published_clock',desktop.menu_context_pending)
 
     def test_read_cancel_is_outside_window_lock_and_bound_to_original_request(self):
         desktop=Desktop('http://localhost',Mock());desktop.menu_epoch=8;desktop.visible=False

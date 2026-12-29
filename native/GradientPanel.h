@@ -6,6 +6,12 @@
 
 struct GradientPanel {
     static constexpr int end=4096;
+    // Photoshop clamps interval midpoints in both lanes, independently
+    // of each stop's full 0..4096 position (fill and layer effects).
+    static constexpr int midpointMin=5,midpointMax=95;
+    static int editMidpoint(double value){
+        return int(std::lround(std::clamp(value,double(midpointMin),double(midpointMax))));
+    }
     static constexpr int minWidth=560,maxWidth=900,overlayHeight=212;
     static constexpr int pickerBodyWidth=216;
     static constexpr int pickerWidth=int(pickerBodyWidth+2*menuDenseGap);
@@ -982,7 +988,7 @@ struct GradientPanel {
                 const float delta=(mouse.x-press.x)*span/trackWidth*(reverse?-1.f:1.f);
                 dragged|=std::abs(mouse.x-press.x)>=io.MouseDragThreshold;
                 if(gap>0 && dragged && (down || ImGui::IsMouseReleased(ImGuiMouseButton_Left))){
-                    const int value=std::clamp(int(std::lround(midpointStart+100.f*delta/gap)),0,100);
+                    const int value=editMidpoint(midpointStart+100.f*delta/gap);
                     if(value!=stop.value("midpoint",50)){stop["midpoint"]=value;paintChanged();}
                 }
                 if(!down)gesture=none;
@@ -1495,7 +1501,7 @@ struct GradientPanel {
             }
             ImGui::EndDisabled();
             ImGui::TableSetColumnIndex(1);
-            selectionValue("中点",-1,0,100,.2f,"%.0f%%",[](const Json& stop){return stop.at("midpoint").get<double>();},[](Json& stop,double value){stop["midpoint"]=int(std::lround(value));},1,paramW);
+            selectionValue("中点",-1,midpointMin,midpointMax,.2f,"%.0f%%",[](const Json& stop){return stop.at("midpoint").get<double>();},[](Json& stop,double value){stop["midpoint"]=editMidpoint(value);},1,paramW);
             ImGui::SameLine(0,menuDenseGap*scale);
             ImGui::BeginDisabled(!hasCustomMidpoint());
             if(MenuControls::iconButton("##param-reset-mid",118,scale,true,0,false,
@@ -1792,7 +1798,7 @@ struct GradientPanel {
                     if(rows==2)draw->AddLine({at.x,at.y+step},{at.x+size.x,at.y+step},ImGui::GetColorU32(ImGuiCol_Border),scale);
                     for(int i=0;i<rows;++i){
                         MenuTextStyle text(MenuTextRole::Secondary);
-                        const char* label=i==rows-1?"图层样式 · 移入编辑渐变":"填充 · 移入编辑渐变";
+                        const char* label=i==rows-1?"图层样式 · 移入编辑渐变叠加":"填充 · 移入编辑渐变";
                         ImGui::SetCursorScreenPos({at.x+menuPanelGap*scale,at.y+step*(i+.5f)-menuControlHeight*scale*.5f});
                         const float width=ImGui::CalcTextSize(label).x+2*menuPanelGap*scale;
                         MenuControls::countLabel(label,width,scale);
@@ -1818,7 +1824,7 @@ struct GradientPanel {
                 if(invitation=="convert"){
                     const auto pos=ImGui::GetCursorScreenPos();
                     const float h=menuControlHeight*scale;
-                    const char* addLabel="多重叠加";
+                    const char* addLabel="转为图层样式";
                     const float w=MenuControls::iconTextButtonWidth(addLabel,scale,false);
                     auto* draw=ImGui::GetWindowDrawList();
                     MenuControls::surface(draw,pos,{pos.x+w,pos.y+h},scale,false);
@@ -1831,7 +1837,7 @@ struct GradientPanel {
                     plusBounds={LONG(pos.x-origin.x),LONG(pos.y-origin.y),LONG(pos.x-origin.x+w),LONG(pos.y-origin.y+h)};
                     ImGui::SetCursorScreenPos({pos.x+w+menuPanelGap*scale,pos.y});
                 }
-                const char* label="移入编辑渐变";
+                const char* label=invitation=="convert"?"移入编辑填充渐变":"移入编辑渐变";
                 MenuControls::countLabel(label,ImGui::CalcTextSize(label).x+2*menuPanelGap*scale,scale);
             }else MenuControls::detailLine("正在核对 Photoshop 画布…",scale);
             if(ready()){

@@ -48,7 +48,7 @@ def input_report(desktop):
                  'verification':verification(focus.get('last_verification')),'guard_verification':verification(focus.get('last_guard_verification')),
                  'observation':{**pick(observation,('state','root','focus','pid','class','layout','workspace','blocked','foreign_focus','observed_at_ms')),
                                 'accessibility':{str(k):v for k,v in (observation.get('accessibility') or {}).items() if str(k) in ('30002','30003','30008','30010','30020','30022','30033','30040','30043','30046','30048') and type(v) in (int,bool,type(None))}}},
-        'ime':{**pick(ime,('state','mechanism','pending','owned','legacy_pending','legacy_scope','legacy_unknown_preserved','uia_available','tool','tool_modal','tool_reads','confirmed_disables','confirmed_restores','disable_requests','restore_requests','ime_open','keyboard_layout','focus_class','tsf_disabled','native_events','context_revision','error_type','error_code','native_error_code','focus_policy','policy_windows','policy_reason','policy_residual','policy_age_ms','policy_failures','policy_error','policy_blocked','focus_policy_shutdown','canvas_text_editing','canvas_entry_pending','type_tool_active','type_tool_known','modal_events','canvas_timeouts')),
+        'ime':{**pick(ime,('state','mechanism','pending','owned','legacy_pending','legacy_scope','legacy_unknown_preserved','uia_available','tool','tool_modal','tool_reads','confirmed_disables','confirmed_restores','disable_requests','restore_requests','ime_open','keyboard_layout','focus_class','tsf_disabled','native_events','context_revision','error_type','error_code','native_error_code','focus_policy','policy_windows','policy_reason','policy_residual','policy_age_ms','policy_failures','policy_error','policy_blocked','focus_policy_shutdown','canvas_text_editing','canvas_entry_pending','composition_busy','policy_read_timeouts','type_tool_active','type_tool_known','modal_events','canvas_timeouts')),
                'verification':verification(ime.get('last_ime_verification')),
                'first_key_gate':pick(ime.get('first_key_gate') or {},('state','reason','elapsed_ms','input_epoch')),
                'canvas':(getattr(getattr(desktop,'input_language',None),'canvas_diagnostics',None)() if callable(getattr(getattr(desktop,'input_language',None),'canvas_diagnostics',None)) else {})}}
@@ -98,7 +98,7 @@ def runtime_report(value):
         'layer_context':context,'layer_observation':observed,'tasks':tasks,
         'application_update':{**pick(updates,('phase','current','available','last_checked','last_attempt')),'error_present':bool(updates.get('error'))},
         'graphics':pick(value.get('graphics',{}),('requested','active','actual','adapter','requested_mode','actual_mode','adapter_name','backend','software')),
-        'menu_context_delivery':pick(value.get('menu_context_delivery',{}),('phase','epoch','menu_phase','kind','selection_count','packet_bytes','selection_age_ms','accepted','editor_omitted'))}
+        'menu_context_delivery':pick(value.get('menu_context_delivery',{}),('phase','epoch','menu_phase','kind','selection_count','packet_bytes','selection_age_ms','accepted','editor_omitted','data_ready_ms','after_publish_ms'))}
 
 def uxp_findings(report):
     backend=report.get('backend',{})

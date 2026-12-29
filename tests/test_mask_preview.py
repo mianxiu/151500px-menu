@@ -361,6 +361,33 @@ class MaskPreviewTests(unittest.TestCase):
         preview.publish()
         self.assertEqual(json.loads(self.path.read_text())['phase'],'cancel')
 
+    def test_combined_overlay_ready_needs_current_verified_frame(self):
+        preview=MaskPreview(8,paint())
+        preview.bind(self.folder,{**self.request,'effect_progress_v1':True})
+        path=self.folder/('preview-progress-'+self.request['id']+'.json')
+        ready={**self.request,'stage':'ready','serial':1,'frame':1,'done':0,'total':0,
+               'seq':1,'phase':'preview','updates':1,'redraw_completed':True,'plugin_time_ms':100}
+        for bad in ({'seq':True},{'seq':2},{'frame':2,'seq':2},{'token':'wrong'},
+                    {'phase':'commit'},{'session':'old'},{'id':'old'},{'redraw_completed':1},
+                    {'plugin_time_ms':False},{'updates':0},{'updates':2}):
+            path.write_text(json.dumps({**ready,**bad}),'utf-8')
+            self.assertEqual(preview.progress()['stage'],'prepare',bad)
+        path.write_text(json.dumps(ready),'utf-8')
+        result=preview.progress()
+        self.assertEqual(result['stage'],'ready')
+        self.assertFalse(set(self.request)&set(result))
+        self.assertEqual(preview.frame_ack,0)
+        self.assertFalse(preview.execution_exited)
+        preview.update(paint(1))
+        self.assertEqual(preview.progress()['stage'],'latest')
+        path.write_text(json.dumps({**ready,'frame':2,'seq':2,'serial':2,'redraw_completed':False}),'utf-8')
+        self.assertEqual(preview.progress()['stage'],'ready')
+        preview.cancel()
+        self.assertEqual(preview.progress()['stage'],'cancel-wait')
+        path.write_text(json.dumps({**self.request,'stage':'restore','serial':3,'frame':2,'done':0,'total':0}),'utf-8')
+        self.assertEqual(preview.progress()['stage'],'restore')
+        self.assertFalse(preview.execution_exited)
+
     def test_progress_is_bound_bounded_monotonic_and_presentation_only(self):
         preview=MaskPreview(8,paint());preview.bind(self.folder,self.request)
         path=self.folder/('preview-progress-'+self.request['id']+'.json')

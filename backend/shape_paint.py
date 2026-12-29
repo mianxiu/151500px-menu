@@ -20,7 +20,7 @@ GRADIENT_STYLES=('linear','radial','angle','reflected','diamond')
 
 def gradient_stops(value,opacity=False):
     if not isinstance(value,list) or not 1<=len(value)<=32:raise ValueError('渐变需要1至32个节点')
-    stops=[];previous=-1
+    stops=[];previous=0
     for item in value:
         if not isinstance(item,dict) or type(item.get('location')) is not int or not previous<=item['location']<=4096:raise ValueError('无效渐变位置')
         channels={'opacity':item.get('opacity')} if opacity else color(item)

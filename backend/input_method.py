@@ -9,7 +9,7 @@ import time
 from .input_language import InputLanguage,process_exited,read_layout_journal
 from .input_accessibility import control_state,CONTAINERS,type_tool
 from .settings import atomic_json
-from .input_context import NativeImeContext
+from .input_context import NativeImeContext,PolicyReadTimeout
 
 
 def ime_target(value):
@@ -143,7 +143,9 @@ class InputMethod(InputLanguage):
                        (sample.get('tsf_disabled') is True or
                         (sample.get('tsf_state')=='NoTsfContext' and sample.get('focus_policy') and
                          sample.get('policy_himc_null') is True and int(sample.get('policy_windows') or 0)>0)))
-        ready=bool(protected and not self.policy.pending and focus.get('state')=='non-input' and
+        editing=sample.get('state')=='input' or any(sample.get(k) for k in
+            ('blocked','canvas_text_editing','canvas_entry_pending','canvas_composition'))
+        ready=bool(protected and not editing and not self.policy.pending and focus.get('state')=='non-input' and
                    focus.get('root')==sample.get('root') and focus.get('focus')==sample.get('focus'))
         with self.lock:
             self.ready={key:focus[key] for key in ('root','focus','epoch')} if ready and serial==self.serial else {}
@@ -382,6 +384,7 @@ class InputMethod(InputLanguage):
                 self.ime.canvas_correct(self.policy_window,True,tool_state['created_at_ms'])
             except Exception as error:self.report['canvas_correction_error']=type(error).__name__
         self.report.update(canvas_text_editing=editing,canvas_entry_pending=pending,
+                           composition_busy=bool(sample.get('canvas_composition')),
                            type_tool_active=bool(sample.get('type_tool_active')),type_tool_known=bool(sample.get('type_tool_known')),
                            modal_events=self.modal_events_seen,canvas_timeouts=self.canvas_timeouts)
         return sample
@@ -419,6 +422,7 @@ class InputMethod(InputLanguage):
         self.canvas_entry_at=None;self.canvas_exit_retry_needed=False;self.canvas_exit_retry_after=0.0
         self.report.pop('policy_error',None)
         self.report.update(focus_policy=False,policy_windows=0,policy_residual=False,
+                           canvas_text_editing=False,canvas_entry_pending=False,composition_busy=False,
                            **{key:fields[key] for key in ('policy_reason','policy_tick')})
         return True
 
@@ -501,13 +505,15 @@ class InputMethod(InputLanguage):
             examined=None;tool=None;context_before=None;episode=0;blocked_before=False;retry_after=0
             revision_before=None;next_tool_check=0;recovering=False;recovery_after=0;stable=None;stable_at=0
             tool_event=None;last_log_key=None;last_log_at=0.0
+            read_timeouts=0
             delay=.05
             while not self.desktop.stop.is_set():
                 self.wake.wait(delay);self.wake.clear()
                 if self.desktop.stop.is_set():break
                 delay=.05
+                serial,epoch,protected,_=self.snapshot()
                 try:
-                    serial,epoch,protected,_=self.snapshot();sample=self.sample(include_accessibility=not self.focus_policy)
+                    sample=self.sample(include_accessibility=not self.focus_policy)
                     if not self.enabled() and self.focus_policy:self.sync_focus_policy(sample,old_context)
                     if not self.legacy_step(sample):
                         delay=.25
@@ -515,6 +521,7 @@ class InputMethod(InputLanguage):
                     if not self.enabled() and not (self.focus_policy or self.policy.owned or self.policy.pending or self.verification):
                         with self.lock:self.ready={}
                         self.report.update(state='disabled',focus_policy=False,policy_windows=0,policy_residual=False)
+                        self.report.pop('error_type',None);self.report.pop('native_error_code',None)
                         # Keep the PS thread route for bare Tab without starting
                         # a TSF policy or disassociating any input context.
                         settings=self.desktop.settings
@@ -571,10 +578,16 @@ class InputMethod(InputLanguage):
                         continue
                     if self.focus_policy and not self.policy.owned and not self.policy.pending:
                         if sample.get('root'):
-                            sample=self.ime.read(sample)
+                            monitoring=tuple(sample['identity'])==self.policy_identity
+                            sample=self.ime.read(sample,monitor=monitoring)
+                            read_timeouts=0
                             self.canvas_focus=sample.get('focus') or 0
                             self.sync_focus_policy(sample,old_context)
                             self.canvas_tick(sample,tool_state)
+                        else:
+                            read_timeouts=0
+                            # A missing PS focus is not a composition-ended event.
+                            if not self.report.get('composition_busy'):self.report['composition_busy']=None
                         self.report.pop('error_type',None);self.report.pop('native_error_code',None)
                         self.report.update(state=sample.get('state'),focus_policy=self.focus_policy,
                             frame_binding=sample.get('frame_binding'),second_channel_threads=sample.get('second_channel_threads',0),
@@ -732,10 +745,19 @@ class InputMethod(InputLanguage):
                     if log_key!=last_log_key or now_mono-last_log_at>=60.0:
                         logging.warning('IME monitor error (%s, winerror=%s): %s',err_type,err_code,error)
                         last_log_key,last_log_at=log_key,now_mono
-                    self.report.update(state='unknown',error_type=err_type,native_error_code=err_code)
+                    self.report.update(state='unknown',error_type=err_type,native_error_code=err_code,
+                                       tsf_disabled=None,tsf_state=None,policy_himc_null=None)
                     with self.lock:self.ready={}
-                    self.complete_verification({})
-                    if err_code==1460:delay=max(delay,1.5)
+                    # A key can arrive while the old observation is waiting for PS.
+                    # Only that observation's generation can consume a verification.
+                    self.complete_verification({},serial)
+                    if isinstance(error,PolicyReadTimeout):
+                        self.report['policy_read_timeouts']=self.report.get('policy_read_timeouts',0)+1
+                        # A short stall should not leave the guard blind for 1.5 s.
+                        # Back off sustained stalls. Foreground/key events still wake us.
+                        delay=min(1.5,.05*(2**read_timeouts))
+                        read_timeouts=min(5,read_timeouts+1)
+                    elif err_code==1460:delay=max(delay,1.5)
         finally:
             if self.ime and self.focus_policy:
                 until=time.monotonic()+1.5

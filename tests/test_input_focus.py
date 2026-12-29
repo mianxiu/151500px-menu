@@ -301,8 +301,9 @@ class InputFocusTests(unittest.TestCase):
             self.assertIsNotNone(initial)
             props[22,prefix+'Canvas.Epoch.v1']=2
             self.assertNotEqual(guard.layer_move_ime_stamp(native),initial)
-            ime.report['canvas_text_editing']=True
-            self.assertIsNone(guard.layer_move_ime_stamp(native))
+            for flag in ('canvas_text_editing','canvas_entry_pending','composition_busy','error_type'):
+                ime.report={flag:True}
+                self.assertIsNone(guard.layer_move_ime_stamp(native))
             ime.report={};props[22,prefix+'Owner.v1']=os.getpid()+1
             self.assertIsNone(guard.layer_move_ime_stamp(native))
         self.assertTrue(all(call[0]=='GetPropW' for call in guard.user.mock_calls))

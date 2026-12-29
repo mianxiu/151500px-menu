@@ -177,6 +177,7 @@ struct MenuToolsPanel {
     DimensionMath::Vec2 dimensionDragOriginDoc{},dimensionDragPivotDoc{};
     DimensionMath::Rig dimensionDragRigSnapshot{};
     DimensionMath::Vec2 dimensionDragItemP1{},dimensionDragItemP2{};
+    DimensionMath::Item dimensionDragFaceStart{};
     std::vector<DimensionMath::Item> dimensionDragItemsSnapshot;
     double dimensionDragStartDist=1.0;
     bool dimensionZoomScrub=false;

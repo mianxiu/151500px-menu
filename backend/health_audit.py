@@ -116,6 +116,24 @@ def _section(sec_id, title, title_en, max_score, checks, *, fix_action='', fix_l
     }
 
 
+def _menu_timing_detail(events):
+    # Native presentation and layer delivery arrive on different workers.
+    # Never pair by list order or by an epoch reused after a service restart.
+    frame=next((e for e in reversed(events) if e.get('type')=='menu.e2e'
+                and type(e.get('e2e_ms')) in (int,float) and 0<=e['e2e_ms']<60000),None)
+    if not frame:return '无唤出阻塞记录'
+    detail=f"最近首帧提交 {frame['e2e_ms']} ms"
+    if not all(type(frame.get(k)) is int and frame[k]>0 for k in ('epoch','hook_tick_ms','time_ms')):
+        return detail
+    for row in reversed(events):
+        if (row.get('type')=='menu.data_ready' and row.get('epoch')==frame['epoch'] and
+                row.get('hook_tick_ms')==frame['hook_tick_ms'] and type(row.get('time_ms')) is int and
+                abs(row['time_ms']-frame['time_ms'])<60000 and type(row.get('data_ready_ms')) is int and
+                0<=row['data_ready_ms']<60000):
+            return f"{detail}，图层数据就绪 {row['data_ready_ms']} ms"
+    return detail
+
+
 def evaluate_health_audit(status, *, hotkey_selftest=None, input_context_ok=True, menu_exe_ok=True, now_wall=None):
     """Evaluate 6-section 100-point health score from live backend status + offline probes."""
     now_wall = time.time() if now_wall is None else now_wall
@@ -253,13 +271,11 @@ def evaluate_health_audit(status, *, hotkey_selftest=None, input_context_ok=True
         'detail': '近期 0 次卡顿 / 0 次超时' if not stalls else f'近期记录 {len(stalls)} 次卡顿/超时',
     })
     blocked = [e for e in events if e.get('type') == 'menu.show_blocked']
-    e2e = [e for e in events if e.get('type') == 'menu.e2e' and isinstance(e.get('e2e_ms'), (int, float))]
-    e2e_detail = f"最近端到端首帧 {e2e[-1]['e2e_ms']} ms" if e2e else '无唤出阻塞记录'
     menu_checks.append({
         'name': '唤出首帧响应通畅', 'points': 5,
         'severity': 'ok' if not blocked else 'warn',
         'earned': 3 if blocked else 5,
-        'detail': e2e_detail if not blocked else f'近期 {len(blocked)} 次唤出被前台/状态阻止',
+        'detail': _menu_timing_detail(events) if not blocked else f'近期 {len(blocked)} 次唤出被前台/状态阻止',
     })
     sec_menu = _section('menu', '菜单渲染与响应', 'Menu Render & Latency', 15, menu_checks)
 

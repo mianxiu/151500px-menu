@@ -6,6 +6,18 @@ from .input_language import InputLanguage
 from .input_accessibility import FocusAccessibility,control_state,CONTAINERS,type_tool
 
 
+def blocks_input_recovery(report,*,require_observation=False):
+    """Veto a fallback shortcut without issuing requests on the input path."""
+    canvas=('canvas_text_editing','canvas_entry_pending','composition_busy')
+    if report.get('legacy_pending') and report.get('legacy_scope')!='original-process-exited':
+        return True
+    if any(report.get(k) for k in (*canvas,'pending','policy_residual','error_type')):
+        return True
+    return (require_observation and report.get('state')!='disabled' and
+            (report.get('state') in ('outside','input') or
+             any(report.get(k) is not False for k in canvas)))
+
+
 class InputFocus(InputLanguage):
     def __init__(self,desktop):
         super().__init__(desktop)
@@ -45,8 +57,7 @@ class InputFocus(InputLanguage):
         if ime is None:return None
         serial=ime.snapshot()[0]
         report=dict(ime.report)
-        if (ime.policy.pending or ime.legacy or any(report.get(key) for key in
-                ('pending','canvas_text_editing','canvas_entry_pending','policy_residual'))):
+        if ime.policy.pending or ime.legacy or blocks_input_recovery(report):
             return None
         if not ime.enabled():return serial,False
         import win32process

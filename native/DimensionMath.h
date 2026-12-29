@@ -1222,7 +1222,7 @@ inline void adjustItemFaceFromPointer(const Rig& rig, Item& item, Vec2 pointer, 
     if (dist < 4.0) return;
     const Vec2 dir = raw * (1.0 / dist);
     const Vec2 segDir = (item.p2 - item.p1).normalized({1.0, 0.0});
-    const double prevAbsOff = std::max(16.0, std::abs(item.offset));
+    const double prevAbsOff = std::abs(item.offset);
 
     // Candidate 3D face extension axes from the bound rig
     int bestAxis = -1;
@@ -1279,11 +1279,36 @@ inline void adjustItemFaceFromPointer(const Rig& rig, Item& item, Vec2 pointer, 
         item.offset = (keepOffset ? prevAbsOff : dist) * (bestDot >= 0.0 ? 1.0 : -1.0);
     } else {
         // Avoid near-collinear extension line
-        if (std::abs(dir.cross(segDir)) < 0.18) return;
+        if (std::abs(dir.cross(segDir)) < (freeAngle ? 1e-6 : 0.18)) return;
         item.customExt = true;
         item.customExtDir = dir;
         item.offset = keepOffset ? prevAbsOff : dist;
     }
+}
+
+// Positive degrees point up on a canvas with Y increasing downwards.
+inline double directionDegrees(Vec2 v) {
+    return std::atan2(-v.y, v.x) * (180.0 / 3.14159265358979323846);
+}
+inline Vec2 directionFromDegrees(double degrees) {
+    const double a = degrees * (3.14159265358979323846 / 180.0);
+    return {std::cos(a), -std::sin(a)};
+}
+inline void rotateDirectDimension(Item& item, double degrees) {
+    if (item.rigId != 0 || !std::isfinite(degrees)) return;
+    const Vec2 d = item.p2 - item.p1;
+    const Vec2 next = directionFromDegrees(degrees);
+    if (item.customExt)
+        item.customExtDir = directionFromDegrees(directionDegrees(item.customExtDir) + degrees - directionDegrees(d));
+    item.p2 = item.p1 + next * d.length();
+}
+// The diamond extends beyond the dimension line. Measure its displacement
+// relative to mouse-down so grabbing off-centre cannot change the offset.
+inline void dragFaceHandle(const Rig& rig, Item& item, Vec2 initialRay, Vec2 delta, bool shift, bool alt) {
+    const Vec2 mid = (item.p1 + item.p2) * 0.5;
+    const Vec2 ray = initialRay + delta * (alt ? 0.1 : 1.0);
+    if (ray.lengthSq() < 1e-12) return;
+    adjustItemFaceFromPointer(rig, item, mid + ray.normalized() * 100.0, alt || !shift, true);
 }
 
 // Generate standard L / W / H dimensions for Box/Ortho, or Ø + H for Cylinder!

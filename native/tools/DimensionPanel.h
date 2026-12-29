@@ -58,7 +58,7 @@ inline void MenuToolsPanel::resetDimensionForDocument(double docW,double docH,do
     dimensionAutoSaveStatus.clear();
     std::snprintf(dimensionGroupNameBuf,sizeof(dimensionGroupNameBuf),"%s",dimensionModel.groupName.c_str());
     requireText("标注图层属性双击数值编辑整条铅笔字体搜索字形跟随自定边框底色恢复默认透视畸变近远端压缩倾斜颜色实线选中拖动选择目录加载刷新不可用已删除");
-    requireText("Ø＋·透视盒圆柱体轴测多物体基准体底面直径高度椭圆扁率比组标识原位更新自动去重长度半径一键三轴调拉标注重置当前显示线框自定义字反转外拉方向切换引出轴按轴自动分色平行参考立侧斜贴合所属独立自由角度文字水平直接编辑目标只该新建已隐藏旧线本地预设存为跨文档复用可选无需建比例尺按文档部件缩放移动双击整体等比输入数值画布倍率确定取消缩小放大删除仅保留快捷右键菜单隐藏实时保存恢复草稿丢弃原稿正在修改实际尺寸距离放置后立即设为纯数字自动补单位工程电商极简建筑醒目胶囊参考虚线实点划无白黑底色菱形空圆加粗出头放入生成后锁组写入至误防父子单独加没有时");
+    requireText("引出角度主线微调吸附菱形°Ø＋·透视盒圆柱体轴测多物体基准体底面直径高度椭圆扁率比组标识原位更新自动去重长度半径一键三轴调拉标注重置当前显示线框自定义字反转外拉方向切换引出轴按轴自动分色平行参考立侧斜贴合所属独立自由角度文字水平直接编辑目标只该新建已隐藏旧线本地预设存为跨文档复用可选无需建比例尺按文档部件缩放移动双击整体等比输入数值画布倍率确定取消缩小放大删除仅保留快捷右键菜单隐藏实时保存恢复草稿丢弃原稿正在修改实际尺寸距离放置后立即设为纯数字自动补单位工程电商极简建筑醒目胶囊参考虚线实点划无白黑底色菱形空圆加粗出头放入生成后锁组写入至误防父子单独加没有时");
     requireText(dimensionModel.groupName);
     dimensionDirty=false;
     dimensionEditingGroupId=0;
@@ -625,7 +625,12 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             }
         }
     }
-    for(const auto& it:dimensionModel.items){snapPts.push_back(it.p1);snapPts.push_back(it.p2);}
+    for(int i=0;i<int(dimensionModel.items.size());++i){
+        const auto& it=dimensionModel.items[i];
+        // A moving endpoint must not chase its own previous frame.
+        if(i!=dimensionDragIndex || dimensionDragKind!=2)snapPts.push_back(it.p1);
+        if(i!=dimensionDragIndex || dimensionDragKind!=3)snapPts.push_back(it.p2);
+    }
     auto snapDocPoint=[&](DimensionMath::Vec2 raw,bool& snapped)->DimensionMath::Vec2{
         snapped=false;
         if(io.KeyAlt)return raw;
@@ -938,6 +943,15 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         }
     }
 
+    if(dimensionDragKind==5 && ImGui::IsMouseClicked(0) && dimensionDragIndex>=0 &&
+       dimensionDragIndex<int(dimensionModel.items.size())){
+        dimensionDragOriginDoc=mouseDoc;
+        dimensionDragFaceStart=dimensionModel.items[dimensionDragIndex];
+        const auto& item=dimensionDragFaceStart;
+        const auto geom=DimensionMath::computeGeometry(dimensionModel.rigForItem(item),item,dimensionModel.style);
+        dimensionDragPivotDoc=geom.extDirUsed*(geom.angleHandlePos-(item.p1+item.p2)*0.5).length();
+    }
+
     // Selection alone never opens an editor or pushes history. Capture short
     // drags even when the final movement and mouse-up arrive in one frame.
     if(dimensionTextClickPending){
@@ -952,6 +966,14 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
     // Active drag updates
     double activeScalePct=0.0;
     if(dimensionDragKind>0){
+        if(interactive && dimensionDragKind==5 && (ImGui::IsMouseDown(0) || ImGui::IsMouseReleased(0)) &&
+           dimensionDragIndex>=0 && dimensionDragIndex<int(dimensionModel.items.size())){
+            auto& item=dimensionModel.items[dimensionDragIndex];
+            const auto delta=mouseDoc-dimensionDragOriginDoc;
+            item=dimensionDragFaceStart;
+            if(delta.lengthSq()>1e-12)
+                DimensionMath::dragFaceHandle(dimensionModel.rigForItem(item),item,dimensionDragPivotDoc,delta,io.KeyShift,io.KeyAlt);
+        }
         if(!interactive || !ImGui::IsMouseDown(ImGuiMouseButton_Left)){
             if(interactive && dimensionDragKind==8 && ImGui::IsMouseReleased(0) &&
                dimensionDragIndex>=0 && dimensionDragIndex<int(dimensionModel.items.size())){
@@ -1025,8 +1047,6 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
                 it.p2=(it.rigId!=0 && it.axis<3 && !io.KeyAlt)?itemRig.constrainToAxis(it.p1,p,it.axis):p;
             }else if(dimensionDragKind==4){
                 it.offset=DimensionMath::computeOffset(itemRig,it.p1,it.p2,it.axis,it.extAxis,mouseDoc,it.customExt,it.customExtDir);
-            }else if(dimensionDragKind==5){
-                DimensionMath::adjustItemFaceFromPointer(itemRig,it,mouseDoc,io.KeyAlt,false);
             }
         }
     }
@@ -1043,7 +1063,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             if(snapped){snapActive=true;snapRingDoc=target;}
             if(!hasRigs){
                 // Direct 2D mode: Shift snaps cleanly to 0° / 45° / 90° / 135°
-                if(io.KeyShift && !snapped){
+                if(io.KeyShift && !io.KeyAlt && !snapped){
                     const auto d=target-dimensionDraftItem.p1;
                     const double len=d.length();
                     if(len>1.0){
@@ -1059,7 +1079,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
                 dimensionDraftItem.customExt=false;
                 dimensionDraftItem.measureKind=0;
             }else{
-                int axis=dimensionAxisLock==0?rig.nearestAxis(dimensionDraftItem.p1,target):dimensionAxisLock-1;
+                int axis=io.KeyAlt?3:dimensionAxisLock==0?rig.nearestAxis(dimensionDraftItem.p1,target):dimensionAxisLock-1;
                 if(rig.projection==DimensionMath::Projection::Cylinder && axis==1)axis=0;
                 dimensionDraftItem.axis=axis;
                 dimensionDraftItem.p2=(axis<3 && !snapped)?rig.constrainToAxis(dimensionDraftItem.p1,target,axis):target;
@@ -1078,7 +1098,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             }
         }else if(dimensionPlaceStage==2){
             const auto& draftRig=dimensionModel.rigForItem(dimensionDraftItem);
-            DimensionMath::adjustItemFaceFromPointer(draftRig,dimensionDraftItem,mouseDoc,io.KeyAlt,false);
+            DimensionMath::adjustItemFaceFromPointer(draftRig,dimensionDraftItem,mouseDoc,io.KeyAlt || (!io.KeyShift && !dimensionDraftItem.rigId),false);
         }
     }
 
@@ -2110,6 +2130,28 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
                 dimensionCalibrateFromItem(dimensionSelected,typedActual);
             }
         }
+        ImGui::PushID(it.id);
+        if(!it.rigId){
+            double angle=DimensionMath::directionDegrees(it.p2-it.p1);
+            MenuControls::fieldLabel("主线角度",lw);
+            if(dimensionNumber("##dim-main-angle",angle,fw,.05f,-180.,180.,"%.2f°",scale,2)){
+                DimensionMath::rotateDirectDimension(it,angle);
+                dimensionPanelChanged();
+            }
+        }
+        const auto& faceRig=dimensionModel.rigForItem(it);
+        double faceAngle=DimensionMath::directionDegrees(DimensionMath::computeGeometry(faceRig,it,dimensionModel.style).extDirUsed);
+        MenuControls::fieldLabel("引出角度",lw);
+        if(dimensionNumber("##dim-face-angle",faceAngle,fw,.05f,-180.,180.,"%.2f°",scale,2)){
+            const auto ray=DimensionMath::directionFromDegrees(faceAngle);
+            if(std::abs(ray.cross((it.p2-it.p1).normalized()))>=1e-6){
+                DimensionMath::adjustItemFaceFromPointer(faceRig,it,(it.p1+it.p2)*.5+ray*100.,true,true);
+                dimensionPanelChanged();
+            }
+        }
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip("拖动菱形自由调角度，Shift 吸附，Alt 微调。引出线不能与主线重合",scale);
+        ImGui::PopID();
         layoutControls(&it);
         // Per-item perspective rig selector (shown whenever at least 1 3D rig exists!)
         if(dimensionModel.hasRigs()){
@@ -2167,7 +2209,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
                     }
                 }
                 if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                    MenuControls::tip("一键切换平行面，或拖动主线外侧菱形虚线手柄自由调角度",scale);
+                    MenuControls::tip("一键切换平行面，拖菱形自由调角度，Shift 吸附，Alt 微调",scale);
             }
         }
         const char* kindNames[]={"长度","Ø 直径","R 半径"};
@@ -2696,9 +2738,9 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
         const bool isCyl=hasRigs && dimensionModel.activeRig().projection==DimensionMath::Projection::Cylinder;
         const char* statusHint=dimensionPerspectiveMode?"拖动四角调整整组透视 · 实际尺寸不变 · Esc 退出调整":
             !hasRigs?
-            (dimensionPlaceStage==0?"单击起点开始标注 · 拖动文字移动整条标注 · 双击或点铅笔编辑":
+            (dimensionPlaceStage==0?"单击起点 · 拖文字移动 · 双击或点铅笔编辑 · 拖菱形调角度，Shift 吸附，Alt 微调":
              dimensionPlaceStage==1?"单击终点确定长度（按 Shift 水平/垂直/45° · 右键或 Esc 取消）":
-             "移动虚线调角度（Alt 自由斜面）· 单击放置 · 文字自动随角度调整"):
+             "移动虚线调角度（Shift 吸附）· 单击放置 · 文字自动随角度调整"):
             dimensionToolMode==0?
             (isCyl
                 ?"拖动 C0 底心 / R0 底半径 / E 扁率 / C1 顶心 / R1 顶透视贴合圆柱 · 左侧可「＋」新增多物体"

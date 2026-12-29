@@ -1033,7 +1033,7 @@ class Desktop:
                         hook_tick = rec.get('hook_tick_ms') or 0
                         e2e_ms = (frame_tick - hook_tick) if (hook_tick and 0 <= frame_tick - hook_tick < 60000) else None
                         self.hook_event_log.append(
-                            'menu.e2e', epoch=ep, e2e_ms=e2e_ms,
+                            'menu.e2e', epoch=ep, hook_tick_ms=hook_tick, e2e_ms=e2e_ms,
                             setup_ms=rec.get('setup_ms'), show_ms=rec.get('show_ms'))
                     continue
                 if event.get('type') == 'ready':
@@ -2243,6 +2243,7 @@ class Desktop:
             self.menu_context_pending={'epoch':self.menu_epoch+1,'unpublished':True,'deadline':time.monotonic()+10}
             if menu_read:
                 self.menu_context_pending['shape_not_before_ms']=shape_not_before_ms
+                if trigger_tick:self.menu_context_pending['hook_tick_ms']=trigger_tick
             if canvas_read:
                 self.menu_context_pending['canvas_read']=True
             if text_only:
@@ -2433,6 +2434,7 @@ class Desktop:
         if pending.get('busy_wake'): retried['busy_wake'] = True
         if pending.get('canvas_read'): retried['canvas_read'] = True
         if 'text_target' in pending: retried['text_target'] = pending['text_target']
+        if 'hook_tick_ms' in pending: retried['hook_tick_ms'] = pending['hook_tick_ms']
         self.menu_context_pending = retried
         self.menu_context_delivery = {
             'phase': 'retrying',
@@ -2486,7 +2488,9 @@ class Desktop:
             pending['unpublished']=False  # Exactly one publication per attempt.
             options={'shape_not_before_ms':pending['shape_not_before_ms']} if 'shape_not_before_ms' in pending else {}
         pub_error=''
-        try:request=self.menu_context_requester(pending['epoch'],**options)
+        try:
+            request=self.menu_context_requester(pending['epoch'],**options)
+            published_clock=time.perf_counter()
         except Exception as exc:
             logging.warning('Fresh menu context request failed (attempt=%s): %s', pending.get('attempt', 0), exc)
             pub_error=str(exc)
@@ -2501,6 +2505,9 @@ class Desktop:
                 request['deadline']=min(request['deadline'],pending['deadline'])
                 request['attempt']=int(pending.get('attempt',0))
                 request['published_at']=now
+                if pending.get('hook_tick_ms'):
+                    request['hook_tick_ms']=pending['hook_tick_ms']
+                    request['published_clock']=published_clock
                 # If UXP does not even acknowledge reading within 2.5s on attempt 0, trigger one bounded read-only retry.
                 request['ack_deadline']=now+2.5 if request['attempt']==0 else request['deadline']
                 if pending.get('hover_return'):request['hover_return']=True
@@ -2533,12 +2540,9 @@ class Desktop:
             if not pending.get('unpublished'):
                 return self._apply_menu_context(pending,None,None)
             return
-        # Fast unacknowledged-stall check even when menu-context-result.json hasn't changed yet.
-        now=time.monotonic()
-        if (not pending.get('acked') and not pending.get('applied_phase')
-                and pending.get('ack_deadline') and now>pending['ack_deadline']):
-            return self._apply_menu_context(pending,None,None)
-        if now>pending['deadline']:
+        # The worker may wake after the acknowledgement threshold even though
+        # PS already published. Inspect the file once before replacing the ID.
+        if time.monotonic()>pending['deadline']:
             return self._apply_menu_context(pending,None,None)
         try:
             source=pending['folder']/'menu-context-result.json'
@@ -2547,21 +2551,57 @@ class Desktop:
             key=version(source.stat())
             cached=getattr(self,'_menu_context_file_cache',None)
             if cached and cached[0] is pending and cached[1]==key:
-                snapshot,prepared=cached[2],copy.deepcopy(cached[3])
+                snapshot=cached[2]
+                if snapshot and snapshot.get('menu_phase')=='basic' and pending.get('applied_phase')=='basic':
+                    return
+                prepared=copy.deepcopy(cached[3]) if cached[3] is not None else None
+                if prepared and version(source.stat())!=key:
+                    self._menu_context_file_cache=None
+                    return
             else:
                 snapshot=json.loads(source.read_text('utf-8-sig'))
                 prepared=None
-                if snapshot.get('menu_phase','completed') in ('basic','completed'):
+                if (not isinstance(snapshot,dict) or snapshot.get('menu_request_id')!=pending['id']
+                        or snapshot.get('session')!=pending['session'] or type(snapshot.get('schema')) is not int
+                        or snapshot['schema']!=1):
+                    snapshot=None
+                elif snapshot.get('menu_phase','completed') in ('basic','completed'):
                     from .layer_context import validate
                     value=validate(snapshot,pending['session'])
                     # validate already normalizes optional editor metadata.
                     prepared=(value,value.get('shape_editor',{'available':False}))
-                # Cache only one stable file version for this exact request.
-                # The application step still checks original age, identity,
-                # epoch, deadline, input/focus and native acceptance each pass.
-                self._menu_context_file_cache=(pending,key,snapshot,copy.deepcopy(prepared)) if version(source.stat())==key else None
-        except (OSError,ValueError,KeyError,TypeError):return
-        self._apply_menu_context(pending,snapshot,prepared)
+                saved=copy.deepcopy(prepared) if prepared is not None else None
+                # A replacement during parsing may describe a different selection.
+                # Neither cache nor send the superseded packet to the native menu.
+                if version(source.stat())!=key:
+                    self._menu_context_file_cache=None
+                    return
+                self._menu_context_file_cache=(pending,key,snapshot,saved)
+        except (OSError,ValueError,KeyError,TypeError,RecursionError):
+            snapshot=prepared=None
+        if snapshot is None and (pending.get('acked') or pending.get('applied_phase') or
+                not pending.get('ack_deadline') or time.monotonic()<=pending['ack_deadline']):
+            return
+        timing=self._apply_menu_context(pending,snapshot,prepared)
+        if timing:
+            # Persist only after releasing the menu lock, never on the hook thread.
+            self.hook_event_log.append('menu.data_ready',**timing)
+
+    def _menu_data_timing(self,pending,phase):
+        # Acknowledgements, native rejection and optional enrichment are not
+        # first delivery. Never let an unavailable timer lose an accepted target.
+        tick=pending.get('hook_tick_ms')
+        if not tick or pending.get('applied_phase'):return None
+        try:
+            elapsed=self._windows_tick()-tick
+            if not 0<=elapsed<60000:return None
+            timing={'epoch':pending['epoch'],'hook_tick_ms':tick,'data_ready_ms':elapsed,
+                    'menu_phase':phase,'attempt':pending.get('attempt',0)}
+            if 'published_clock' in pending:
+                timing['after_publish_ms']=round((time.perf_counter()-pending['published_clock'])*1000,1)
+            return timing
+        except (OSError,TypeError,ValueError):
+            return None
 
     @window_transition
     def _apply_menu_context(self,pending,snapshot,prepared):
@@ -2573,6 +2613,12 @@ class Desktop:
             self.menu_context_pending=None;return
         ack_stalled=(not pending.get('acked') and not pending.get('applied_phase')
                      and pending.get('ack_deadline') and now>pending['ack_deadline'])
+        if ack_stalled and isinstance(snapshot,dict) and snapshot.get('schema')==1 and (
+                snapshot.get('menu_request_id')==pending.get('id') and snapshot.get('session')==pending.get('session')):
+            from .layer_context import fresh
+            phase=snapshot.get('menu_phase','completed')
+            if phase in ('reading','error') or (phase in ('basic','completed') and prepared and fresh(prepared[0])):
+                ack_stalled=False
         if now>pending['deadline'] or ack_stalled:
             if not pending.get('applied_phase'):
                 # Only the current publication protocol assigns an acknowledgement
@@ -2652,6 +2698,11 @@ class Desktop:
                 'packet_bytes':len(payload)+1,'selection_age_ms':max(0,round(time.time()*1000-value['plugin_time_ms'])),
                 'accepted':accepted,'editor_omitted':editor_omitted,'request_id':pending['id']}
             if accepted:
+                timing=self._menu_data_timing(pending,phase)
+                if timing:pending['first_delivery']=timing
+                if pending.get('first_delivery'):
+                    self.menu_context_delivery.update({k:v for k,v in pending['first_delivery'].items()
+                                                       if k in ('data_ready_ms','after_publish_ms')})
                 if pending.get('hover_return'):self.menu_epoch+=1
                 if pending.get('busy_wake'):
                     self.menu_epoch+=1;self.hold_active=False
@@ -2666,6 +2717,7 @@ class Desktop:
                     # the request expiry or extend any modifying operation.
                     pending['deadline']=max(pending['deadline'],pending.get('completion_deadline',pending['deadline']))
                 self._native_config()
+                return timing
         except (OSError,ValueError,KeyError):return
 
     def require_menu_layer_target(self,name,target):
@@ -2827,7 +2879,7 @@ class Desktop:
                 self.restore_pending=False
                 self.opening_menu=None
                 self.menu_context_pending={'epoch':self.menu_epoch,'unpublished':True,'deadline':time.monotonic()+10,
-                                           'shape_not_before_ms':int(time.time()*1000)+40}
+                                           'shape_not_before_ms':int(time.time()*1000)+40,'hook_tick_ms':tick}
                 self.menu_context_delivery={'phase':'queued','epoch':self.menu_epoch}
                 self.layer_wake.set()
                 self.preview_pending_feedback()
@@ -2846,22 +2898,23 @@ class Desktop:
         # and pin under one lock, without replacing a newer menu or drag.
         ignored = {"message": "已忽略过期的 Tab 事件"}
         if (self.visible or self.hold_active or self.preview_input_guard or not self.input_focus or
+                not isinstance(input_guard,dict) or
+                any(type(input_guard.get(k)) is not int for k in ('root','focus','epoch')) or
+                input_guard['root']<=0 or input_guard['focus']<=0 or input_guard['epoch']<0 or
                 not trigger_tick or not 0 <= self._windows_tick() - trigger_tick <= 250 or cursor is None):
             return ignored
         context = self.input_focus.shortcut_context()
         state = context.get('state')
-        if state == 'input':
+        if state not in ('non-input','unknown'):
             return ignored
-        if state == 'non-input':
-            if input_guard != {k:context.get(k) for k in ('root','focus','epoch')}:
-                return ignored
-        else:
-            # Allow recovery during a brief post-key/post-focus unknown window
-            # only when the PS thread itself is not in canvas text editing or IME.
-            ime_report = dict(getattr(getattr(self, 'input_language', None), 'report', {}) or {})
-            if (not isinstance(input_guard, dict) or
-                    any(ime_report.get(k) for k in ('canvas_text_editing', 'canvas_entry_pending', 'composition_busy'))):
-                return ignored
+        if state == 'non-input' and input_guard != {k:context.get(k) for k in ('root','focus','epoch')}:
+            return ignored
+        # Native text entry/composition can start after the hook classified the
+        # press. It vetoes recovery even if the focus worker still says non-input.
+        from .input_focus import blocks_input_recovery
+        ime_report = dict(getattr(getattr(self, 'input_language', None), 'report', {}) or {})
+        if blocks_input_recovery(ime_report,require_observation=state=='unknown'):
+            return ignored
         sample = self.input_focus.native_sample()
         fg = self.gui.GetForegroundWindow()
         fg_root = fg if fg == input_guard['root'] else self._workspace_root(fg)

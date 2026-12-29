@@ -35,9 +35,10 @@ class DiagnosticTests(unittest.IsolatedAsyncioTestCase):
         import json,threading
         d=SimpleNamespace(native=Mock(pid=3),ready=threading.Event(),native_sequence=1,native_applied_sequence=1,
             input_focus=SimpleNamespace(report={'state':'unknown','token':'SECRET','observation':{'class':'PSViewC','name':'SECRET','accessibility':{30003:50033,30005:'SECRET',30040:False}},'last_verification':{'result':0,'text':'SECRET'}}),
-            input_language=SimpleNamespace(report={'state':'unknown','pending':True,'path':'SECRET','first_key_gate':{'reason':'unknown','body':'SECRET'}}))
+            input_language=SimpleNamespace(report={'state':'unknown','pending':True,'composition_busy':True,'policy_read_timeouts':1,'path':'SECRET','first_key_gate':{'reason':'unknown','body':'SECRET'}}))
         d.native.poll.return_value=None
         r=input_report(d);self.assertNotIn('SECRET',json.dumps(r));self.assertTrue(r['ime']['pending'])
+        self.assertTrue(r['ime']['composition_busy']);self.assertEqual(r['ime']['policy_read_timeouts'],1)
         self.assertEqual(r['focus']['observation']['accessibility'],{'30003':50033,'30040':False})
         event=key_evidence({'key':70,'enabled':True,'process_scope':True,'activation_allowed':True,'command_scope':True,'text_input':True,'text':'SECRET'})
         self.assertEqual(event['decision'],'input-protected');self.assertNotIn('SECRET',json.dumps(event))

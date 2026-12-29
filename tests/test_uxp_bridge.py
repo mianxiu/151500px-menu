@@ -479,6 +479,35 @@ class UxpDiscoveryTests(unittest.TestCase):
                 self.transport.call('set_label',target={'session':'s'},command='gradient.effect',effect_gradient={'stack':[]})
             publish.assert_not_called()
 
+    def test_overlay_progress_negotiates_at_publication_without_shrinking_paint_limit(self):
+        folder=self.heartbeat(25)
+        self.transport.pending.storage=self.transport.storage
+        self.transport.task_id='b'*32
+        self.transport.config.write_text(json.dumps({'token':'a'*64}),'utf-8')
+        target={'session':'s','document_id':7,'active_layer_id':9,'layer_ids':[9]}
+        def stage(version='0.3.339',trace=False,pad=0):
+            (folder/'probe-last.json').write_text(json.dumps({'session':'s','probe_version':version,
+                'photoshop_version':'25.5.1','document_redraw_available':True,
+                'plugin_time_ms':time.time()*1000}),'utf-8')
+            preview=Mock(trace=trace,creating_overlay=False,can_clear_overlays=False)
+            paint={'revision':'effect-1','fill':{'kind':'gradient','name':'x'*pad}}
+            with patch('backend.uxp_bridge.publish_request',side_effect=RuntimeError('stop before publication')):
+                with self.assertRaisesRegex(RuntimeError,'stop before publication'):
+                    self.transport.call('set_label',preview=preview,command='shape.preview',
+                                        target=target,paint=paint,effect_index=0)
+            self.assertIsNone(self.transport.pending.value)
+            self.assertFalse((folder/'probe-request.json').exists())
+            return preview.bind.call_args.args[1]
+        combined=stage()
+        self.assertIs(combined['effect_progress_v1'],True)
+        self.assertNotIn('effect_progress_v1',stage('0.3.338'))
+        self.assertNotIn('effect_progress_v1',stage(trace=True))
+        from backend.mask_preview import overlay_bytes
+        combined.pop('effect_progress_v1')
+        full=stage(pad=16384-len(overlay_bytes(combined)))
+        self.assertEqual(len(overlay_bytes(full)),16384)
+        self.assertNotIn('effect_progress_v1',full)
+
     def test_overlay_commit_checks_compact_utf8_bytes_before_publication(self):
         folder=self.heartbeat(24)
         self.transport.config.write_text(json.dumps({'token':'a'*64}),'utf-8')

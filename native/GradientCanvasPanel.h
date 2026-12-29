@@ -756,7 +756,7 @@ struct GradientCanvasPanel {
                     const int left=prior[h.index-1].at("location");
                     const double pos=left+prior[h.index]["midpoint"].get<int>()*gap/100.+shift;
                     const double snapped=(GetAsyncKeyState(VK_SHIFT)&0x8000)?panel->snapStop(startPaint,h.lane,int(std::lround(pos))):pos;
-                    const int midpoint=int(std::clamp(std::round((snapped-left)*100/gap),0.,100.));
+                    const int midpoint=GradientPanel::editMidpoint((snapped-left)*100/gap);
                     if(stops[h.index]["midpoint"]!=midpoint){stops[h.index]["midpoint"]=midpoint;changed=true;panel->refreshBar=true;}
                 }
             }

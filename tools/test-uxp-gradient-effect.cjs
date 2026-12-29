@@ -51,6 +51,25 @@ function fixture(historyIds=[88,89,90]) {
       if(descriptors[0]._obj==='multiGet')flags.previewReads=(flags.previewReads || 0)+1;
     }
     if(descriptors[0]._obj==='set' && ps.core.redrawDocument)assert.notEqual(options.immediateRedraw,true);
+    if(descriptors.length===2 && descriptors[0]._obj==='set' && descriptors[1]._obj==='multiGet'){
+      assert.equal(options.immediateRedraw,false);
+      assert.equal(options.synchronousExecution,undefined);
+      assert.deepEqual(descriptors[1].extendedReference,[['layerID','layerEffects','hasVectorMask',
+        'AGMStrokeStyleInfo','adjustment','layerFXVisible','layerLocking','layerKind']]);
+      flags.pairs=(flags.pairs || 0)+1;
+      const [written]=await this.batchPlay([descriptors[0]]);
+      switch(flags.pairFault){
+        case 'lost':throw Error('lost batch');
+        case 'missing':return [written];
+        case 'rejected':return [{_obj:'error',message:'rejected set'},clone(native)];
+        case 'fallback':return [written,{_obj:'error',message:'read unsupported'}];
+      }
+      const [observed]=await this.batchPlay([descriptors[1]]);
+      if(flags.pairFault==='wrong')observed.layerID=777;
+      if(flags.pairFault==='invalid')observed.layerEffects=[];
+      if(flags.pairFault==='unrelated')observed.layerEffects.dropShadow.angle+=1;
+      return [written,observed];
+    }
     if(descriptors[0]._obj==='make'){
       assert.ok(suspended && native.hasVectorMask===false);
       const [make,change,remove]=descriptors;
@@ -91,7 +110,10 @@ function fixture(historyIds=[88,89,90]) {
     }
     if(d._obj==='get' && d._target[0]._ref==='property'){
       const keys=descriptors.map(command=>command._target[0]._property);
-      if(keys[0]==='layerID')return [{layerID:native.layerID}];
+      if(keys[0]==='layerID'){
+        flags.redrawReads=(flags.redrawReads || 0)+1;
+        return [{layerID:native.layerID}];
+      }
       if(keys[0]==='layerKind')return keys.map(key=>({[key]:clone(native[key])}));
       assert.deepEqual(keys,['layerEffects','layerFXVisible']);
       for(const command of descriptors)
@@ -162,7 +184,7 @@ function fixture(historyIds=[88,89,90]) {
       suspended=null;
     }};
     try {
-      return await fn({hostControl,get isCancelled(){return flags.cancelAfterWrite && events.includes('set');}});
+      return await fn({hostControl,get isCancelled(){return flags.cancelNow || flags.cancelAfterWrite && events.includes('set');}});
     } catch(error) {
       const hostError=Error(error.message);
       throw flags.frozenModalError?Object.freeze(hostError):hostError;
@@ -179,6 +201,11 @@ async function verifyDurableReceipt(rollbackLost,live=false,route='folder') {
   const f=fixture(),files=new Map(),phases=[],progress=[],frames=[];
   const creates=new Map();
   let pathReads=0,entryReads=0,statusAttempts=0,readPacket;
+  const held=route==='held',decoded=[];
+  const pulseFault=route==='slow-pulse' || route==='failed-pulse';
+  const combined=route==='combined' || route==='combined-lost' || pulseFault;
+  let pulses=0,readsDuringPulse=0,completedDuringPulse=false;
+  const lost=route==='lost' || route==='combined-lost';
   f.flags.shadowsChanged=!live;
   if(live)f.ps.core.redrawDocument=async()=>{};
   f.native().layerEffects.dropShadow={_obj:'dropShadow',color:{...color(17),red:17.125},
@@ -194,10 +221,21 @@ async function verifyDurableReceipt(rollbackLost,live=false,route='folder') {
     createFile:async name=>{
       creates.set(name,(creates.get(name)||0)+1);
       return {write:async text=>{
-        if(name.startsWith('mask-preview-status-')){
+        if(pulseFault && name==='probe-last.json' && JSON.parse(text).reason==='mask-preview'){
+          pulses++;
+          if(route==='slow-pulse')await new Promise(resolve=>setImmediate(resolve));
+          readsDuringPulse=pathReads;
+          completedDuringPulse=f.events.includes('rollback');
+          if(route==='failed-pulse' && pulses===1)throw Error('Heartbeat storage unavailable');
+        }
+        if(name.startsWith('mask-preview-status-') ||
+           combined && name.startsWith('preview-progress-') && JSON.parse(text).stage==='ready'){
           statusAttempts++;
-          if(route==='lost' && statusAttempts===2)throw Error('Frame receipt unavailable');
+          if(lost && statusAttempts===2)throw Error('Frame receipt unavailable');
           frames.push(JSON.parse(text));
+          // A blocked pulse coincides with cancel. Fail the other one
+          // two edits earlier to check the retry rate across rapid reads.
+          if(pulseFault && frames.length===(route==='slow-pulse'?4:2))now+=1100;
         }
         files.set(name,text);
         if(name.startsWith('result-'))phases.push(JSON.parse(text).phase);
@@ -229,6 +267,11 @@ async function verifyDurableReceipt(rollbackLost,live=false,route='folder') {
       assert.equal(name,'./probe-config.js');
       return token;
     }};
+  if(held)environment.JSON={stringify:JSON.stringify,parse(text){
+    const packet=JSON.parse(text);
+    if(packet.phase==='preview' && packet.paint)decoded.push(packet.seq);
+    return packet;
+  }};
   let now=Date.now();
   if(live)environment.Date=class extends Date { static now(){return now;} };
   const source=fs.readFileSync(require.resolve('../uxp/offline-probe/main.js'),'utf8');
@@ -248,39 +291,79 @@ async function verifyDurableReceipt(rollbackLost,live=false,route='folder') {
     const id='2'.repeat(32);
     const paint={revision,fill:gradient,stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
     const oldRead=folder.getEntry;
-    let seq=0;
+    let seq=0,previous;
     readPacket=()=>{
+      if(held && pathReads>=2 && pathReads<=7){
+        // Even the same sequence may carry a renewed lease. It must
+        // traverse the parser again, including the packet identity checks.
+        if(pathReads===5)previous=JSON.stringify({...JSON.parse(previous),lease_until_ms:now+4050});
+        return previous;
+      }
       if(++seq>5)throw Error('unexpected preview read');
       if(seq===3)now+=150; // A slow edit must still publish progress.
       const fill=clone(gradient);
       fill.options.angle=30+seq;
-      const packet={id,session,token,seq,phase:seq===5?'cancel':'preview',lease_until_ms:now+4000,
+      const packet={id,session,token,seq,phase:seq===5?'cancel':'preview',lease_until_ms:(pulseFault?Date.now():now)+4000,
         paint:{...paint,fill,effect_stack:[{...inspection.effect_gradient.stack[0],gradient:fill}]}};
-      return JSON.stringify(packet);
+      return previous=JSON.stringify(packet);
     };
     folder.getEntry=async name=>{
       if(name!=='mask-preview-'+id+'.json')return oldRead(name);
       entryReads++;
       return {read:async()=>readPacket()};
     };
-    const result=await submit({id,operation:'set_label',command:'shape.preview',target,paint,effect_stack_v1:true,effect_index:0});
-    assert.equal(creates.get('mask-preview-status-'+id+'.json'),1);
+    const result=await submit({id,operation:'set_label',command:'shape.preview',target,paint,effect_stack_v1:true,effect_index:0,
+      ...(combined?{effect_progress_v1:true}:{})});
+    if(pulseFault){
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(pulses,1,'do not retry heartbeat storage for each control read');
+      if(route==='slow-pulse'){
+        assert.equal(readsDuringPulse,5,'a slow heartbeat must not hold the cancellation packet');
+        assert.equal(completedDuringPulse,true,'rollback must not wait for heartbeat storage');
+      }
+      assert.equal(result.result.preview.reason,'cancel');
+      assert.deepEqual(f.events,['suspend','set','set','set','set','rollback']);
+      await environment.module.exports.commands.probe();
+      assert.equal(JSON.parse(files.get('probe-last.json')).phase,'ready','a late pulse cannot defer the post-preview refresh');
+    }
+    assert.equal(creates.get('mask-preview-status-'+id+'.json') || 0,combined?0:1);
     assert.equal(creates.get('preview-progress-'+id+'.json'),1);
-    if(route==='lost'){
+    if(combined)for(const frame of frames){
+      assert.ok(frame.token===token && frame.frame===frame.seq && frame.stage==='ready');
+      assert.equal(frame.updates,frame.seq);
+      assert.ok(!('fill' in frame) && !('stroke' in frame));
+      assert.ok(Buffer.byteLength(JSON.stringify(frame))<=4096);
+    }
+    if(lost){
       assert.equal(result.phase,'failed');
       assert.match(result.error,/Frame receipt unavailable/);
       assert.equal(statusAttempts,2);
       assert.deepEqual(frames.map(x=>x.seq),[1]);
+      assert.deepEqual(progress.filter(x=>x.stage==='ready').map(x=>x.frame),[1],
+        'a failed frame receipt must never announce a ready frame');
       assert.deepEqual(f.events,['suspend','set','set','rollback']);
       assert.deepEqual(f.native(),before);
       return;
     }
-    assert.deepEqual([pathReads,entryReads],route==='folder'?[0,5]:route==='fallback'?[2,4]:[5,0]);
+    if(held)assert.deepEqual(decoded,[1,1,2,3,4],'only skip exact duplicate controls');
+    assert.deepEqual([pathReads,entryReads],held?[11,0]:route==='folder'?[0,5]:route==='fallback'?[2,4]:[5,0]);
     assert.equal(result.phase,'completed',result.error);
     assert.ok(result.result.rollback_verified && result.result.cancelled);
     assert.deepEqual(f.native(),before);
     assert.deepEqual(frames.map(x=>x.seq),[1,2,3,4]);
     assert.ok(frames.every(x=>x.redraw_completed && x.session===session && x.id===id));
+    for(const frame of frames){
+      assert.ok(!('redrawLayer' in frame));
+      assert.deepEqual(Object.keys(frame.frame_timing).sort(),[
+        'after_ms','batch_ms','before_ms','control_last_ms','control_ms','control_reads','native_ms','paint_ms',
+        'prepare_ms','read_at_ms','ready_ms','redraw_progress_ms','target_ms','validate_ms','validate_progress_ms','verify_ms']);
+      const t=frame.frame_timing;
+      assert.equal(t.before_ms+t.prepare_ms+t.batch_ms+t.after_ms+t.verify_ms,t.paint_ms);
+      assert.equal(t.control_reads,held && frame.seq===2?7:1);
+      assert.ok(t.control_last_ms<=t.control_ms && t.target_ms<=t.after_ms);
+      assert.ok(t.validate_progress_ms<=t.validate_ms && t.native_ms+t.redraw_progress_ms<=frame.redraw_ms);
+      assert.ok(Object.values(frame.frame_timing).every(t=>Number.isFinite(t) && t>=0));
+    }
     assert.deepEqual(progress.filter(x=>x.stage==='ready').map(x=>x.frame),[1,2,3,4]);
     const intermediate=progress.filter(x=>x.frame>1 && ['verify','write','redraw'].includes(x.stage));
     assert.deepEqual(intermediate.map(x=>[x.frame,x.stage]),[[3,'verify']]);
@@ -374,7 +457,10 @@ async function verifyContinuousDrag(count,compat=false) {
     }
   });
   assert.equal(seen,20);
-  assert.equal(f.flags.previewReads,40);
+  assert.equal(f.flags.pairs || 0,compat?0:20);
+  assert.equal(outcome.preview.effect_reads.rows,40);
+  assert.equal(outcome.preview.effect_reads.paired,compat?0:20);
+  assert.equal(f.flags.previewReads+(f.flags.pairs || 0),40);
   assert.equal(f.events.filter(e=>e==='set').length,20);
   assert.equal(f.events.filter(e=>e==='rollback').length,1);
   assert.ok(outcome.cancelled && outcome.rollback_verified);
@@ -396,6 +482,7 @@ async function verifyInterruptedDrag(change,compat,interrupt="after-ack") {
   f.ps.core.redrawDocument=async ({documentID})=>{
     assert.equal(documentID,f.target.document_id);
     redraws++;
+    if(interrupt==='during-redraw' && redraws===10)loseTarget();
   };
   const obs=await f.labels.observeEffectGradient(f.target,true);
   const paint={revision:obs.revision,fill:obs.gradient,stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
@@ -405,6 +492,7 @@ async function verifyInterruptedDrag(change,compat,interrupt="after-ack") {
   const loseTarget=()=>{
     if(change==='document')f.app.activeDocument={...f.doc,id:19};
     else if(change==='selection')f.doc.activeLayers=[f.sibling];
+    else if(change==='history')f.doc.activeHistoryState.id++;
     else f.flags.cancelAfterWrite=true;
   };
   await assert.rejects(f.labels.setLabel({...key,command:'shape.preview',target:f.target,
@@ -438,7 +526,7 @@ async function verifyInterruptedDrag(change,compat,interrupt="after-ack") {
       if(seen===10 && interrupt==='after-ack')loseTarget();
     }
   }),error=>{
-    assert.match(error.message,change==='cancel'?/cancelled preview/:/Preview target changed/);
+    assert.match(error.message,change==='cancel'?/cancelled preview/:change==='history'?/历史已改变/:/Preview target changed/);
     // A rollback on another active document cannot be certified by this host.
     assert.equal(!!error.resultUnknown,change!=='cancel');
     return true;
@@ -448,6 +536,180 @@ async function verifyInterruptedDrag(change,compat,interrupt="after-ack") {
   assert.equal(redraws,interrupt==='redraw-native'?10:11); // includes one restoration
   assert.deepEqual(f.events,['suspend',...Array(10).fill('set'),'rollback']);
   assert.deepEqual(f.native(),initial);
+}
+
+// Fit-to-screen and a layer read can both yield to another tab before the
+// queued layer-effects + zoom batch. Count actual dispatches, not just rollbacks.
+async function verifyPendingFrame(change,legacy=true,compat=false){
+  const f=fixture(),fx=f.native().layerEffects;
+  f.flags.compat=compat;
+  fx.gradientFillMulti=Array.from({length:5},(_,i)=>{
+    const item=clone(fx.gradientFill);
+    item.angle._value=10+i;return item;
+  });
+  delete fx.gradientFill;
+  const initial=clone(f.native()),base=f.ps.action.batchPlay.bind(f.ps.action);
+  let fits=0,zooms=0,redraws=0,sent=0,ack=0,interrupted=false;
+  f.doc.width=600;f.doc.height=450;
+  if(!legacy)f.ps.core.redrawDocument=async()=>{redraws++;};
+  const interrupt=()=>{
+    interrupted=true;
+    if(change==='document')f.app.activeDocument={...f.doc,id:25};
+    else if(change==='selection')f.doc.activeLayers=[f.sibling];
+    else if(change==='none')f.doc.activeLayers=[];
+    else if(change==='lock')f.anchor.allLocked=true;
+    else if(change==='ancestor')f.parent.allLocked=true;
+    else if(change==='history')f.doc.activeHistoryState.id++;
+    else if(change==='order')f.parent.layers.reverse();
+    else if(change==='profile')f.doc.colorProfileName='Another profile';
+    else f.flags.cancelNow=true;
+  };
+  f.ps.action.batchPlay=async (commands,options={})=>{
+    if(commands[0]._target?.[0]?._value==='fitLayersOnScreen'){
+      fits++;
+      if(change!=='valid')interrupt();
+      return [{},{zoom:unit('percentUnit',1)}];
+    }
+    if(commands.some(c=>c._target?.[0]?._property==='viewTransform')){
+      const out=[];
+      for(const c of commands){
+        const key=c._target[0]._property;
+        if(key==='zoom' && c._obj==='set'){zooms++;out.push({});}
+        else if(key==='zoom')out.push({zoom:unit('percentUnit',1)});
+        else if(key==='viewTransform')out.push({viewTransform:[1,0,0,1,0,0]});
+        else out.push(...await base([c],options));
+      }
+      return out;
+    }
+    const result=await base(commands,options);
+    if(!legacy && change!=='valid' && change!=='redraw-cancel' &&
+       sent===1 && !interrupted && commands[0]._obj==='multiGet')interrupt();
+    return result;
+  };
+  const labels=createLabels(f.ps,'test',{legacyPreview:legacy,nativeGradientView:legacy});
+  const obs=await labels.observeEffectGradient(f.target,true),key={id:'pending',session:'test',token:'tok'};
+  const paint={revision:obs.revision,fill:obs.gradient,stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
+  const stack=obs.stack.map(row=>({...row,gradient:clone(obs.overlays[row.source])}));
+  stack[3].gradient.options.angle=57;
+  const run=labels.setLabel({...key,command:'shape.preview',target:f.target,paint,effect_index:0,
+    effect_stack_v1:true,expires_at_ms:Date.now()+5000,gradient_view_v1:legacy,gradient_view_pulse_v1:legacy},{
+    gradientView:legacy,gradientViewPulse:legacy,
+    stage:async name=>{if(change==='redraw-cancel' && name==='redraw-native')interrupt();},
+    read:async()=>({...key,seq:++sent,phase:sent===1?'preview':'cancel',lease_until_ms:Date.now()+4000,
+      paint:{...paint,effect_stack:stack},...(legacy?{navigation:{serial:1,gesture:1,dx:0,dy:0,w:600,h:450,fit:true,dpi:1,end:true,zoom:false}}:{})}),
+    applied:async()=>{ack++;}
+  });
+  const valid=change==='valid',afterWrite=change==='redraw-cancel';
+  let error;
+  try { assert.ok((await run).rollback_verified); } catch(e) { error=e; }
+  assert.equal(interrupted,!valid,change);
+  assert.equal(fits,Number(legacy),change);
+  assert.equal(zooms,valid&&legacy?2:0,change+' stale zoom');
+  assert.deepEqual(f.events,['suspend',...(valid||afterWrite?['set']:[]),'rollback'],change);
+  assert.equal(ack,Number(valid),change+' stale ack');
+  assert.equal(sent,valid?2:1);
+  if(!legacy)assert.equal(redraws,valid?2:1,change+' preview vs rollback');
+  assert.deepEqual(f.native(),initial);
+  if(valid)assert.ifError(error);
+  else{
+    assert.match(error?.message,/Preview target changed|cancelled preview|请先解锁|叠加渐变历史已改变|叠加渐变目标(图层位置)?已改变/);
+    assert.equal(!!error.resultUnknown,!change.includes('cancel'));
+  }
+}
+
+// A stationary control must keep checking identity, cancellation and lease.
+// A new frame or a terminal packet never inherits authorization from the hold.
+async function verifyHeldFrame(fault){
+  const f=fixture(),initial=clone(f.native());
+  f.ps.core.redrawDocument=async()=>{};
+  const obs=await f.read(),key={id:'held',session:'test',token:'tok'};
+  const paint={revision:obs.revision,fill:clone(obs.gradient),stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
+  paint.fill.options.angle=42;
+  const originalNow=Date.now,timer=global.setTimeout;
+  const start=originalNow(),delays=[],acks=[],checks=[];
+  let clock=start,reads=0,waiting=false;
+  let packet={...key,phase:'preview',seq:1,lease_until_ms:start+4000,paint};
+  const layers=f.doc.activeLayers;
+  Object.defineProperty(f.doc,'activeLayers',{get(){
+    if(waiting)checks.push(clock-start);
+    return layers;
+  }});
+  const io={
+    read:async()=>{
+      if(++reads===1)return packet;
+      waiting=true;
+      if(fault==='expiry')clock=start+4001;
+      if(fault==='switch' && clock-start>=40)layers[0]=f.sibling;
+      if(fault==='cancel' && reads===3)f.flags.cancelNow=true;
+      if(fault==='changed' && reads===3)return {...packet,token:'wrong'};
+      if(fault==='edit' && reads===3){
+        waiting=false;
+        const next=clone(packet);
+        next.seq=2;next.paint.fill.options.angle=72;
+        return next;
+      }
+      if(fault==='renew' && clock>=packet.lease_until_ms-3500)
+        packet={...packet,lease_until_ms:clock+4000};
+      if(reads>340)throw Error('unexpected wait');
+      if((fault==='edit' && reads===4) || clock-start>=(fault==='renew'?4200:500)){
+        waiting=false;
+        return {...packet,seq:fault==='edit'?3:2,phase:'cancel'};
+      }
+      return packet;
+    },
+    applied:async value=>acks.push(value.seq)
+  };
+  if(fault==='edit'){
+    // Distinct delays separate mailbox reads, the repeat timer, progress
+    // I/O, ancestry validation and Photoshop's redraw in a single frame.
+    const {read,applied}=io,siblings=f.parent.layers;
+    Object.defineProperty(f.parent,'layers',{get(){clock+=5;return siblings;}});
+    io.read=async()=>{clock+=13;return read();};
+    io.stage=async name=>{clock+=name==='validate-frame'?7:name==='redraw-native'?3:0;};
+    f.ps.core.redrawDocument=async()=>{clock+=11;};
+    io.applied=async value=>{
+      const t=value.frame_timing;
+      assert.equal(t.control_reads,value.seq===1?1:2);
+      assert.equal(t.control_last_ms,13);
+      assert.equal(t.control_ms,13*t.control_reads);
+      assert.equal(t.validate_progress_ms,7);
+      assert.equal(t.target_ms,5);
+      assert.equal(t.redraw_progress_ms,3);
+      assert.equal(t.native_ms,11);
+      await applied(value);
+    };
+  }
+  const run=()=>f.labels.setLabel({...key,command:'shape.preview',target:f.target,
+    expires_at_ms:start+5000,paint,effect_index:0},io);
+  try{
+    Date.now=()=>clock;
+    global.setTimeout=(cb,ms)=>{delays.push(ms);clock+=ms;cb();};
+    if(['switch','cancel','changed'].includes(fault)){
+      const expected={switch:/target changed/,cancel:/cancelled preview/,changed:/Invalid preview identity/};
+      await assert.rejects(run(),expected[fault]);
+    }else{
+      const outcome=await run();
+      assert.ok(outcome.verified && outcome.rollback_verified);
+      assert.equal(outcome.preview.reason,fault==='expiry'?'lease-expired':'cancel');
+    }
+  }finally{Date.now=originalNow;global.setTimeout=timer;}
+  assert.deepEqual(acks,fault==='edit'?[1,2]:[1]);
+  assert.deepEqual(f.events,['suspend','set',...(fault==='edit'?['set']:[]),'rollback']);
+  assert.deepEqual(f.native(),initial);
+  if(fault==='hold'){
+    assert.equal(checks[0],0);
+    assert.ok(checks.length>=4 && checks.length<=8,'bounded target checks: '+checks);
+    assert.ok(delays.includes(4) && delays.every(ms=>ms>0 && ms<=16),'active and resume delays');
+  }
+  if(fault==='renew'){
+    assert.ok(checks.length>=40 && checks.length<75,'bounded target checks across renewals: '+checks.length);
+    assert.ok(delays.slice(0,-6).every(ms=>ms<=16) && delays.at(-1)===40,'resume budget survives lease renewal');
+  }
+  if(fault==='switch'){
+    // A separate verification may still wait for the restored history.
+    assert.ok(checks[1]>=40 && checks[1]<=120,'detect the idle switch at the next target check');
+    assert.equal(reads,checks[1]/4+2,'no more mailbox reads after the target changed');
+  }
 }
 
 async function verifyIndependentStackFrames(compat,scenario) {
@@ -562,7 +824,137 @@ async function verifyParameterOnlyEdits() {
   }
 }
 
+async function verifyOverlayBatch(fault) {
+  const f=fixture(),initial=clone(f.native()),key={id:'paired',session:'test',token:'tok'};
+  f.ps.core.redrawDocument=async()=>{};
+  f.flags.compat=fault==='compat';
+  const obs=await f.labels.observeEffectGradient(f.target,true);
+  const paint={revision:obs.revision,fill:clone(obs.gradient),stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
+  f.flags.pairFault=fault;
+  f.flags.afterSet=()=>{
+    if(fault==='history')f.doc.activeHistoryState.id++;
+    if(fault==='locked')f.parent.allLocked=true;
+    if(fault==='cancelled')f.flags.cancelNow=true;
+  };
+  let seq=0,acks=0,orderReads=0;
+  const siblings=f.parent.layers;
+  Object.defineProperty(f.parent,'layers',{get(){
+    if(seq>0 && seq<=2 && !f.events.includes('rollback'))orderReads++;
+    return siblings;
+  }});
+  const run=()=>f.labels.setLabel({...key,command:'shape.preview',target:f.target,paint,
+    expires_at_ms:Date.now()+5000,effect_index:0,effect_stack_v1:true},{
+      read:async()=>{
+        const fill=clone(paint.fill);
+        fill.options.angle=30+(++seq);
+        return {...key,seq,phase:seq<=2?'preview':'cancel',lease_until_ms:Date.now()+4000,
+          paint:{...paint,fill,effect_stack:[{...obs.stack[0],gradient:fill}]}};
+      },
+      applied:async()=>{acks++;}
+    });
+  const ok=['normal','compat','fallback'].includes(fault);
+  if(ok){
+    const result=await run();
+    assert.ok(result.rollback_verified);
+    const reads=result.preview.effect_reads;
+    assert.equal(reads.rows,4);
+    assert.equal(reads.paired,fault==='normal'?2:0,'only successful paired reads');
+    // Full sibling order before and after each setter. Standalone post-reads
+    // need one more check after yielding to the host.
+    assert.equal(orderReads,6-reads.paired,fault);
+    assert.ok(reads.snapshot_chars>0);
+  }else await assert.rejects(run(),({history:/历史已改变/,locked:/请先解锁/,cancelled:/取消|cancelled|读回不符/,
+    wrong:/target changed/,missing:/未确认/,lost:/lost batch/,unrelated:/保留样式/,
+    rejected:/rejected set/,invalid:/readback unavailable/})[fault],fault);
+  assert.equal(acks,ok?2:0,fault);
+  assert.deepEqual(f.events,['suspend','set',...(ok?['set']:[]),'rollback'],fault);
+  assert.deepEqual(f.native(),initial,fault);
+  const pairs=fault==='compat'?0:fault==='normal'?2:1;
+  assert.equal(f.flags.pairs || 0,pairs,fault);
+  if(ok){
+    assert.equal(f.flags.previewReads,4-pairs+(fault==='fallback'?1:0),fault);
+    assert.equal(f.flags.redrawReads || 0,fault==='normal'?0:2,fault);
+  }
+}
+
+// Photoshop can return an equivalent angle in a different range. The
+// setter is not idempotent: repeating the last verified intent is a read,
+// even on commit. A fresh target check and sibling readback still matter.
+async function verifyNormalizedStack(compat,scenario){
+  const f=fixture(),initial=clone(f.native());
+  f.flags.compat=compat;
+  f.ps.core.redrawDocument=async()=>{};
+  const obs=await f.labels.observeEffectGradient(f.target,true,true,true);
+  const paint={revision:obs.revision,fill:obs.gradient,stroke:{kind:'solid',enabled:false,width:0,rgb:[0,0,0]}};
+  const key={id:'normalized',session:'test',token:'tok'};
+  const first=clone(obs.gradient),second=clone(obs.gradient);
+  first.options.angle=-20;
+  second.options.angle=-30;
+  const rows=[{...obs.stack[0],gradient:first},{...obs.stack[0],gradient:second}];
+  let sent=0;
+  const acks=[];
+  f.flags.afterSet=(command,actual)=>{
+    for(const item of actual.gradientFillMulti)if(item.angle._value<0)item.angle._value+=360;
+    if(sent===3 && scenario==='corrupt')actual.gradientFillMulti[1].gradient.colors[0].color.red=123;
+    command.gradientFillMulti[1].angle._value=99;
+  };
+  const run=f.labels.setLabel({...key,command:'shape.preview',target:f.target,paint,
+      expires_at_ms:Date.now()+5000,effect_index:0,effect_stack_v1:true},{
+    read:async()=>{
+      const seq=++sent;
+      if(seq===2 && scenario==='external')f.native().layerEffects.gradientFillMulti[1].angle._value=331;
+      if(seq===3)first.options.angle=-21;
+      if(seq===4)rows[1].opacity=44;
+      if(seq===5)rows[1].enabled=false;
+      if(seq===6)rows[1].mode='linearBurn';
+      if(seq===7){rows[1].name='Renamed';first.options.angle=-22;}
+      if(seq===8)delete rows[1].gradient;
+      return {...key,seq,phase:seq===9?scenario:'preview',lease_until_ms:Date.now()+4000,
+        paint:clone({...paint,fill:first,effect_stack:rows})};
+    },
+    applied:async r=>{
+      acks.push(r.redraw_completed);
+      const [a,b]=f.native().layerEffects.gradientFillMulti;
+      assert.equal(a.angle._value,first.options.angle+360);
+      assert.equal(b.angle._value,sent===8?15:330);
+      assert.equal(b.mode._value,rows[1].mode);
+      assert.equal(b.opacity._value,rows[1].opacity);
+      assert.equal(b.enabled,rows[1].enabled);
+      assert.equal(b.gradient.name,rows[1].name ?? initial.layerEffects.gradientFill.gradient.name);
+    }
+  });
+  const failure=['external','corrupt'].includes(scenario);
+  if(failure){
+    await assert.rejects(run,scenario==='external'?/预览期间叠加渐变已改变/:/读回不符/);
+    assert.deepEqual(acks,scenario==='external'?[true]:[true,false]);
+  }else{
+    const result=await run;
+    assert.equal(result.verified,true);
+    assert.deepEqual(acks,[true,false,true,true,true,true,true,true]);
+    assert.equal(result.preview.effect_reads.rows,scenario==='commit'?16:15);
+    if(scenario==='cancel')assert.ok(result.cancelled && result.rollback_verified);
+  }
+  const writes=failure?(scenario==='external'?1:2):7;
+  assert.deepEqual(f.events,['suspend',...Array(writes).fill('set'),scenario==='commit'?'commit':'rollback']);
+  if(scenario!=='commit')assert.deepEqual(f.native(),initial);
+  else assert.equal(f.native().layerEffects.gradientFillMulti[1].gradient.name,'Renamed');
+}
+
 async function main() {
+  for(const route of ['slow-pulse','failed-pulse'])await verifyDurableReceipt(false,true,route);
+  for(const compat of [false,true])for(const scenario of ['commit','cancel','external','corrupt'])
+    await verifyNormalizedStack(compat,scenario);
+  for(const compat of [false,true])for(const stage of ['publish-frame','redraw-native','during-redraw'])
+    await verifyInterruptedDrag('history',compat,stage);
+  for(const fault of ['history','normal','compat','fallback','wrong','missing','rejected','invalid','lost','unrelated','cancelled','locked'])
+    await verifyOverlayBatch(fault);
+  for(const fault of ['renew','hold','switch','changed','expiry','cancel','edit'])await verifyHeldFrame(fault);
+  for(const compat of [false,true]){
+    for(const fault of ['valid','document','selection','none','lock','ancestor','history','fit-cancel'])
+      await verifyPendingFrame(fault,true,compat);
+    for(const fault of ['valid','read-cancel','redraw-cancel','document','selection','none','lock','ancestor','history','order','profile'])
+      await verifyPendingFrame(fault,false,compat);
+  }
   await verifyParameterOnlyEdits();
   for(const compat of [false,true])for(const scenario of ['ok','invalid','readback','external'])
     await verifyIndependentStackFrames(compat,scenario);
@@ -735,6 +1127,37 @@ async function main() {
       await assert.rejects(apply,/保留样式读回不符/);
       assert.deepEqual(f.events,['suspend','set','rollback']);
       assert.deepEqual(f.native(),before);
+    }
+  }
+  for(const [count,mutate,reason] of [
+    [1,e=>e.angle._value=73.83,/图层样式 · 渐变叠加读回不符.*角度.*73.82 → 73.83/],
+    [1,e=>e.gradient.colors[1].midpoint=94,/渐变叠加读回不符.*第2个颜色色标中点.*95 → 94/],
+    [2,e=>e.gradient.colors[1].location--,/第2条渐变叠加读回不符.*第2个颜色色标位置/],
+    [2,e=>e.gradient.transparency[1].midpoint=6,/第2条渐变叠加读回不符.*不透明度色标中点.*5 → 6/],
+    [1,e=>e.gradient.colors[1].color.red=91,/渐变叠加读回不符.*第2个色标颜色/],
+    [2,null,null]
+  ]){
+    const f=fixture(),obs=await f.labels.observeEffectGradient(f.target,true);
+    const before=clone(f.native()),base=obs.stack[0],gradient=clone(obs.gradient);
+    gradient.options.angle=73.82;
+    gradient.stops[1].midpoint=95;
+    gradient.opacity_stops[1].midpoint=5;
+    const stack=[...(count===2?[base]:[]),{...base,gradient}];
+    f.flags.afterSet=(_,fx)=>{
+      const e=count===2?fx.gradientFillMulti[1]:fx.gradientFill;
+      e.angle._value=73.8200073242188;
+      if(mutate)mutate(e);
+    };
+    const write=f.write(obs,count===2?obs.gradient:gradient,{effect_gradient:{
+      revision:obs.revision,gradient:count===2?obs.gradient:gradient,stack}});
+    if(mutate){
+      await assert.rejects(write,reason);
+      assert.deepEqual(f.events,['suspend','set','rollback']);
+      assert.deepEqual(f.native(),before);
+    }else{
+      await write;
+      assert.equal(f.native().layerEffects.gradientFillMulti[1].gradient.colors[1].midpoint,95);
+      assert.equal(f.events.at(-1),'commit');
     }
   }
   for(const opacity of [92,92.25]){
@@ -1255,7 +1678,7 @@ async function main() {
       } finally {global.setTimeout=timer;}
       assert.equal(waits.length,multiple?4:0);
       assert.ok(waits.every(ms=>ms>0));
-      assert.equal(f.flags.previewReads,2*((multiple?33:1)+(mode==='commit'?1:0)));
+      assert.equal(f.flags.previewReads+(f.flags.pairs || 0),2*((multiple?33:1)+(mode==='commit'?1:0)));
       assert.equal(outcome.verified,true);
       assert.deepEqual(receipts.map(v=>v.seq),multiple?Array.from({length:33},(_,i)=>1+3*i):[1]);
       assert.equal(receipts[0].redraw_method,'core.redrawDocument');
@@ -1333,7 +1756,7 @@ async function main() {
   console.log('UXP gradient overlay fixed target, protected style, single history and rollback passed');
 }
 main().then(async()=>{
-  for(const route of ['folder','path','fallback','lost'])await verifyDurableReceipt(false,true,route);
+  for(const route of ['held','folder','path','fallback','lost','combined','combined-lost'])await verifyDurableReceipt(false,true,route);
   await verifyDurableReceipt(false);
   await verifyDurableReceipt(true);
   console.log('UXP production overlay dispatcher preserves both durable failure diagnostics across a frozen host error');

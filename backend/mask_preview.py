@@ -17,6 +17,16 @@ def overlay_bytes(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
+def _effect_frame_matches(value, seq):
+    # A verified no-op can acknowledge the frame without redrawing. A
+    # progress message alone is never a frame or a transaction receipt.
+    return (value.get('phase')=='preview' and type(value.get('seq')) is int
+            and 0<value['seq']==value['frame']<=seq
+            and type(value.get('updates')) is int and 0<value['updates']<=value['seq']
+            and type(value.get('redraw_completed')) is bool
+            and type(value.get('plugin_time_ms')) is int and value['plugin_time_ms']>0)
+
+
 def checked_effect_order(order, count=None):
     if (not isinstance(order,list) or not 2<=len(order)<=32 or
             count is not None and len(order)!=count or any(type(i) is not int for i in order)
@@ -97,6 +107,7 @@ class MaskPreview:
         self.feedback_shown = False
         self.progress_serial = -1
         self.progress_value = None
+        self.effect_progress = False
         self.execution_check = None
         self.execution_exited = False
         self.publish_notifier = None
@@ -323,6 +334,7 @@ class MaskPreview:
     def bind(self, folder, request):
         with self.lock:
             self.binding = (Path(folder), {key: request[key] for key in ('id', 'session', 'token')})
+            self.effect_progress = request.get('effect_progress_v1') is True
         self.publish()
 
     def publish(self):
@@ -387,7 +399,8 @@ class MaskPreview:
                     and value.get('stage') in ('prepare','read','write','verify','redraw','ready','restore','restore-verify','restore-redraw','commit')
                     and type(value.get('done')) is int and type(value.get('total')) is int
                     and 0<=value['done']<=value['total']<=256
-                    and type(value.get('frame')) is int and 0<=value['frame']<=2147483647):
+                    and type(value.get('frame')) is int and 0<=value['frame']<=2147483647
+                    and (not self.effect_progress or value['stage']!='ready' or _effect_frame_matches(value,seq))):
                     self.progress_serial=value['serial']
                     self.progress_value={k:value[k] for k in ('stage','done','total','frame','serial')}
             except (OSError,ValueError,TypeError):pass

@@ -8,6 +8,11 @@ import time
 from .paths import resource_root,runtime_dir
 
 
+class PolicyReadTimeout(TimeoutError):
+    """Only a live focus policy's read-only status query exceeded its budget."""
+    winerror=1460
+
+
 def _context_library(cache, content):
     """Bound hook module paths across upgrades, including a live PS update."""
     from .filter_install import plain_path
@@ -215,11 +220,19 @@ class NativeImeContext:
         value['ime']=window
         return value
 
-    def read(self,sample):
+    def read(self,sample,*,monitor=False):
         value=self.bind_shortcuts(sample)
         window=value['ime']
         if not window:return value
-        status=self.command(window,1,sample['focus'])
+        if monitor:
+            # Leave time for the next first-key observation (200 ms window).
+            # Attachment, policy changes and lease recovery keep their own budgets.
+            try:status=self.command(window,1,sample['focus'],timeout=100)
+            except Exception as error:
+                if getattr(error,'winerror',None)!=1460:raise
+                raise PolicyReadTimeout('PS 输入状态只读查询超时') from error
+        else:
+            status=self.command(window,1,sample['focus'])
         if not status&1 or status&8:raise RuntimeError('PS输入上下文恢复待核对')
         tick=self.user.GetPropW(window,'PhotoshopMenu.InputContext.PolicyTick.v1') or 0
         if status>>32&1 or status>>36&1:

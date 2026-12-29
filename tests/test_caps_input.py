@@ -161,6 +161,85 @@ class CapsInputTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as folder:
    d=self.ready(folder);self.result(folder,menu_request_id='previous');d._finish_menu_context();d._menu_message.assert_not_called()
    self.result(folder);d._finish_menu_context();self.assertEqual(d.menu_layer_context['layer_ids'],[3]);self.assertFalse(d.color_editor_active);self.assertIsNone(d.menu_context_pending)
+ def test_menu_result_replaced_during_read_cannot_enable_previous_selection(self):
+  with tempfile.TemporaryDirectory() as folder:
+   d=self.ready(folder);self.result(folder)
+   read=Path.read_text
+   def replaced(path,*args,**kw):
+    old=read(path,*args,**kw)
+    self.result(folder,layer_ids=[4])
+    return old
+   with patch.object(Path,'read_text',replaced):
+    d._finish_menu_context()
+   d._menu_message.assert_not_called();self.assertIsNotNone(d.menu_context_pending)
+   d._finish_menu_context()
+   self.assertEqual(d.menu_layer_context['layer_ids'],[4])
+ def test_menu_result_observed_after_ack_threshold_still_respects_absolute_deadline(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for phase in ('reading','basic','completed'):
+    with self.subTest(phase=phase):
+     d=self.ready(folder);d._send_menu_event=Mock()
+     d.menu_context_pending.update(ack_deadline=102.5,deadline=110,completion_deadline=130)
+     self.result(folder,menu_phase=phase)
+     with patch('backend.desktop.time.monotonic',return_value=103):d._finish_menu_context()
+     if phase=='reading':
+      self.assertTrue(d.menu_context_pending.get('acked'));d._menu_message.assert_not_called()
+     else:
+      self.assertEqual(d.menu_context_delivery['phase'],'applied')
+     d._send_menu_event.assert_not_called()
+   d=self.ready(folder);d._send_menu_event=Mock()
+   d.menu_context_pending.update(ack_deadline=102.5,deadline=110,completion_deadline=130)
+   self.result(folder,menu_phase='completed')
+   with patch('backend.desktop.time.monotonic',return_value=111):d._finish_menu_context()
+   self.assertEqual(d.menu_context_delivery['phase'],'retrying');d._menu_message.assert_not_called()
+ def test_menu_budget_does_not_validate_foreign_or_recopy_applied_basic(self):
+  with tempfile.TemporaryDirectory() as folder:
+   d=self.ready(folder)
+   with patch('backend.layer_context.validate',side_effect=AssertionError('foreign result')):
+    for other in ({'menu_request_id':'old'},{'session':'old'}):
+     self.result(folder,**other);d._finish_menu_context()
+   self.result(folder,menu_phase='basic');d._finish_menu_context()
+   with patch('backend.desktop.copy.deepcopy',side_effect=AssertionError('already applied')):
+    d._finish_menu_context()
+   self.assertEqual(d._menu_message.call_count,1)
+ def test_bad_or_unrelated_menu_result_cannot_satisfy_late_ack(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for invalid in ([],None,{'session':'old'},{'menu_request_id':'old'},{'schema':True},
+                   {'plugin_time_ms':0},{'menu_phase':'bad'},{'layer_ids':[0]}):
+    with self.subTest(invalid=invalid):
+     d=self.ready(folder);d._send_menu_event=Mock()
+     d.menu_context_pending.update(ack_deadline=time.monotonic()-.1,hook_tick_ms=1000)
+     if isinstance(invalid,dict):self.result(folder,**invalid)
+     else:(Path(folder)/'menu-context-result.json').write_text(json.dumps(invalid),'utf-8')
+     d._finish_menu_context()
+     self.assertEqual(d.menu_context_delivery['reason'],'ack-timeout')
+     self.assertEqual(d.menu_context_pending['hook_tick_ms'],1000)
+     self.assertEqual(d.menu_context_pending['attempt'],1);d._menu_message.assert_not_called()
+ def test_data_ready_is_first_accepted_packet_for_this_trigger_only(self):
+  with tempfile.TemporaryDirectory() as folder:
+   d=self.ready(folder);d.hook_event_log=Mock()
+   d.menu_context_pending.update(hook_tick_ms=1000,published_clock=91.0)
+   d._windows_tick=Mock(return_value=1062)
+   self.result(folder,menu_phase='reading');d._finish_menu_context()
+   self.result(folder,menu_phase='basic');d._menu_message.return_value=0;d._finish_menu_context()
+   d.hook_event_log.append.assert_not_called();d._windows_tick.assert_not_called()
+   d._menu_message.return_value=1
+   with patch('backend.desktop.time.perf_counter',return_value=91.041):
+    d._finish_menu_context()
+   self.result(folder,menu_phase='completed');d._finish_menu_context()
+   self.assertEqual(d.menu_context_delivery['data_ready_ms'],62)
+   self.assertEqual(d.menu_context_delivery['after_publish_ms'],41.0)
+   d._windows_tick.assert_called_once()
+   d.hook_event_log.append.assert_called_once_with('menu.data_ready',epoch=7,hook_tick_ms=1000,
+       menu_phase='basic',data_ready_ms=62,after_publish_ms=41.0,attempt=0)
+ def test_menu_timer_failure_never_changes_delivery_or_republishes(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for clock in (Mock(side_effect=OSError()),Mock(return_value=999),Mock(return_value=61000)):
+    d=self.ready(folder);d.hook_event_log=Mock();d._windows_tick=clock
+    d.menu_context_pending.update(hook_tick_ms=1000)
+    self.result(folder);d._finish_menu_context();d._finish_menu_context()
+    self.assertIsNone(d.menu_context_pending);d.hook_event_log.append.assert_not_called()
+    self.assertEqual(d.menu_layer_context['layer_ids'],[3]);self.assertEqual(d._menu_message.call_count,1)
  def test_input_and_new_menu_epoch_reject_delayed_context(self):
   with tempfile.TemporaryDirectory() as folder:
    d=self.ready(folder);self.result(folder);d.panel_context.current['input_focused']=True;d._finish_menu_context();d._menu_message.assert_not_called()

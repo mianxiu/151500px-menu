@@ -804,6 +804,11 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 }
                 {
                     GradientPanel midTest;
+                    for(int i:{0,1,4,5,6,50,94,95,96,99,100})
+                        if(GradientPanel::editMidpoint(i)!=std::clamp(i,5,95))
+                            throw std::runtime_error("Gradient midpoint exceeds Photoshop range");
+                    if(GradientPanel::editMidpoint(24.5)!=25 || GradientPanel::end!=4096)
+                        throw std::runtime_error("Gradient midpoint rounding changed stop extent");
                     auto midPaint=paint;
                     midPaint["stops"][1]["midpoint"]=28;
                     midPaint["opacity_stops"][1]["midpoint"]=74;
@@ -4938,6 +4943,30 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         DimensionMath::adjustItemFaceFromPointer(model.activeRig(),faceTest,midFace+DimensionMath::Vec2{45,-65},true);
         if(!faceTest.customExt)
             throw std::runtime_error("Dashed face guide free-angle mode did not set customExt");
+
+        {
+            DimensionMath::Item fine;
+            fine.p1={10.,15.};fine.p2={110.,15.};fine.rigId=0;fine.offset=-7.5;
+            const auto& ir=model.activeRig();
+            DimensionMath::dragFaceHandle(ir,fine,{0.,-100.},{1.,0.},false,false);
+            if(!fine.customExt || fine.customExtDir.x<.0099 || std::abs(fine.offset-7.5)>1e-8)
+                throw std::runtime_error("Free diamond drag snapped or changed short offset");
+            DimensionMath::dragFaceHandle(ir,fine,{0.,-100.},{1.,0.},true,false);
+            if(fine.customExt || std::abs(fine.offset+7.5)>1e-8)
+                throw std::runtime_error("Explicit perpendicular snap lost side or length");
+            DimensionMath::dragFaceHandle(ir,fine,{0.,-100.},{1.,0.},true,true);
+            if(!fine.customExt || std::abs(fine.customExtDir.x-.001)>1e-8)
+                throw std::runtime_error("Alt precision drag was not continuous");
+            const auto oldAngle=DimensionMath::directionDegrees(fine.customExtDir);
+            DimensionMath::rotateDirectDimension(fine,-.01);
+            if(std::abs(DimensionMath::directionDegrees(fine.p2-fine.p1)+.01)>1e-8 ||
+               std::abs((fine.p2-fine.p1).length()-100.)>1e-8 ||
+               std::abs(DimensionMath::directionDegrees(fine.customExtDir)-oldAngle+.01)>1e-8)
+                throw std::runtime_error("Dimension rotation lost precision or length");
+            const auto oldP2=faceTest.p2;
+            DimensionMath::rotateDirectDimension(faceTest,17.);
+            if((faceTest.p2-oldP2).length()>1e-8)throw std::runtime_error("Bound axis rotated during 2D edit");
+        }
 
         // Perspective box projective cross-ratio verification:
         auto project3d=[](double x,double y,double z)->DimensionMath::Vec2{

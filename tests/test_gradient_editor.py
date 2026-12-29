@@ -289,6 +289,25 @@ class GradientEditorTests(unittest.TestCase):
             with self.assertRaises(ValueError):checked_draft(BASE,value)
         self.assertEqual(checked_draft(BASE,BASE),BASE)
 
+    def test_midpoint_limits_are_independent_of_position_and_opacity(self):
+        for lane in ('stops', 'opacity_stops'):
+            for mid in (0, 1, 4, 5, 6, 94, 95, 96, 99, 100):
+                with self.subTest(lane=lane, midpoint=mid):
+                    draft = deepcopy(BASE)
+                    nodes = draft['fill'][lane]
+                    nodes[1]['midpoint'] = mid
+                    before = deepcopy(draft)
+                    checked = checked_draft(BASE, draft)
+                    before['fill'][lane][1]['midpoint'] = max(5, min(95, mid))
+                    self.assertEqual(checked, before)
+                    self.assertEqual(nodes[1]['midpoint'], mid)
+                    self.assertEqual(checked_draft(checked, checked), checked)
+            for field, value in [('location', -1), ('midpoint', -1), ('midpoint', 101)]:
+                draft = deepcopy(BASE)
+                draft['fill'][lane][0][field] = value
+                with self.assertRaises(ValueError):
+                    checked_draft(BASE, draft)
+
     def test_css_midpoint_uses_right_stop_for_both_tracks(self):
         gradient=import_gradient('linear-gradient(90deg in srgb, black, white)',320,160)
         for key in ('stops','opacity_stops'):

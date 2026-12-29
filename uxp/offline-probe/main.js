@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.331';
+const probeVersion = '0.3.342';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -871,6 +871,7 @@ async function publishHeartbeat(folder,reason,interval=5000,extra={}) {
   // timestamps remain separate. A synchronous host call blocking JS cannot
   // renew this lease; an asynchronous wait says nothing about host completion.
   heartbeatWriting=true;
+  const previewOwner=extra.phase==='preview'?activeExecution:null;
   try {
     await record(folder,'probe-last.json',{...heartbeatValue,...extra,reason,
       ...(sdkChallenge?{sdk_wake:sdkChallenge,sdk_signals:sdkSignals}:{}),
@@ -880,7 +881,9 @@ async function publishHeartbeat(folder,reason,interval=5000,extra={}) {
       layer_thumbnail_available:false,
       layer_thumbnail_engine:'disabled',
       shape_clipboard_available:labels.paintClipboardAvailable?.()===true});
-    lastHeartbeat=now;
+    // A pulse started in a preview can finish after its terminal receipt.
+    // Preserve the pending refresh in that case, including on a session handoff.
+    lastHeartbeat=previewOwner && previewOwner!==activeExecution?0:now;
   } finally {heartbeatWriting=false;}
 }
 async function refreshMetadata(folder,checkpoint) {
@@ -1094,18 +1097,22 @@ async function probe(reason) {
     let progressSerial=0,progressLast='',progressAt=0,progressFrame=0,progressRestoring=false;
     const gradientFrames=request.operation==='set_label' && request.command==='shape.preview' &&
       !request.paint?.mask && (request.paint?.fill?.kind==='gradient' || request.paint?.stroke?.kind==='gradient');
+    const overlayFrames=gradientFrames && Number.isSafeInteger(request.effect_index) && !request.gradient_view_v1;
+    const combinedReceipt=overlayFrames && request.effect_progress_v1===true && !request.preview_trace;
     const writeProgress=previewWriter(folder,'preview-progress-'+request.id+'.json',gradientFrames);
     function progressStage(name){
       if(name.includes('rollback')){progressRestoring=true;return name.startsWith('verify')?'restore-verify':'restore';}
       if(name==='redraw-native')return progressRestoring?'restore-redraw':'redraw';
-      if(name==='publish-frame')return 'ready';
+      // An overlay may still lose its target while the last stage yields.
+      // Only applied() can announce that frame after the final guards.
+      if(name==='publish-frame')return overlayFrames?null:'ready';
       if(name==='commit-history')return 'commit';
       if(name.startsWith('write'))return 'write';
       if(name.startsWith('verify') || name==='validate-frame')return progressRestoring?'restore-verify':'verify';
       if(name==='capture-target' || name==='enter-modal')return 'prepare';
       return null;
     }
-    async function previewProgress(stage,done=0,total=0,frame){
+    async function previewProgress(stage,done=0,total=0,frame,receipt=null){
       if(Number.isSafeInteger(frame))progressFrame=frame;
       if(progressRestoring && stage==='verify')stage='restore-verify';
       if(progressRestoring && stage==='redraw')stage='restore-redraw';
@@ -1122,8 +1129,16 @@ async function probe(reason) {
          ['verify','write','redraw'].includes(stage))return;
       if(key===progressLast && now-progressAt<100 && done!==total)return;
       progressLast=key;progressAt=now;
-      try{await writeProgress({id:request.id,session,token,
-        serial:++progressSerial,stage,done,total,frame:progressFrame});}catch(_){}
+      const progress={id:request.id,session,token,serial:++progressSerial,stage,done,total,frame:progressFrame};
+      if(receipt){
+        // This write is the frame receipt, not optional display feedback.
+        // Preserve its failure so the owning transaction can roll back.
+        const {seq,updates,max_write_ms,redraw_completed,redraw_method,redraw_ms,frame_timing}=receipt;
+        await writeProgress({...progress,phase:'preview',seq,updates,max_write_ms,
+          redraw_completed,redraw_method,redraw_ms,frame_timing,plugin_time_ms:now});
+      }else{
+        try{await writeProgress(progress);}catch(_){}
+      }
     }
     let smartPasteOptions=null,smartPasteStarted=false,knownStylePaste=false;
     try {
@@ -1327,6 +1342,9 @@ async function probe(reason) {
         });
       }else if (request.operation === 'set_label' && !['shape.legacy.preview','text.object'].includes(request.command)) {
         const readFrame=previewReader(folder,'mask-preview-'+request.id+'.json',gradientFrames);
+        // Scope the decoded control to this request. Always read the current
+        // file: a renewed lease or cancellation can reuse a sequence number.
+        let lastRaw=null,lastPacket=null,pulseStarted=0;
         const writeFrame=previewWriter(folder,'mask-preview-status-'+request.id+'.json',gradientFrames);
         response.result = await labels.setLabel(request,
         (request.command==='shape.preview'||request.command==='layer.frame'&&request.frame_preview===true)?{
@@ -1337,19 +1355,38 @@ async function probe(reason) {
           reportEffectWriteMismatch:diagnostic=>{response.effect_write_diagnostic=diagnostic;},
           progress:previewProgress,
           read:boundedPreviewRead(async()=>{
-            if(Date.now()-lastHeartbeat>=1000)await publishHeartbeat(folder,'mask-preview',1000,{phase:'preview'});
+            const now=Date.now();
+            if(now-lastHeartbeat>=1000){
+              if(!combinedReceipt)await publishHeartbeat(folder,'mask-preview',1000,{phase:'preview'});
+              else if(!heartbeatWriting && (now<pulseStarted || now-pulseStarted>=1000)){
+                // Keep the single transport writer independent of the bounded
+                // control read. A blocked heartbeat must not hide cancellation
+                // or be retried at drag speed. Frame and exit writes stay awaited.
+                pulseStarted=now;
+                publishHeartbeat(folder,'mask-preview',1000,{phase:'preview'})
+                  .catch(error=>console.log('Preview pulse unavailable',String(error)));
+              }
+            }
             try {
               const raw=await readFrame();
-              if(raw.length>16384)throw Error('Preview mailbox exceeds limit');
-              return JSON.parse(raw);
+              if(typeof raw!=='string' || raw.length>16384)throw Error('Invalid preview mailbox');
+              if(raw===lastRaw)return lastPacket;
+              const packet=JSON.parse(raw);
+              if(gradientFrames && packet?.phase==='preview'){
+                lastRaw=raw;lastPacket=packet;
+              }
+              return packet;
             } catch(error) {
               // A transient filesystem read cannot renew the preview lease.
               // Expiry rolls back; never restart or replay the operation.
               return null;
             }
           }),
-          applied:value=>writeFrame({
-            id:request.id,session,phase:'preview',...value,plugin_time_ms:Date.now()})
+          applied:async value=>{
+            if(combinedReceipt)return previewProgress('ready',0,0,value.seq,value);
+            await writeFrame({id:request.id,session,phase:'preview',...value,plugin_time_ms:Date.now()});
+            if(overlayFrames)await previewProgress('ready',0,0,value.seq);
+          }
         }:null);
       }
       if (request.operation === 'new_document') response.result = await labels.createDocument(request);

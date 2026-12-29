@@ -16,7 +16,7 @@ KINDS = {
     "hook.renew_failed", "hook.restart", "hook.external_slow", "hook.dropped",
     "hook.slow_callback", "hook.caps_leaked", "hook.caps_restore_sent",
     "hook.integrity_mismatch", "menu.e2e", "menu.stall", "menu.unresponsive",
-    "menu.show_blocked",
+    "menu.show_blocked", "menu.data_ready",
 }
 KEYS = {9: "Tab", 13: "Enter", 20: "CapsLock", 27: "Esc", 113: "F2", 116: "F5"}
 
@@ -94,6 +94,8 @@ def summarize(lines, end_ms, days=7):
                     detail["intervals_over_50ms"][key] += 1
         elif kind == "menu.e2e":
             fields = ("e2e_ms", "setup_ms", "show_ms")
+        elif kind == "menu.data_ready":
+            fields = ("data_ready_ms", "after_publish_ms")
         elif kind == "menu.stall":
             fields = ("total_ms", "pump_ms")
         for key in fields:

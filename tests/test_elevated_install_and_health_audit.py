@@ -278,6 +278,20 @@ class HealthAuditTests(unittest.TestCase):
             for chk in sec['checks']:
                 self.assertEqual(chk['earned'], chk['points'])
 
+    def test_menu_timing_pairs_only_the_same_open_regardless_of_delivery_order(self):
+        status=self._base_status(ps_connected=True)
+        frame=dict(type='menu.e2e',e2e_ms=16,epoch=7,hook_tick_ms=1000,time_ms=200000)
+        data=dict(type='menu.data_ready',data_ready_ms=47,epoch=7,hook_tick_ms=1000,time_ms=200031)
+        def detail(events):
+            status['input_diagnostics']['hook_events']=events
+            sections=health_audit.evaluate_health_audit(status)['sections']
+            return next(s for s in sections if s['id']=='menu')['checks'][-1]['detail']
+        for pair in ([frame,data],[data,frame]):
+            self.assertEqual(detail(pair),'最近首帧提交 16 ms，图层数据就绪 47 ms')
+        for invalid in ({'epoch':6},{'hook_tick_ms':997},{'time_ms':100000},{'data_ready_ms':False}):
+            self.assertEqual(detail([frame,{**data,**invalid}]),'最近首帧提交 16 ms')
+        self.assertEqual(detail([frame,data,dict(type='menu.e2e',e2e_ms=31)]),'最近首帧提交 31 ms')
+
     def test_offline_photoshop_is_honestly_pending_and_offline_all_green(self):
         report = health_audit.evaluate_health_audit(
             self._base_status(ps_connected=False),

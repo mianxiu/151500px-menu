@@ -42,6 +42,18 @@ class ImePolicyTests(unittest.TestCase):
                 context.complete_verification({**observation,**extra})
                 self.assertEqual(bool(context.ready_context()),expected)
 
+    def test_verified_disable_cannot_override_current_editor_or_composition(self):
+        guard=SimpleNamespace(shortcut_context=lambda:{'state':'non-input','root':1,'focus':10,'epoch':4})
+        c=InputMethod(SimpleNamespace(input_focus=guard,settings={'enabled':True}))
+        native={**sample(opened=0),'focus_policy':True,'tsf_disabled':True}
+        for conflict in ({'canvas_text_editing':True},{'canvas_entry_pending':True},
+                         {'canvas_composition':True},{'state':'input'},{'blocked':True}):
+            with self.subTest(conflict=conflict):
+                c.complete_verification(native)
+                self.assertTrue(c.ready_context())
+                c.complete_verification({**native,**conflict})
+                self.assertEqual(c.ready_context(),{})
+
     def test_disable_readback_then_input_restore_without_layout_change(self):
         p=ImePolicy();request=p.step(sample(),7,0)
         self.assertEqual(request['wanted'],0);self.assertIsNone(p.owned)
@@ -184,7 +196,7 @@ class ImeWorkerTests(unittest.TestCase):
         def layouts(count,values):values[0]=0x8040804;values[1]=0x4090409;return 2
         self.user=SimpleNamespace(GetKeyboardLayout=Mock(return_value=0x8040804),GetKeyboardLayoutList=Mock(side_effect=layouts),PostMessageW=Mock(),GetAsyncKeyState=Mock(side_effect=lambda key:0x8000 if held and key==65 else 0),GetTickCount64=Mock(side_effect=lambda:int(time.monotonic()*1000)))
         self.policy_calls=[]
-        native=SimpleNamespace(read=lambda value:{**read(value),'context_nonce':123},send=send,observe_owned=lambda value:{**owned(value),'context_nonce':123},
+        native=SimpleNamespace(read=lambda value,*,monitor=False:{**read(value),'context_nonce':123},send=send,observe_owned=lambda value:{**owned(value),'context_nonce':123},
                                 set_canvas_tool=Mock(return_value=1),canvas_correct=Mock(return_value=1),
                                 canvas_diagnostics=Mock(return_value={'available':True}))
         self.native_mock=native
@@ -521,6 +533,68 @@ class ImeWorkerTests(unittest.TestCase):
         self.c.ime.read=read;self.c.wake.set()
         self.wait(lambda:self.c.report.get('state')=='non-input' and 'native_error_code' not in self.c.report)
         self.assertNotIn('error_type',self.c.report);self.assertEqual(self.posts,[0])
+
+    def test_late_policy_read_failure_cannot_settle_a_new_first_key(self):
+        self.start(policy=True)
+        self.wait(lambda:self.c.focus_policy)
+        self.desktop.input_focus=SimpleNamespace(shortcut_context=lambda:{'state':'non-input','root':1,'focus':10,'epoch':4})
+        original=self.c.ime.read
+        started=threading.Event();release=threading.Event()
+        def read(value,**options):
+            if not started.is_set():
+                started.set()
+                if not release.wait(2):raise AssertionError('read was not released')
+                raise RuntimeError('old read failed')
+            return {**original(value,**options),'focus_policy':True,'ime_open':0,'tsf_disabled':True}
+        self.c.ime.read=read;self.c.wake.set()
+        self.assertTrue(started.wait(2))
+        request={'verify_id':2,'root':1,'hwnd':10,'input_epoch':4,'expires_tick_ms':self.c.tick()+200,'need_ime':True}
+        reply=Mock();self.c.verify(request,reply);release.set()
+        self.wait(lambda:reply.called)
+        reply.assert_called_once_with(request,2)
+        self.assertEqual(self.policy_calls,[True])
+        self.assertEqual(self.posts,[])
+
+    def test_policy_composition_propagates_to_menu_guard_until_fresh_clear(self):
+        self.start(policy=True)
+        self.wait(lambda:self.c.focus_policy)
+        original=self.c.ime.read
+        self.c.ime.read=lambda value,**kw:{**original(value,**kw),'canvas_composition':True}
+        self.c.wake.set();self.wait(lambda:self.c.report.get('composition_busy') is True)
+        self.outside=True;self.c.wake.set();self.wait(lambda:self.c.report.get('state')=='outside')
+        self.assertIs(self.c.report.get('composition_busy'),True)
+        self.outside=False
+        self.c.ime.read=lambda value,**kw:{**original(value,**kw),'canvas_composition':False}
+        self.c.wake.set();self.wait(lambda:self.c.report.get('composition_busy') is False)
+        self.assertEqual(self.policy_calls,[True])
+
+    def test_live_status_timeout_drops_ready_and_recovers_without_rearming(self):
+        from backend.input_context import PolicyReadTimeout
+        self.start(policy=True)
+        self.wait(lambda:self.c.focus_policy)
+        original=self.c.ime.read
+        self.desktop.input_focus=SimpleNamespace(shortcut_context=lambda:{'state':'non-input','root':1,'focus':10,'epoch':4})
+        failed=threading.Event();resumed=threading.Event();release=threading.Event()
+        def read(value,*,monitor=False):
+            if monitor and not failed.is_set():
+                failed.set()
+                raise PolicyReadTimeout()
+            resumed.set()
+            release.wait(2)
+            return {**original(value),'focus_policy':True,'tsf_disabled':True,'ime_open':0}
+        self.c.ime.read=read;self.c.wake.set()
+        try:
+            self.assertTrue(failed.wait(2))
+            self.assertTrue(resumed.wait(1))
+            self.assertEqual(self.c.report['native_error_code'],1460)
+            self.assertEqual(self.c.report['policy_read_timeouts'],1)
+            self.assertEqual(self.c.ready_context(),{})
+            self.assertIsNone(self.c.report['tsf_disabled'])
+        finally:release.set()
+        self.wait(lambda:self.c.ready_context())
+        self.assertNotIn('native_error_code',self.c.report)
+        self.assertEqual(self.policy_calls,[True])
+        self.assertEqual(self.posts,[])
 
     def test_transient_unknown_recovers_in_same_focus_without_activity(self):
         provider=Mock(return_value={'classID':'moveTool','isModal':False})

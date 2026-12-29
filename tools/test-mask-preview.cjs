@@ -4,7 +4,7 @@ const copy=v=>JSON.parse(JSON.stringify(v));
 async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalFields=false,legacyPreview=false,viewFault='',hostVersion,projectAngle){
  const layer={id:30,kind:'solid',parent:null,vectorMaskFeather:0,vectorMaskDensity:100};
  let siblingReads=0,catalogReads=0;
- let fitted=false;
+ let fitted=false,cancelled=false,maskWrites=0;
  const pan={reads:0,writes:[],x:1365.5,y:855};
  const doc={id:12,width:600,height:450,activeLayers:[layer],get layers(){siblingReads++;return [layer];},mode:'rgb',bitsPerChannel:8,resolution:72};
  if(viewFault==='ellipse-fit')Object.assign(doc,{width:1983,height:1736});
@@ -69,7 +69,11 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
     if(viewFault==='rotate-denied')return {_obj:'error'};
     ps.app.currentTool.id=c._target[0]._ref;return {};
   }
-  if(c._obj==='select' && c._target[0]._value==='fitLayersOnScreen'){fitted=true;return {};}
+  if(c._obj==='select' && c._target[0]._value==='fitLayersOnScreen'){
+    fitted=true;
+    if(viewFault==='switch-in-fit')doc.activeLayers=[{...layer,id:31}];
+    return {};
+  }
   if(fitted && c._target?.[0]._property==='zoom')return {zoom:{_unit:'percentUnit',_value:3.91555555555556}};
   if(fitted && c._target?.[0]._property==='viewTransform')return {viewTransform:[600/(viewFault==='badFit'?1176:1175),0,0,450/881,-23,-15]};
   if(viewFault.startsWith('large-')){
@@ -98,6 +102,7 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
   if(c._obj==='set'){
    assert.equal(c._options.dialogOptions,'silent');
    if(c.to._obj==='layer'){
+    maskWrites++;
     assert.equal(Object.keys(c.to).length,2,'Photoshop mask setter only supports one property per descriptor');
     assert.equal(c._target[0]._id,layer.id);assert.equal(c._target[1]._id,doc.id);
     if(c.to.vectorMaskFeather){assert.equal(c.to.vectorMaskFeather._unit,'pixelsUnit');layer.vectorMaskFeather=c.to.vectorMaskFeather._value;}
@@ -130,7 +135,7 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
   }
  });}},core:{executeAsModal:async(fn,options)=>{
   assert.equal(options.interactive,options.commandName==='Menu paint preview'?true:undefined);
-  try {return await fn({isCancelled:false,hostControl:{
+  try {return await fn({get isCancelled(){return cancelled;},hostControl:{
    suspendHistory:async()=>{histories++;saved={fill:copy(fill),stroke:copy(stroke),feather:layer.vectorMaskFeather,density:layer.vectorMaskDensity};return 7;},
    resumeHistory:async(id,commit)=>{resumeCalls++;assert.equal(id,7);if(commit){if(failCommit)throw Error('native commit interrupted');commits++;return;}rollbacks++;
      if(viewFault==='profile')delete doc.colorProfileName;
@@ -156,7 +161,7 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
  const packet=(seq,phase='preview',mask={feather:seq,density:70})=>({id:request.id,session:request.session,token:request.token,
   seq,phase,lease_until_ms:Date.now()+4000,paint:{...copy(paint),mask}});
  const state=()=>({histories,commits,rollbacks,resumeCalls,sets,redraws,siblingReads,catalogReads,mask:{feather:layer.vectorMaskFeather,density:layer.vectorMaskDensity}});
- return {pan,api,request,packet,layer,state,tool:()=>ps.app.currentTool.id,fail:()=>{failRollback=true;},color:()=>fill.color,
+ return {pan,api,request,packet,layer,state,cancel:()=>{cancelled=true;},maskWrites:()=>maskWrites,tool:()=>ps.app.currentTool.id,fail:()=>{failRollback=true;},color:()=>fill.color,
   failCommit:()=>{failCommit=true;},switchTarget:()=>{doc.activeLayers=[{...layer,id:31}];},
   blockRedraw:()=>{let release;redrawBlock=new Promise(resolve=>{release=resolve;});return ()=>{redrawBlock=null;release();};},
   raw:()=>copy({fill,stroke}),external:()=>{fill.color.red=213;},failRedraw:()=>{failRedraw=true;}};
@@ -334,6 +339,16 @@ async function main(){
   if(end==='cancel'){assert.equal(result.rollback_verified,true);assert.deepEqual(f.raw(),original);}
   else{assert.equal(result.verified,true);assert.equal(f.raw().fill.color.grain,99);}
  }
+ {const f=await fixture(false,true,false,false,true,'switch-in-fit'),original=f.raw();
+  const next=f.packet(1,'preview',f.request.paint.mask);
+  next.paint.fill.stops[0].rgb=[90,80,70];
+  next.navigation={serial:1,gesture:1,dx:0,dy:0,w:2526,h:1872,fit:true,dpi:2,end:true,zoom:false};
+  await assert.rejects(f.api.setLabel({...f.request,gradient_view_v1:true},{
+    gradientView:true,read:async()=>next
+  }),error=>error.resultUnknown===true && /target changed/i.test(error.message));
+  assert.equal(f.state().sets,0);assert.equal(f.state().redraws,0);
+  assert.equal(f.state().rollbacks,1);assert.deepEqual(f.raw(),original);count++;
+ }
  for(const fault of ['','old','target','missing','drift','zoom','pulse','fit','badFit']){
   const preflight=['old','target','missing'].includes(fault);
   const f=await fixture(false,true,false,false,true,fault),original=f.raw();
@@ -391,6 +406,15 @@ async function main(){
   assert.equal(f.state().resumeCalls,1);assert.equal(f.state().rollbacks,0);count++;
  }
 
+ for(const [stage,cancel] of [['write-mask',false],['write-mask',true],['write-color',true]]){
+  const f=await fixture(),frames=[f.packet(1),f.packet(2,'cancel')];
+  if(stage==='write-color')frames[0].paint.fill.rgb=[99,88,77];
+  await assert.rejects(f.api.setLabel(f.request,{read:async()=>frames.shift(),stage:async value=>{
+    if(value===stage)cancel?f.cancel():f.switchTarget();
+  }}),error=>cancel?/cancelled preview/i.test(error.message):error.resultUnknown===true && /target changed/i.test(error.message));
+  assert.equal(f.maskWrites(),0);assert.equal(f.state().sets,0);
+  assert.equal(f.state().rollbacks,1);assert.equal(f.state().commits,0);count++;
+ }
  {const f=await fixture(),p=f.packet(1);p.paint.fill.rgb=[99,88,77];
   await assert.rejects(f.api.setLabel(f.request,{read:async()=>p,stage:async value=>{
    if(value==='write-color')f.switchTarget();

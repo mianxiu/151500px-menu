@@ -124,6 +124,14 @@ def checked_draft(base, draft):
                     any(name not in paint or any('midpoint' not in stop for stop in paint[name])
                         for name in ('stops', 'opacity_stops'))):
                 raise ValueError('渐变草稿缺少轨道或属性')
+            # Legacy drafts allowed a midpoint anywhere in 0..100. Photoshop
+            # stores 5..95 for both tracks. Only normalize edits on the validated
+            # copy, never the observed layer or an untouched channel.
+            for lane in ('stops', 'opacity_stops'):
+                if paint[lane] != original[lane]:
+                    for stop in paint[lane]:
+                        if stop['midpoint'] < 5 or stop['midpoint'] > 95:
+                            stop['midpoint'] = max(5, min(95, stop['midpoint']))
             channel = original['stops'][0].get('native', {}).get('model')
             if any(stop.get('native', {}).get('model') != channel for stop in paint['stops']):
                 raise ValueError('渐变编辑保持原生颜色通道')

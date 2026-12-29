@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock,patch
-from backend.input_context import NativeImeContext, _context_library
+from backend.input_context import NativeImeContext, PolicyReadTimeout, _context_library
 
 
 class NativeContextTransportTests(unittest.TestCase):
@@ -198,6 +198,27 @@ class NativeContextTransportTests(unittest.TestCase):
         self.assertEqual(result['ime_open'],0);self.assertTrue(result['native_events'])
         self.assertTrue(result['tsf_disabled']);self.assertEqual(result['context_revision'],123)
         value.command.assert_called_once_with(7,1,2)
+
+    def test_live_policy_read_has_separate_budget_and_preserves_composition(self):
+        value=self.context();value.control=Mock(return_value=7)
+        sample={'root':1,'identity':[1,2,'created',3],'focus':2,'state':'unknown'}
+        value.command.return_value=1|0x100|(1<<35)
+        self.assertTrue(value.read(sample,monitor=True)['canvas_composition'])
+        value.command.assert_called_once_with(7,1,2,timeout=100)
+        value.command.reset_mock()
+        error=OSError('timeout');error.winerror=1460
+        value.command.side_effect=error
+        with self.assertRaises(PolicyReadTimeout) as failed:value.read(sample,monitor=True)
+        self.assertEqual(failed.exception.winerror,1460)
+        self.assertIs(failed.exception.__cause__,error)
+        value.command.assert_called_once_with(7,1,2,timeout=100)
+        with self.assertRaises(OSError) as cold:value.read(sample)
+        self.assertIs(cold.exception,error)
+        value.command.assert_called_with(7,1,2)
+        value.control.side_effect=error
+        with self.assertRaises(OSError) as attach:value.read(sample,monitor=True)
+        self.assertIs(attach.exception,error)
+        self.assertEqual(value.command.call_count,2)
 
     def test_frame_endpoint_binding_is_confirmed_once_and_rebound_after_restart(self):
         value=self.context();value.control=Mock(return_value=7);value.frame_host=lambda:77;value.frame_bindings={}

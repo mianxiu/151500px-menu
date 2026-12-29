@@ -595,6 +595,7 @@ class UxpTransport:
                         version(heartbeat.get('probe_version'))<(0,3,236) or
                         payload.get('target',{}).get('session')!=heartbeat.get('session')):
                     raise RuntimeError('多条渐变叠加需要同一会话的 UXP 0.3.236 或更高版本')
+                redraw_effect=False
                 if 'effect_index' in payload:
                     redraw_effect=(payload.get('gradient_view_v1') is not True and
                                    UxpCapabilities.from_heartbeat(heartbeat).redraw_document and
@@ -676,7 +677,18 @@ class UxpTransport:
                     input_path=folder/('text-object-input-'+identity+'.json')
                 if payload.get('command') in ('gradient.effect','shape.paint','shape.preview','shape.legacy.preview'):
                     from .mask_preview import overlay_bytes
+                    request.pop('effect_progress_v1',None)
+                    # A modern overlay has no view/navigation consumer for the
+                    # separate frame file. Negotiate against the live session,
+                    # without displacing a paint that fits the original limit.
+                    if (redraw_effect and operation=='set_label' and payload.get('command')=='shape.preview'
+                            and preview is not None and not request.get('preview_trace')
+                            and version(heartbeat.get('probe_version'))>=(0,3,339)
+                            and payload.get('target',{}).get('session')==heartbeat.get('session')):
+                        request['effect_progress_v1']=True
                     encoded=overlay_bytes(request)
+                    if len(encoded)>16384 and request.pop('effect_progress_v1',False):
+                        encoded=overlay_bytes(request)
                 else:
                     encoded=json.dumps(request,ensure_ascii=False).encode('utf-8')
                 limit=16384 if (operation=='set_label' and payload.get('command')=='gradient.pasteLayers' and
