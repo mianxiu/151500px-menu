@@ -161,6 +161,29 @@ class CapsInputTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as folder:
    d=self.ready(folder);self.result(folder,menu_request_id='previous');d._finish_menu_context();d._menu_message.assert_not_called()
    self.result(folder);d._finish_menu_context();self.assertEqual(d.menu_layer_context['layer_ids'],[3]);self.assertFalse(d.color_editor_active);self.assertIsNone(d.menu_context_pending)
+ def test_first_verified_selection_wakes_status_only_for_host_without_document(self):
+  with tempfile.TemporaryDirectory() as folder:
+   d=self.ready(folder);d.status_changed=Mock()
+   d.process=SimpleNamespace(poll=lambda:None,stdin=Mock())
+   def status(name):
+    d.event({'type':'status','data':{'photoshop':{'connected':True,'document':name}}})
+   status(None)
+   self.result(folder,menu_request_id='stale');d._finish_menu_context()
+   d.status_changed.assert_not_called()
+   self.result(folder,menu_phase='basic');d._finish_menu_context()
+   d.status_changed.assert_called_once_with()
+   self.result(folder);d._finish_menu_context()
+   d.status_changed.assert_called_once_with()
+   self.assertIsNone(d.menu_document_host)
+   for case in ('warm','new-host','closed-doc','rejected'):
+    d.status_changed.reset_mock()
+    status('ready.psd')
+    if case=='new-host':d.process=SimpleNamespace(poll=lambda:None,stdin=Mock())
+    if case in ('closed-doc','rejected'):status(None)
+    if case=='rejected':d._menu_message.return_value=0
+    d.menu_context_pending=dict(self.ready(folder).menu_context_pending)
+    self.result(folder);d._finish_menu_context()
+    self.assertEqual(d.status_changed.call_count,int(case in ('new-host','closed-doc')),case)
  def test_menu_result_replaced_during_read_cannot_enable_previous_selection(self):
   with tempfile.TemporaryDirectory() as folder:
    d=self.ready(folder);self.result(folder)
@@ -215,6 +238,222 @@ class CapsInputTests(unittest.TestCase):
      self.assertEqual(d.menu_context_delivery['reason'],'ack-timeout')
      self.assertEqual(d.menu_context_pending['hook_tick_ms'],1000)
      self.assertEqual(d.menu_context_pending['attempt'],1);d._menu_message.assert_not_called()
+ def test_completed_invalid_menu_result_never_waits_for_acked_completion_or_reenables_the_old_target(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for invalid in ({'plugin_time_ms':time.time()*1000+30000},{'plugin_time_ms':0},{'layer_ids':[0]}):
+    with self.subTest(invalid=invalid):
+     d=self.ready(folder);d._send_menu_event=Mock();d.menu_context_canceller=Mock()
+     old=d.menu_context_active=d.menu_context_pending
+     old.update(ack_deadline=time.monotonic()+2,hook_tick_ms=1000,completion_deadline=time.monotonic()+30)
+     self.result(folder,menu_phase='reading');d._finish_menu_context()
+     self.assertTrue(old['acked'])
+     self.result(folder,menu_phase='completed',**invalid);d._finish_menu_context()
+     self.assertEqual(d.menu_context_delivery.get('reason'),'invalid-result')
+     d._menu_message.assert_not_called()
+     d._cancel_closed_menu_context();d.menu_context_canceller.assert_called_once_with(old)
+     d.menu_context_requester=Mock(return_value={**old,'id':'next','acked':False})
+     d.menu_context_pending['not_before']=0
+     d._publish_menu_context();d._finish_menu_context()
+     self.assertEqual(d.menu_context_pending['attempt'],1)
+     d._menu_message.assert_not_called()
+     self.result(folder,menu_request_id='next',layer_ids=[8]);d._finish_menu_context()
+     self.assertEqual(d.menu_layer_context['layer_ids'],[8])
+     self.assertEqual(d.menu_context_delivery['phase'],'applied')
+ def test_invalid_final_menu_result_retries_only_once_on_ordinary_pending_read(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for state in ('exhausted','partial','accepted','input','panel','foreground','clipboard','hover_return','busy_wake','text_target','stopped'):
+    with self.subTest(state=state):
+     d=self.ready(folder);d._send_menu_event=Mock()
+     r=d.menu_context_pending
+     r.update(ack_deadline=time.monotonic()+2,hook_tick_ms=1000,acked=True)
+     if state=='exhausted':r['attempt']=1
+     if state=='accepted':r['applied_phase']='basic'
+     if state=='input':d.panel_context.current['input_focused']=True
+     if state=='panel':d.panel_context.current['kind']='canvas'
+     if state=='foreground':d._scope.return_value=False
+     if state=='clipboard':d.clipboard_epoch=7
+     if state=='stopped':d.stop.set()
+     if state in ('hover_return','busy_wake','text_target'):r[state]=True
+     self.result(folder,menu_phase='basic' if state=='partial' else 'completed',plugin_time_ms=0)
+     d._finish_menu_context();d._finish_menu_context()
+     d._menu_message.assert_not_called()
+     if state=='exhausted':
+      self.assertIsNone(d.menu_context_pending);self.assertEqual(d.menu_context_delivery['phase'],'error')
+      d._send_menu_event.assert_called_once()
+     else:
+      self.assertIs(d.menu_context_pending,r);d._send_menu_event.assert_not_called()
+ def test_closed_menu_only_reports_its_last_observed_read_stage_once(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for stage in ('published','reading','foreground','rejected','accepted'):
+    with self.subTest(stage=stage):
+     d=self.ready(folder);d.hook_event_log=Mock();d.menu_context_canceller=Mock()
+     d._windows_tick=Mock(return_value=150)
+     r=d.menu_context_active=d.menu_context_pending
+     r.update(hook_tick_ms=100,published_clock=time.perf_counter())
+     if stage!='published':
+      self.result(folder,menu_phase='reading');d._finish_menu_context()
+     if stage in ('foreground','rejected','accepted'):
+      d._scope.return_value=stage!='foreground'
+      d._menu_message.return_value=int(stage=='accepted')
+      self.result(folder,menu_phase='completed');d._finish_menu_context()
+     d.visible=False
+     d._cancel_closed_menu_context();d._cancel_closed_menu_context()
+     d.menu_context_canceller.assert_called_once_with(r)
+     d.hook_event_log.append.assert_called_once()
+     call=d.hook_event_log.append.call_args
+     if stage=='accepted':
+      self.assertEqual(call.args,('menu.data_ready',))
+     else:
+      self.assertEqual(call.args,('menu.closed_pending',))
+      self.assertEqual(call.kwargs,dict(epoch=7,hook_tick_ms=100,read_stage=stage))
+ def test_no_closed_pending_event_for_a_retry_of_the_same_menu(self):
+  with tempfile.TemporaryDirectory() as folder:
+   d=self.ready(folder);d.hook_event_log=Mock();d.menu_context_canceller=Mock()
+   r=d.menu_context_active=d.menu_context_pending
+   r.update(hook_tick_ms=100)
+   d.menu_context_pending=dict(epoch=7,unpublished=True,hook_tick_ms=100)
+   d._cancel_closed_menu_context()
+   d.menu_context_canceller.assert_called_once_with(r)
+   d.hook_event_log.append.assert_not_called()
+ def test_first_menu_packet_is_delivered_before_background_cache_read(self):
+  with tempfile.TemporaryDirectory() as folder:
+   d=self.ready(folder)
+   d.menu_context_active=d.menu_context_pending
+   d.menu_context_pending.update(hook_tick_ms=111,published_at=time.monotonic())
+   d.hook_event_log=Mock();d._windows_tick=Mock(return_value=180)
+   d.layer_wake=Mock();d._observe_text_thumbnail=Mock();d._send_menu_event=Mock()
+   self.result(folder,menu_phase='reading')
+   order=[]
+   d._menu_packet=Mock(side_effect=lambda *a:order.append('applied') or True)
+   d.layer_context_provider=Mock(side_effect=lambda:order.append('background') or {})
+   def wake(delay):
+    if not order:
+     order.append('watch')
+     self.result(folder,menu_phase='basic')
+    else:d.stop.set()
+   d.layer_wake.wait.side_effect=wake
+   with patch('backend.desktop.time.monotonic',return_value=d.menu_context_pending['published_at']):
+    d._monitor_layer_context()
+   self.assertEqual(order,['watch','applied','background'])
+   self.assertEqual(d.layer_wake.follow.call_args_list[0].args,(Path(folder),'menu-context-result.json'))
+   self.assertEqual(d.menu_context_pending['applied_phase'],'basic')
+   d._menu_packet.assert_called_once()
+ def test_menu_priority_ends_on_timeout_preemption_or_other_active_reads(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for fields,desktop in (({'published_at':9.85},{}),({'applied_phase':'basic'},{}),
+                         ({'resume':True},{}),({'hook_tick_ms':0},{}),
+                         ({},{'visible':False}),({},{'menu_epoch':8}),({},{'clipboard_epoch':7}),
+                         ({},{'layer_move_active':True}),({},{'thumbnail_read':{'id':1}}),
+                         ({},{'menu_context_active':None})):
+    with self.subTest(fields=fields,desktop=desktop):
+     d=self.ready(folder)
+     d.menu_context_active=d.menu_context_pending
+     d.menu_context_pending.update({'hook_tick_ms':111,'published_at':10.,'deadline':15.,**fields})
+     d.__dict__.update(desktop)
+     d.layer_wake=Mock()
+     with patch('backend.desktop.time.monotonic',return_value=10.):
+      self.assertFalse(d._poll_priority_menu())
+     d.layer_wake.follow.assert_not_called()
+     d.layer_wake.wait.assert_not_called()
+ def test_priority_watcher_checks_ready_result_before_waiting_and_honors_expiry(self):
+  with tempfile.TemporaryDirectory() as folder:
+   d=self.ready(folder);d.layer_wake=Mock()
+   d.menu_context_active=d.menu_context_pending
+   d.menu_context_pending.update(hook_tick_ms=111,published_at=10.,deadline=10.01)
+   d._windows_tick=Mock(return_value=180);d.hook_event_log=Mock()
+   with patch('backend.desktop.time.monotonic',return_value=10.):
+    self.assertTrue(d._poll_priority_menu())
+    self.assertAlmostEqual(d.layer_wake.wait.call_args.args[0],.01)
+    d.layer_wake.wait.reset_mock()
+    d.layer_wake.follow.side_effect=lambda *a:self.result(folder,menu_phase='completed')
+    self.assertFalse(d._poll_priority_menu())
+    d.layer_wake.wait.assert_not_called()
+    self.assertIsNone(d.menu_context_pending)
+   d._menu_message.assert_called_once()
+ def test_menu_file_timing_uses_verified_version_and_rejects_clock_skew(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for delta,expected in ((32,True),(-15,False),(180,False)):
+    d=self.ready(folder);d.hook_event_log=Mock();d._windows_tick=Mock(return_value=210)
+    d.menu_context_pending.update(hook_tick_ms=110)
+    now=int(time.time()*1000)
+    self.result(folder,plugin_time_ms=now)
+    import os
+    ns=(now+delta)*1_000_000
+    os.utime(Path(folder)/'menu-context-result.json',ns=(ns,ns))
+    with patch('backend.desktop.time.time_ns',return_value=(now+83)*1_000_000):
+     d._finish_menu_context()
+    timing=d.hook_event_log.append.call_args.kwargs
+    self.assertEqual(timing['data_ready_ms'],100)
+    self.assertEqual(timing.get('selection_to_file_ms'),32 if expected else None)
+    self.assertEqual(timing.get('file_to_poll_ms'),51 if expected else None)
+ def test_unchanged_read_marker_skips_delivery_lock_but_respects_deadline(self):
+  with tempfile.TemporaryDirectory() as folder:
+   d=self.ready(folder);d._send_menu_event=Mock()
+   self.result(folder,menu_phase='reading');d._finish_menu_context()
+   pending=d.menu_context_pending
+   self.assertTrue(pending['acked'])
+   with patch.object(d,'_apply_menu_context',wraps=d._apply_menu_context) as apply:
+    for _ in range(8):d._finish_menu_context()
+    apply.assert_not_called()
+    pending['deadline']=time.monotonic()-.1
+    d._finish_menu_context()
+    apply.assert_called_once()
+   self.assertIsNone(d.menu_context_pending);d._menu_message.assert_not_called()
+   self.assertEqual(d.menu_context_delivery['phase'],'expired')
+ def test_cached_read_marker_must_still_release_closed_or_reopened_menu(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for change in ({'visible':False},{'menu_epoch':8}):
+    d=self.ready(folder)
+    self.result(folder,menu_phase='reading');d._finish_menu_context()
+    d.__dict__.update(change);d._finish_menu_context()
+    self.assertIsNone(d.menu_context_pending)
+    self.assertEqual(d.menu_context_delivery['phase'],'closed')
+    d._menu_message.assert_not_called()
+ def test_menu_path_telemetry_only_accepts_bounded_integers(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for checks,paths,valid in [(10,5,True),(0,0,True),(21,60000,False),(-1,-1,False),(False,True,False)]:
+    d=self.ready(folder);d.hook_event_log=Mock();d._windows_tick=Mock(return_value=210)
+    d.menu_context_pending.update(hook_tick_ms=110)
+    self.result(folder,timings_ms={'selection_ms':20,'checkpoint_ms':checks,'menu_path_reads':paths})
+    d._finish_menu_context()
+    fields=d.hook_event_log.append.call_args.kwargs
+    self.assertEqual(fields.get('checkpoint_ms'),checks if valid else None)
+    self.assertEqual(fields.get('menu_path_reads'),paths if valid else None)
+ def test_menu_check_parts_must_add_up_and_exclude_the_acceptance_write(self):
+  parts=dict(heartbeat_ms=0,request_ms=4,cancel_ms=6,command_ms=3)
+  with tempfile.TemporaryDirectory() as folder:
+   for override in ({},{'request_ms':None},{'heartbeat_ms':False},{'cancel_ms':5},
+                    {'command_ms':-1,'request_ms':8},{'reading_ack_ms':8},{'reading_ack_ms':True}):
+    with self.subTest(override=override):
+     d=self.ready(folder);d.hook_event_log=Mock();d._windows_tick=Mock(return_value=210)
+     d.menu_context_pending.update(hook_tick_ms=110)
+     self.result(folder,timings_ms={'selection_ms':20,'checkpoint_ms':13,'reading_ack_ms':7,**parts,**override})
+     d._finish_menu_context()
+     fields=d.hook_event_log.append.call_args.kwargs
+     self.assertEqual(fields['checkpoint_ms'],13)
+     self.assertEqual({k:fields[k] for k in parts if k in fields},{} if parts.keys() & override.keys() else parts)
+     self.assertEqual(fields.get('reading_ack_ms'),None if 'reading_ack_ms' in override else 7)
+ def test_first_delivery_only_logs_valid_plugin_and_backend_timings(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for plugin in (0,117,True,-1,60000,{'private':'secret'},None):
+    with self.subTest(plugin=plugin):
+     d=self.ready(folder);d.hook_event_log=Mock();d._windows_tick=Mock(return_value=1219)
+     d.menu_context_pending.update(hook_tick_ms=1000,published_clock=70.0)
+     self.result(folder,menu_phase='reading');d._finish_menu_context()
+     self.result(folder,menu_phase='basic',timings_ms={'selection_ms':plugin,'raw':'secret'})
+     with patch('backend.desktop.time.perf_counter',return_value=70.201), \
+       patch('backend.desktop.time.perf_counter_ns',side_effect=(70_199_700_000,70_201_000_000)):
+      d._finish_menu_context()
+     self.result(folder,menu_phase='completed',timings_ms={'selection_ms':200})
+     d._finish_menu_context()
+     d.hook_event_log.append.assert_called_once()
+     fields=d.hook_event_log.append.call_args.kwargs
+     self.assertEqual(fields['after_publish_ms'],201.)
+     self.assertEqual(fields['packet_apply_ms'],1.3)
+     self.assertGreaterEqual(fields['selection_age_ms'],0)
+     if type(plugin) is int and 0<=plugin<60000:self.assertEqual(fields['plugin_selection_ms'],plugin)
+     else:self.assertNotIn('plugin_selection_ms',fields)
+     self.assertNotIn('secret',str(fields))
  def test_data_ready_is_first_accepted_packet_for_this_trigger_only(self):
   with tempfile.TemporaryDirectory() as folder:
    d=self.ready(folder);d.hook_event_log=Mock()
@@ -224,14 +463,16 @@ class CapsInputTests(unittest.TestCase):
    self.result(folder,menu_phase='basic');d._menu_message.return_value=0;d._finish_menu_context()
    d.hook_event_log.append.assert_not_called();d._windows_tick.assert_not_called()
    d._menu_message.return_value=1
-   with patch('backend.desktop.time.perf_counter',return_value=91.041):
+   with patch('backend.desktop.time.perf_counter',return_value=91.041),patch('backend.desktop.time.time_ns',side_effect=OSError):
     d._finish_menu_context()
    self.result(folder,menu_phase='completed');d._finish_menu_context()
    self.assertEqual(d.menu_context_delivery['data_ready_ms'],62)
    self.assertEqual(d.menu_context_delivery['after_publish_ms'],41.0)
    d._windows_tick.assert_called_once()
+   from unittest.mock import ANY
    d.hook_event_log.append.assert_called_once_with('menu.data_ready',epoch=7,hook_tick_ms=1000,
-       menu_phase='basic',data_ready_ms=62,after_publish_ms=41.0,attempt=0)
+       menu_phase='basic',data_ready_ms=62,after_publish_ms=41.0,attempt=0,
+       packet_apply_ms=ANY,selection_age_ms=ANY)
  def test_menu_timer_failure_never_changes_delivery_or_republishes(self):
   with tempfile.TemporaryDirectory() as folder:
    for clock in (Mock(side_effect=OSError()),Mock(return_value=999),Mock(return_value=61000)):

@@ -5,10 +5,22 @@ if ($env:COMPUTERNAME -ne 'PS-QA-22') { throw 'Unexpected guest' }
 if (-not $ExpectedPid -and (Get-ScheduledTask | Where-Object {
     $_.TaskName -like 'PSQA-*' -and $_.State -in 'Queued','Running'
 })) { throw 'Active guest task. Keeping the running build.' }
-$running = @(Get-Process '151500px-menu' -ErrorAction SilentlyContinue)
-if (-not $running.Count -and -not $ExpectedPid) { return }
 $exe = 'C:\PS-QA\app\151500px-menu\151500px-menu.exe'
-if ($running | Where-Object { $_.SessionId -ne 1 -or $_.Path -ne $exe }) { throw 'Unexpected guest backend path or session' }
+function Get-GuestBackendProcesses([int]$serviceId, [string]$expectedPath) {
+    if ($serviceId) {
+        # Right after Photoshop exits its MenuHost can disappear between
+        # enumeration and Path lookup. Settle before taking the snapshot.
+        $service = Get-Process -Id $serviceId -ErrorAction Stop
+        if ($service.SessionId -ne 1 -or $service.Path -ne $expectedPath) { throw 'Unexpected guest backend path or session' }
+        Start-Sleep -Seconds 5
+        if ($service.HasExited) { throw 'Service exited during cleanup' }
+    }
+    $snapshot = @(Get-Process '151500px-menu' -ErrorAction SilentlyContinue)
+    if ($snapshot | Where-Object { $_.SessionId -ne 1 -or $_.Path -ne $expectedPath }) { throw 'Unexpected guest backend path or session' }
+    return $snapshot
+}
+$running = @(Get-GuestBackendProcesses $ExpectedPid $exe)
+if (-not $running.Count -and -not $ExpectedPid) { return }
 $baseUrl = 'http://127.0.0.1:15151'
 function Get-Api([string]$ep) { return Invoke-RestMethod -Uri "$baseUrl/api/$ep" -TimeoutSec 4 }
 $health = Get-Api 'health'
@@ -19,7 +31,7 @@ $backend = Get-Process -Id $health.pid
 function Stop-IdleBackend {
     # On Photoshop exit the backend may still be checking its optional components.
     # Wait for idle and require the specific WebSocket response as well as exit.
-    Start-Sleep -Seconds 5
+    if (-not $ExpectedPid) { Start-Sleep -Seconds 5 }
     $healthNow = Get-Api 'health'
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {

@@ -1002,7 +1002,9 @@ async function main() {
     }else row.AGMStrokeStyleInfo={strokeEnabled:true,strokeStyleContent:row.adjustment[0]};
     row.adjustment=[{...clone(fx.gradientFill),_obj:'gradientLayer'}];
     row.adjustment[0].offset.vertical=unit('percentUnit',0);
+    row.adjustment[0].angle=unit('angleUnit',270);
     const shape=await f.labels.observeShape(context,true,{patterns:[]},null,true);
+    assert.equal(shape.fill.options.angle,270);
     assert.equal(await f.labels.gradientInvitation(context,shape),'split');
     delete fx.gradientFill;
     assert.equal(await f.labels.gradientInvitation(context,shape),'convert');
@@ -1010,6 +1012,7 @@ async function main() {
     await assert.rejects(f.labels.observeEffectGradient(f.target,true,true,true,'stale'),/改变/);
     const state=await f.labels.observeEffectGradient(f.target,true,true,true,shape.revision);
     assert.equal(state.convert_fill_revision,shape.revision);
+    assert.equal(state.gradient.options.angle,-90);
     assert.equal(state.gradient.stops[0].rgb[0],30);
     assert.deepEqual(f.native(),before);
     f.flags.privateChanged=fail && !plain;f.flags.maskLeft=fail && plain;
@@ -1023,6 +1026,7 @@ async function main() {
       assert.deepEqual(f.events,['suspend','solid','set','commit']);
       assert.equal(row.adjustment[0]._obj,'solidColorLayer');
       assert.equal(row.layerEffects.gradientFillMulti.length,2);
+      assert.deepEqual(row.layerEffects.gradientFillMulti.map(item=>item.angle._value),[-90,-90]);
       assert.deepEqual(row.AGMStrokeStyleInfo,before.AGMStrokeStyleInfo);
       assert.deepEqual(row.layerEffects.dropShadow,before.layerEffects.dropShadow);
       assert.equal(await f.labels.gradientInvitation(context,{...shape,fill:{kind:'solid'}}),'style');
@@ -1106,6 +1110,31 @@ async function main() {
       stack:[{...obs.stack[0],mode:'darkerColor',opacity:62},obs.stack[0]]}});
     assert.equal(f.native().layerEffects.gradientFillMulti.length,2);
     assert.equal(f.native().layerEffects.innerShadowMulti,undefined);
+  }
+  for(const [key,field] of [['bevelEmboss','transferSpec'],['bevelEmboss','mappingShape'],['innerGlow','transferSpec'],
+    ['outerGlow','transferSpec'],['chromeFX','mappingShape']])for(const mode of ['localized','curve','custom','private','changed','disabled']){
+    const f=fixture(),effect=f.native().layerEffects[key]={_obj:key,enabled:true,
+      useShape:true,softness:unit('pixelsUnit',2),[field]:{_obj:'shapeCurveType',name:'线性'}};
+    if(mode==='custom')effect[field].name='Custom';
+    if(mode==='curve')effect[field].curve=[{_obj:'curvePoint',horizontal:0,vertical:0},{_obj:'curvePoint',horizontal:255,vertical:254}];
+    if(mode==='private')effect[field].extra=true;
+    const before=clone(f.native()),obs=await f.labels.observeEffectGradient(f.target,true);
+    f.flags.afterSet=(sent,read)=>{
+      assert.deepEqual(sent[key],before.layerEffects[key]);
+      read[key][field]={_obj:'shapeCurveType',name:'$$$/Contours/Defaults/Linear=Linear'};
+      if(mode==='changed')read[key].softness._value+=.001;
+      if(mode==='disabled')read[key].enabled=false;
+    };
+    const apply=()=>f.write(obs,obs.gradient,{effect_gradient:{revision:obs.revision,gradient:obs.gradient,
+      stack:[obs.stack[0],{...obs.stack[0],mode:'pinLight'}]}});
+    if(mode==='localized'){
+      await apply();
+      assert.equal(f.native().layerEffects.gradientFillMulti.length,2);
+    }else{
+      await assert.rejects(apply,new RegExp('保留样式读回不符（'+key+'）'));
+      assert.deepEqual(f.events,['suspend','set','rollback']);
+      assert.deepEqual(f.native(),before);
+    }
   }
   for(const mode of ['linear','resource','custom','extra','changed','curve']){
     const f=fixture(),shadow=f.native().layerEffects.dropShadow;
@@ -1291,6 +1320,24 @@ async function main() {
       assert.deepEqual(f.native().layerEffects.gradientFillMulti[0],first);
       assert.equal(f.native().layerEffects.gradientFillMulti[1].angle._value,27.01);
       assert.equal(f.events.filter(x=>x==='commit').length,1);
+    }
+  }
+  for(const [angle,stored] of [[359.99,-.01],[-359.99,.01],[270,-90],[-270,90],[181,-179],
+      [-181,179],[180,180],[-180,-180],[360,0],[-360,0]]) {
+    for(const stack of [false,true]){
+      const f=fixture(),state=await f.labels.observeEffectGradient(f.target,stack,stack);
+      const gradient=clone(state.gradient);gradient.options.angle=angle;
+      f.flags.afterSet=(_,actual)=>{
+        for(const item of actual.gradientFillMulti || [actual.gradientFill])
+          item.angle._value=Math.max(-180,Math.min(180,item.angle._value));
+      };
+      const params=stack?{effect_gradient:{revision:state.revision,gradient,
+        stack:[{...state.stack[0],gradient},{...state.stack[0],gradient}]}}:{};
+      await f.write(state,gradient,params);
+      const fx=f.native().layerEffects;
+      for(const item of fx.gradientFillMulti || [fx.gradientFill])
+        assert.ok(Math.abs(item.angle._value-stored)<1e-8);
+      assert.equal(gradient.options.angle,angle);
     }
   }
   for(const [stored,accept] of [[15.009994506835938,true],[15,false]]) {

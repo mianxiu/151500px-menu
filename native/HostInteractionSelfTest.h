@@ -83,6 +83,12 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 for(float span:{4096.f,897.5f}){
                     const float start=span==4096.f?0:1743.25f;
                     GradientPanel::sampleRamp(samples,ramp,alpha,method,start,span,reverse);
+                    if(span==4096.f){
+                        std::array<ImU32,129> offered{};
+                        GradientPanel::offerRamp(offered,Json{{"stops",ramp},{"opacity_stops",alpha},
+                            {"method",method},{"options",{{"reverse",reverse}}}});
+                        if(offered!=samples)throw std::runtime_error("Gradient offer reversed differently from the editor");
+                    }
                     for(int i=0;i<=128;++i){
                         const float pos=start+i*span/128;
                         if(samples[i]!=GradientPanel::rampColor(ramp,alpha,reverse?4096-pos:pos,method))
@@ -180,6 +186,25 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         if(panel.track(1).size()!=3 || std::abs(inserted.at("location").get<int>()-2048)>1 || inserted.at("rgb")!=Json({100,50,25}))
             throw std::runtime_error("A single native timeline click did not insert the sampled color stop");
         const int insertedPosition=inserted.at("location");
+        {
+            const auto saved=panel.draft;
+            const auto selection=panel.selection;
+            for(const int lane:{0,1}){
+                const float y=from.y+(to.y-from.y)*(lane?.875f:.375f);
+                const float right=to.x-menuGradientHandleSize*scale;
+                // No held frame between the press and release. A box over the
+                // last stop must not create a stop at its starting point.
+                panel.selection={};
+                io.AddMousePosEvent(right-40*scale,y);frame();
+                io.AddMouseButtonEvent(0,true);frame();
+                if(panel.gesture!=GradientPanel::box)throw std::runtime_error("Gradient box start missed");
+                io.AddMousePosEvent(right+2*scale,y);io.AddMouseButtonEvent(0,false);frame();
+                if(panel.gesture!=GradientPanel::none || panel.draft!=saved ||
+                   panel.selection[lane]!=GradientPanel::bit(int(panel.track(lane).size())-1) || panel.selection[1-lane])
+                    throw std::runtime_error("Fast gradient box did not use release position");
+            }
+            panel.selection=selection;
+        }
         panel.select(0,0,true,false);const auto prior=panel.paint();const int shift=panel.shift(prior,512);panel.moveBy(prior,shift);
         if(shift!=512 || panel.track(0).at(0).at("location")!=512 || panel.track(1).at(1).at("location")!=insertedPosition+512)
             throw std::runtime_error("Grouped gradient movement lost relative spacing");
@@ -468,6 +493,17 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             stack.dirty=stack.released=false;
             if(!stack.dropOverlay(1,0) || stack.orderedStack()[0]["name"]!="Shade" || stack.overlayPosition()!=0)
                 throw std::runtime_error("Overlay drag lost selection or name");
+            stack.pending=true;stack.phase="preview";
+            stack.draft["fill"]["options"]["angle"]=37;
+            const int firstStyle=stack.overlayIndex,secondStyle=stack.overlayOrder[1];
+            if(!stack.selectStyle(secondStyle) || !stack.dirty || !stack.released || !stack.pending ||
+               stack.orderedStack()[0]["gradient"]["options"]["angle"]!=37 || stack.moveOverlay(-1))
+                throw std::runtime_error("Switch during preview lost the previous drag or enabled reordering");
+            stack.dirty=stack.released=false;
+            if(!stack.selectStyle(firstStyle) || stack.dirty || !stack.pending || stack.draft["fill"]["options"]["angle"]!=37)
+                throw std::runtime_error("Rapid return lost the selected gradient");
+            stack.comparing=true;
+            if(stack.selectStyle(secondStyle))throw std::runtime_error("Switched overlays during comparison");
             Canvas::View orientation;
             orientation.m={.5,0,0,.5,-30,19};
             if(orientation.rotated())throw std::runtime_error("Zoom or pan treated as rotation");
@@ -4140,6 +4176,10 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         offer.invitation="convert";offer.plusBounds={6,6,54,54};
         if(offer.invitationHit({15,15},false,600)!=-1 || offer.invitationHit({15,90},true,700)!=-1 ||
            offer.invitationHit({15,15},true,800)!=2)throw std::runtime_error("Gradient conversion requires a plus click");
+        if(offer.invitationHit({15,90},false,900)!=-1 || offer.invitationHit({15,90},false,1080)!=0 ||
+           offer.invitationHit({15,15},false,1090)!=-1 || offer.invitationHit({15,90},false,1100)!=-1 ||
+           offer.invitationHit({15,90},false,1279)!=-1 || offer.invitationHit({15,90},false,1280)!=0)
+            throw std::runtime_error("Left end of the gradient timeline was blocked by conversion");
         shapeEditor.prepare(shapeFixture);
         shapeEditor.channel=1;shapeEditor.current()["width"]=0.;
         const auto originalFill=shapeEditor.draft.at("fill");
@@ -4369,6 +4409,44 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         };
         Json update{{"epoch",menuEpoch-1},{"flags",flags},{"shape",{{"available",false}}},{"gradient_map",true}};
         if(packet(update) || gradientMapMenuTarget())throw std::runtime_error("A stale layer snapshot exposed Gradient Map");
+        // Exercise the production basic -> completed packet transition. Direct
+        // prepare() tests alone miss flags and the menu's expansion state.
+        {
+            const bool savedDirect=shapeDirectGradient;
+            const auto savedUpdates=testedMaskEvents.size();
+            ShapeColorEditor current;current.prepare(shapeFixture);current.mode(1);
+            auto fill=shapeFixture;fill["fill"]=current.current();fill["gradient_editor"]=true;
+            for(const std::string route:{"convert","batch","split","batch"}){
+                setHoldMode(true);shapeDirectGradient=true;pointer(-1000,-1000);
+                const bool batch=route=="batch";
+                const uint64_t targetFlags=uint64_t(64)|(uint64_t(15)<<8)|(uint64_t(6)<<12)|
+                    (uint64_t(batch?2:1)<<17);
+                Json context{{"epoch",menuEpoch},{"flags",targetFlags},{"shape",{{"available",false}}}};
+                if(!packet(context))throw std::runtime_error("Basic shape packet was rejected");
+                numberFrame(ImGuiKey_None,false);
+                if(shapeEditor.ready() || gradientOffered || !IsRectEmpty(&shapeEditor.maskBounds))
+                    throw std::runtime_error("Basic shape packet retained an old editor");
+                context["shape"]=batch?batchFixture:fill;
+                if(!batch)context["gradient_invitation"]=route;
+                if(!packet(context))throw std::runtime_error("Completed shape packet was rejected");
+                numberFrame(ImGuiKey_None,false);numberFrame(ImGuiKey_None,false);
+                if(!shapeEditor.ready() || IsRectEmpty(&shapeEditor.featherBounds) || IsRectEmpty(&shapeEditor.densityBounds) ||
+                   shapeEditor.batchMask!=batch || shapeEditor.dirty || testedMaskEvents.size()!=savedUpdates)
+                    throw std::runtime_error("Completed packet lost feather or density: "+route);
+                if(batch){
+                    if(!shapeEditor.maskMixed.value("feather",false) || gradientOffered || !gradientInvitation.empty() ||
+                       !IsRectEmpty(&shapeEditor.bounds) || testedActions.size()!=actionCount)
+                        throw std::runtime_error("Mixed masks inherited a gradient entry");
+                }else{
+                    if(!gradientOffered || gradientLaunching || shapePanelOpen || gradientInvitation!=route ||
+                       testedActions.size()!=actionCount+1 || testedActions.back()!="gradient.offer")
+                        throw std::runtime_error("Completed gradient packet lost its direct invitation: "+route);
+                    testedActions.resize(actionCount);
+                }
+            }
+            shapeDirectGradient=savedDirect;setHoldMode(true);
+            std::cout<<"Shape menu packets passed: basic, conversion, mixed feather, split gradient, mixed feather again\n";
+        }
         update["epoch"]=menuEpoch;
         if(!packet(update) || !gradientMapMenuTarget())throw std::runtime_error("A verified Gradient Map snapshot did not enable its entry");
         send("gradient.map.open",Json::object());

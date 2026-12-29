@@ -247,7 +247,7 @@
         // ExtendScript can serialize the host double with 15 significant digits.
         return rounded!==null&&(actual===rounded||actual===Number(rounded.toPrecision(15)));
     }
-    function checkText(actual,wanted,original,edit){
+    function checkText(actual,wanted,original,edit,scaledRender){
         if(actual.textKey!==wanted.textKey)throw Error('Text source content readback mismatch');
         function pairs(value){
             var out=[],rows=value.kerningRange||[],previous=0;
@@ -312,9 +312,24 @@
                 return true;
             }
             if(!supported(a)||!supported(b))return false;
-            if(a._unit===b._unit)return a._value===b._value||matchesSingleReadback(a._value,b._value);
+            if(a._unit===b._unit&&(a._value===b._value||matchesSingleReadback(a._value,b._value)))return true;
+            if(a._unit===b._unit&&a._unit!=='pointsUnit')return false;
             var dpi=source.canvas.resolution;
             if(typeof dpi!=='number'||!isFinite(dpi)||dpi<=0)return false;
+            // PS may store a single-precision pixel size and report it in points.
+            // Compare the actual conversion, including ExtendScript's decimal serialization.
+            if(a._unit==='pointsUnit'){
+                var stored=nearestSingle(b._unit==='pointsUnit'?b._value*dpi/72:b._value);
+                if(stored!==null){
+                    // A precomputed pt/px factor and a final division can land on
+                    // opposite sides of a 15-digit rounding boundary (150/350 ppi).
+                    var reported=stored*72/dpi,scaled=stored*(72/dpi);
+                    if(a._value===reported||a._value===scaled)return true;
+                    var serialized=a._value.toPrecision(15);
+                    if(serialized===reported.toPrecision(15)||serialized===scaled.toPrecision(15))return true;
+                }
+                if(b._unit==='pointsUnit')return false;
+            }
             var points=a._unit==='pointsUnit'?a._value:b._value,pixels=a._unit==='pixelsUnit'?a._value:b._value;
             var exact=points*dpi/72;
             if(pixels===exact||matchesSingleReadback(pixels,exact))return true;
@@ -326,6 +341,35 @@
             if(actualRatio===wantedRatio)return true;
             return matchesSingleReadback(actualRatio,wantedRatio);
         }
+        // In a newly created render layer PS can omit the paragraph's unused
+        // fallback font after a partial size edit splits a line into runs.
+        // Verify full coverage independently on both sides; Photoshop may
+        // merge equal neighbours or include a final paragraph terminator.
+        // Keep the original paragraph (including defaultStyle) in the XMP source.
+        function explicitRuns(text){
+            var rows=text.textStyleRange,paragraphs=text.paragraphStyleRange,end=0;
+            if(!text.textKey||/[\r\n]/.test(text.textKey)||paragraphs.length!==1||
+                paragraphs[0].from!==0||paragraphs[0].to<text.textKey.length)return false;
+            // The parent belongs to the first run. As in effective(), later
+            // runs use it even when PS drops their redundant parent copy.
+            if(!rows.length||!rows[0].textStyle.baseParentStyle)return false;
+            for(var i=0;i<rows.length;i++){
+                var row=rows[i],style=row.textStyle;
+                if(row.from!==end||row.to<=end||row.to!==Math.floor(row.to)||row.to>text.textKey.length+1||
+                    !style.fontPostScriptName||!style.size||
+                    style.fontAvailable!==true||!(style.autoLeading===true||style.leading))return false;
+                end=row.to;
+            }
+            return end>=text.textKey.length;
+        }
+        var implicitDefault=scaledRender===true&&explicitRuns(wanted)&&explicitRuns(actual)&&
+            actual.paragraphStyleRange[0].paragraphStyle.defaultStyle===undefined;
+        // PS 26 materializes this exact pair for paragraphs created before
+        // native lists existed. Keep any tier, tag or additional option that
+        // could actually change the list.
+        var noList=encode({_obj:'listStyleDetails',
+            bulletListStyleTag:{_enum:'bulletListStyleTag',_value:'listStylePredefinedTagNone'},
+            listStylePredefinedTag:{_enum:'listStylePredefinedTag',_value:'listStylePredefinedTagNone'}});
         var keys=['textStyleRange','paragraphStyleRange'];
         for(var k=0;k<keys.length;k++){
             var field=k===0?'textStyle':'paragraphStyle',a=actual[keys[k]],b=wanted[keys[k]],ai=0,bi=0;
@@ -336,6 +380,12 @@
                 if(k===0&&typeof o.fontPostScriptName==='string'){delete o.fontScript;delete o.fontTechnology;}
                 if(k===0&&o.autoLeading===true)delete o.leading;
                 if(k===1){
+                    if(o.listTier===0&&o.listStyle&&encode(o.listStyle)===noList){
+                        delete o.listStyle;delete o.listTier;
+                    }
+                    if(implicitDefault&&rows===wanted.paragraphStyleRange&&o.defaultStyle&&
+                       o.defaultStyle._obj==='textStyle'&&o.defaultStyle.fontPostScriptName&&
+                       o.defaultStyle.size&&o.defaultStyle.autoLeading===true)delete o.defaultStyle;
                     // Photoshop omits the descriptor when mojikumi is disabled.
                     if(o.mojiKumiName&&o.mojiKumiName._enum==='mojiKumiName'&&o.mojiKumiName._value==='Photoshop6MojiKumiNone')
                         delete o.mojiKumiName;
@@ -921,6 +971,11 @@
             if(restoreError)throw restoreError;
         }
     }
+    function axisScale(matrix){
+        return typeof matrix.xx==='number'&&isFinite(matrix.xx)&&matrix.xx>0&&
+            typeof matrix.yy==='number'&&isFinite(matrix.yy)&&matrix.yy>0&&matrix.xy===0&&matrix.yx===0&&
+            (matrix.tx===undefined||matrix.tx===0)&&(matrix.ty===undefined||matrix.ty===0);
+    }
     function renderSource(inPlace){
         var canvas=source.canvas;
         if(source.schema===3)throw Error('表格 PDF 未在外部完成排版');
@@ -928,7 +983,9 @@
         var layers=[];
         if(inPlace)for(var i=0;i<work.layers.length;i++)if(work.layers[i].visible)layers.push(work.layers[i]);
         var raw=source.layer.text,shape=raw.textShape&&raw.textShape[0],matrix=raw.transform||{xx:1,yy:1,xy:0,yx:0};
-        if(!shape||raw.textShape.length!==1||(shape['char']._value!=='paint'&&shape['char']._value!=='box')||raw.orientation._value!=='horizontal'||raw.warp&&raw.warp.warpStyle._value!=='warpNone'||(shape.columnCount||1)!==1||(shape.rowCount||1)!==1||Math.abs(matrix.xx-1)>.00001||Math.abs(matrix.yy-1)>.00001||Math.abs(matrix.xy)>.00001||Math.abs(matrix.yx)>.00001)throw Error('Vector source currently requires horizontal, unwarped, single-column text');
+        var scaled=Math.abs(matrix.xx-1)>.00001||Math.abs(matrix.yy-1)>.00001;
+        if(!shape||raw.textShape.length!==1||(shape['char']._value!=='paint'&&shape['char']._value!=='box')||raw.orientation._value!=='horizontal'||raw.warp&&raw.warp.warpStyle._value!=='warpNone'||(shape.columnCount||1)!==1||(shape.rowCount||1)!==1||
+            (scaled?!axisScale(matrix):Math.abs(matrix.xy)>.00001||Math.abs(matrix.yx)>.00001))throw Error('Vector source currently requires horizontal, unwarped, single-column text');
         var copy=work.artLayers.add();copy.kind=LayerKind.TEXT;
         if(inPlace&&copy.parent.typename!=='Document')copy.move(work.layers[0],ElementPlacement.PLACEBEFORE);
         if(inPlace&&copy.parent.typename!=='Document')throw Error('无法隔离草稿文字层');
@@ -938,14 +995,28 @@
         var position=[UnitValue(click.horizontal._value*canvas.width/100,'px'),UnitValue(click.vertical._value*canvas.height/100,'px')];
         var hasKerns=raw.kerningRange&&raw.kerningRange.length;
         // Repositioning after the descriptor write can collapse adjacent manual pairs.
-        if(hasKerns)copy.textItem.position=position;
-        applyText(raw);
-        if(!hasKerns)copy.textItem.position=position;
+        if(scaled){
+            // A combined set makes PS divide the size and leading by yy. Positioning
+            // with textItem after scaling can quantize them again. Set the anchor
+            // together with the matrix, after the unscaled text is in place.
+            var unscaled={};
+            for(var key in raw)if(raw.hasOwnProperty(key)&&key!=='transform')unscaled[key]=raw[key];
+            applyText(unscaled);
+            if(app.activeDocument.id!==work.id||work.activeLayer.id!==copy.id)throw Error('Scaled source layer changed');
+            applyText({transform:matrix,textClickPoint:click});
+        }else{
+            if(hasKerns)copy.textItem.position=position;
+            applyText(raw);
+            if(!hasKerns)copy.textItem.position=position;
+        }
         var edit=request.edit;
         var original=prepared.before_text||(edit&&typeof edit.original_text==='string'&&{textKey:edit.original_text});
-        var actualText=rawText();fontFallbacks=checkText(actualText,raw,original,edit);
+        var actualText=rawText();fontFallbacks=checkText(actualText,raw,original,edit,scaled);
         checkSourceLayout(actualText,raw);
-        if(Math.abs(actualText.textClickPoint.horizontal._value-click.horizontal._value)>.00001||Math.abs(actualText.textClickPoint.vertical._value-click.vertical._value)>.00001)throw Error('Text anchor readback mismatch');
+        var point=actualText.textClickPoint;
+        if(!point||!point.horizontal||!point.vertical||point.horizontal._unit!=='percentUnit'||point.vertical._unit!=='percentUnit'||
+           !isFinite(point.horizontal._value)||!isFinite(point.vertical._value)||
+           Math.abs(point.horizontal._value-click.horizontal._value)>.00001||Math.abs(point.vertical._value-click.vertical._value)>.00001)throw Error('Text anchor readback mismatch');
         pdfBounds=compactBounds(copy);
         saveSourcePdf(layers,copy,(preparingPdf||inlinePdf)?null:pdfBounds);
     }
@@ -1046,6 +1117,11 @@
     function currentSourceStamp(){
         if(proof||source.schema!==1)return null;
         try{
+            // Undoing a draft can retain a redo state or change group visibility.
+            // Keep transformed text and hidden/nested targets off the original canvas.
+            var matrix=source.layer.text.transform;
+            if(!anchor.visible||anchor.parent.typename!=='Document'||
+               matrix&&(matrix.xx!==1||matrix.yy!==1||matrix.xy!==0||matrix.yx!==0))return null;
             var canvas=source.canvas,count=doc.historyStates.length,limit=app.preferences.numberOfHistoryStates;
             // Adding and undoing a temporary step would otherwise discard redo
             // states or evict the oldest history entry.

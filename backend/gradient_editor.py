@@ -453,6 +453,8 @@ class GradientEditor:
 
     def held_navigation(self, rotate_gesture=0):
         """Identify a held tool on this editor's focused Photoshop canvas."""
+        if not self.hwnd or not self.owner:
+            return None
         import ctypes
         import win32api
         gui = self.app.desktop.gui
@@ -476,6 +478,45 @@ class GradientEditor:
             return None
         return 'zoomTool' if zoom else 'rotateTool'
 
+    async def refresh_rotation_hover(self, generation, target):
+        """Refresh PSViewC's cached hover after a modal preview consumed R."""
+        import ctypes
+        import win32api
+        import win32con
+        import win32process
+        gui = self.app.desktop.gui
+        # Photoshop ignores a repeat of the last point. Notify the view, not
+        # the Static child. Never move the Windows cursor or send a button.
+        previous = None
+        for offset in (-1, 0):
+            if (generation != self.view_generation or self.target is not target or
+                    self.phase != 'editing' or self.preview or self.cancel_requested or
+                    self.held_navigation() != 'rotateTool'):
+                return
+            image = ctypes.windll.user32.GetPropW(self.hwnd, 'PhotoshopMenu.GradientNavigation.Image.v1')
+            if not image or gui.GetClassName(image) != 'Static':
+                return
+            canvas = gui.GetParent(image)
+            if not canvas or gui.GetClassName(canvas) != 'PSViewC':
+                return
+            pid = win32process.GetWindowThreadProcessId(self.owner)[1]
+            if not pid or any(win32process.GetWindowThreadProcessId(w)[1] != pid for w in (canvas, image)):
+                return
+            x, y = win32api.GetCursorPos()
+            identity = (image, canvas, pid, x, y)
+            if previous is not None and identity != previous:
+                return
+            if any(gui.WindowFromPoint(point) != image for point in ((x, y), (x + offset, y))):
+                return
+            cx, cy = gui.ScreenToClient(canvas, (x + offset, y))
+            if (not (0 <= cx < 32768 and 0 <= cy < 32768) or
+                    any(win32api.GetAsyncKeyState(key) & 0x8000 for key in (1, 2, 4, 5, 6))):
+                return
+            gui.PostMessage(canvas, win32con.WM_MOUSEMOVE, 0, (cy << 16) | cx)
+            if offset:
+                previous = identity
+                await asyncio.sleep(.045)
+
     async def read_view(self, restore_tool=None, *, focus_return=False, navigation=None, zoom_tap=False):
         bridge = self.app.bridge
         release_generation = self.view_generation
@@ -491,7 +532,7 @@ class GradientEditor:
                     " if(tool!==previous && (tool==='zoomTool'||tool==='handTool'||tool==='rotateTool')) app.currentTool=previous;})();\n"+body)
         if navigation:
             tool, generation = navigation
-            if tool not in ('zoomTool','rotateTool') or not self.legacy_preview or not self.overlay_tool:
+            if tool not in ('zoomTool','rotateTool') or not self.overlay_tool:
                 raise ValueError('无效的渐变临时导航工具')
             # A modal preview can consume the first Z/R. Only supply the
             # temporary tool if Photoshop still has the original one.
@@ -691,8 +732,21 @@ class GradientEditor:
         if channel=='fill' and snapshot.get('gradient_invitation') in ('convert','split','style'):
             event['invitation']=snapshot['gradient_invitation']
             if snapshot.get('style_paint'):event['style_paint']=snapshot['style_paint']
-        if (channel in ('fill','stroke') and fresh(active) and
-                all(snapshot.get(key)==active.get(key) for key in ('session','document_id','layer_ids'))):
+        same_target = fresh(active) and all(snapshot.get(key)==active.get(key)
+                                            for key in ('session','document_id','layer_ids'))
+        # The accepted menu packet can precede the background selection cache.
+        # Use its paint for the read-only rail only. Opening still inspects PS.
+        delivery = getattr(desktop, 'menu_context_delivery', None) or {}
+        current_menu = (
+            delivery.get('epoch') == epoch == desktop.menu_epoch and
+            delivery.get('accepted') is True and delivery.get('editor_omitted') is False and
+            delivery.get('menu_phase') == snapshot.get('menu_phase') == 'completed' and
+            snapshot.get('menu_request_id') and delivery.get('request_id') == snapshot['menu_request_id'] and
+            snapshot.get('kind') == 'shape-fill' and len(snapshot.get('layer_ids', [])) == 1 and
+            snapshot.get('session') and not snapshot.get('locked') and not snapshot.get('background') and
+            fresh(snapshot) and active.get('session', snapshot['session']) == snapshot['session'] and
+            active.get('plugin_time_ms', 0) < snapshot['plugin_time_ms'])
+        if channel in ('fill','stroke') and (same_target or current_menu):
             paint = metadata(snapshot.get('shape_editor')).get(channel, {})
             if paint.get('kind') == 'gradient':
                 event['paint'] = paint
@@ -1160,7 +1214,10 @@ class GradientEditor:
                                    getattr(self.preview,'pause_rotation',False) is True and self.preview.view_ready):
                     raise RuntimeError('渐变预览暂不可交接')
                 held = (lambda:self.held_navigation(rotate)) if rotate else self.held_navigation
-                navigation = held() if tracking and self.legacy_preview and self.overlay_tool else None
+                # Both modal paths can consume the first Z/R while cancelling.
+                # Bind the held tool before cancellation and check it again
+                # after rollback and on the COM thread immediately before use.
+                navigation = held() if tracking and self.overlay_tool else None
                 native_view = getattr(self.preview,'view_ready',False) is True
                 previous = self.preview
                 if rotate and navigation=='rotateTool':
@@ -1179,6 +1236,8 @@ class GradientEditor:
                 if navigation and not self.cancel_requested and held() == navigation:
                     self.require_focus()
                     require_available(self.app)
+                    observed = None
+                    target = self.target
                     async with self.app.operation_lock:
                         if generation == self.view_generation and self.phase == 'editing' and not self.cancel_requested:
                             if rotate:
@@ -1187,7 +1246,10 @@ class GradientEditor:
                                                      'native_rotate_ready':rotate})
                                     return
                             else:
-                                await self.read_view(navigation=(navigation, generation))
+                                observed = await self.read_view(navigation=(navigation, generation))
+                    if (not self.legacy_preview and navigation == 'rotateTool' and
+                            isinstance(observed, dict) and observed.get('tool') == 'rotateTool'):
+                        await self.refresh_rotation_hover(generation, target)
             if tracking:
                 # Reading through COM while Space is held can interrupt Photoshop's temporary Hand tool.
                 await self.send({'type':'gradient.view','serial':serial,'tracking':True})
@@ -2006,12 +2068,23 @@ class GradientEditor:
             self.phase = 'closed'
 
     async def failed(self, error):
+        from .uxp_bridge import UxpRequestFailed
+        # A rejected overlay preview belongs to a selection that no longer
+        # exists in this view. Keeping its hidden error window alive would
+        # reserve the Caps trigger for the old document.
+        stale_overlay = (self.phase == 'preview' and self.effect_target and
+                         isinstance(error, UxpRequestFailed) and not getattr(error, 'result_unknown', False) and
+                         str(error) == 'Error: 叠加渐变目标已改变')
+        window, target = self.window, self.target
         self.phase = 'error'
         self.message = str(error)
         if (not getattr(error, 'result_unknown', False) and
                 self.message in ('Fill or stroke preview readback mismatch', 'Error: Fill or stroke preview readback mismatch')):
             self.message = '填充或描边预览与 Photoshop 读回值不符，按 Esc 退出'
         await self.flush_draft()
+        if (stale_overlay and self.window is window and self.target is target and
+                self.phase == 'error' and not self.draft_dirty):
+            self.phase = 'closed'
 
     async def close(self):
         await self.flush_draft()

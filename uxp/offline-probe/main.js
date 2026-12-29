@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.342';
+const probeVersion = '0.3.346';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -347,15 +347,35 @@ async function refreshMenuContext(folder,now,onCommand) {
   if(!pending)return false;
   const deferred=deferredMenuShape;
   if(deferred && !deferred.ready && Date.now()<deferred.notBefore)return true;
-  const started=deferred?.started??Date.now(),generation=deferred?.generation??contextGeneration;
+  const started=deferred?.started??Date.now();
+  let generation=deferred?.generation??contextGeneration;
+  const stillCurrent=()=>generation===contextGeneration;
+  // Only this reader writes the result, from acceptance through enrichment.
+  // Reuse its entry so publication needs no async file open after validation.
+  const writeMenu=deferred?.writeMenu??requestWriter(folder,'menu-context-result.json',true);
+  // Re-resolve both files on every check. Support for one mailbox does
+  // not imply support for the other, and neither holds an open handle.
+  const timing={checkpoint_ms:0,menu_path_reads:0,heartbeat_ms:0,request_ms:0,cancel_ms:0,command_ms:0};
+  const readCurrent=currentFileReader(folder,'menu-context-request.json',true,timing);
   // Yield only between read-only host calls. Never abandon a Photoshop call
   // or consume/replay an operation here: the dispatcher must read it again.
+  const readCancel=currentFileReader(folder,'menu-context-cancel.json',true,timing);
   const checkpoint=layerReadCheckpoint(async()=>{
+    const checking=Date.now();
     await readHeartbeat(folder);
+    const heartbeatDone=Date.now();
     let current,cancel;
-    try {current=JSON.parse(await(await folder.getEntry('menu-context-request.json')).read());}catch(_){}
-    try {cancel=JSON.parse(await(await folder.getEntry('menu-context-cancel.json')).read());}catch(_){}
+    try {current=JSON.parse(await readCurrent());}catch(_){}
+    const currentDone=Date.now();
+    try {cancel=JSON.parse(await readCancel());}catch(_){}
+    const cancelDone=Date.now();
     const command=await readCommand(folder);
+    const commandDone=Date.now();
+    timing.heartbeat_ms+=heartbeatDone-checking;
+    timing.request_ms+=currentDone-heartbeatDone;
+    timing.cancel_ms+=cancelDone-currentDone;
+    timing.command_ms+=commandDone-cancelDone;
+    timing.checkpoint_ms+=commandDone-checking;
     let reason='';
     // expires_at_ms limits acceptance, not an already accepted read. A large
     // snapshot may finish later, with fresh identity/capability validation.
@@ -400,35 +420,43 @@ async function refreshMenuContext(folder,now,onCommand) {
       await checkpoint();
       // Acknowledge acceptance before the first DOM snapshot, which can outlive
       // the request's acceptance window on a slow host.
-      await record(folder,'menu-context-result.json',{schema:1,session,
+      const ackStart=Date.now();
+      await writeMenu({schema:1,session,
         menu_request_id:request.id,menu_phase:'reading',started_at_ms:started});
+      timing.reading_ack_ms=Date.now()-ackStart;
+      generation=contextGeneration;
       context=await labels.selectionContextFresh(checkpoint);await checkpoint(true);
+      // Host identity checks precede the final asynchronous mailbox poll.
+      // Even a same-layer change (locks, undo) can invalidate capabilities.
+      if(!stillCurrent())throw Error('读取期间图层状态已改变');
+      readDone=Date.now();
+      needsShape=!context.locked && !context.background && (context.kind==='shape-fill' && context.layer_ids.length===1 || context.layer_ids.length>=2 && context.layer_ids.length<=128);
+      needsText=context.kind==='smart' && context.layer_ids.length===1 && !context.locked;
+      const styleOnly=!context.locked && !context.background && context.layer_ids.length===1 &&
+        ['pixel','text','group','smart','adjustment'].includes(context.kind) && labels.gradientStyleEligible?.(context);
+      basic={...context,...(styleOnly?{gradient_invitation:'style'}:{}),shape_editor:{available:false},schema:1,plugin_time_ms:readDone,
+        menu_request_id:request.id,menu_phase:needsShape||needsText?'basic':'completed',timings_ms:{selection_ms:readDone-started,...timing}};
+      await writeMenu(basic);
     }catch(error) {
       if(error.menuReadInterrupted)return true;
       menuRefreshId=request.id;
       const errMsg=String(error?.message||error||'图层读取失败').slice(0,200);
       observation.menu={selection_ms:Date.now()-started,error:errMsg,completed_at_ms:Date.now()};
       try {
-        await record(folder,'menu-context-result.json',{schema:1,session,
+        await writeMenu({schema:1,session,
           menu_request_id:request.id,menu_phase:'error',error:errMsg,plugin_time_ms:Date.now()});
       } catch(_) {}
       return true;
     }
-    readDone=Date.now();contextReadAt=generation===contextGeneration?readDone:0;
-    needsShape=!context.locked && !context.background && (context.kind==='shape-fill' && context.layer_ids.length===1 || context.layer_ids.length>=2 && context.layer_ids.length<=128);
-    needsText=context.kind==='smart' && context.layer_ids.length===1 && !context.locked;
-    const styleOnly=!context.locked && !context.background && context.layer_ids.length===1 &&
-      ['pixel','text','group','smart','adjustment'].includes(context.kind) && labels.gradientStyleEligible?.(context);
-    basic={...context,...(styleOnly?{gradient_invitation:'style'}:{}),shape_editor:{available:false},schema:1,plugin_time_ms:readDone,
-      menu_request_id:request.id,menu_phase:needsShape||needsText?'basic':'completed',timings_ms:{selection_ms:readDone-started}};
-    // Offer basic controls even while optional shape metadata is deferred.
-    await record(folder,'menu-context-result.json',basic);
-    await record(folder,'layer-context.json',basic);
     menuRefreshId=request.id;
     observation.menu={selection_ms:readDone-started,completed_at_ms:readDone,phase:basic.menu_phase};
+    if(!stillCurrent())return true;
+    contextReadAt=readDone;
+    await record(folder,'layer-context.json',basic,stillCurrent);
+    if(!stillCurrent())return true;
     const notBefore=request.shape_not_before_ms,remaining=Number.isSafeInteger(notBefore)?notBefore-Date.now():0;
     if(needsShape && remaining>0 && remaining<=45 && notBefore<=request.expires_at_ms){
-      const wait={id:request.id,expires:request.expires_at_ms,notBefore,started,generation,context,basic,readDone};
+      const wait={id:request.id,expires:request.expires_at_ms,notBefore,started,generation,context,basic,readDone,writeMenu};
       deferredMenuShape=wait;
       // The normal command-first runner owns the continuation. No host call
       // or runner reservation remains active while the chord can arrive.
@@ -444,8 +472,8 @@ async function refreshMenuContext(folder,now,onCommand) {
     let xmp=null;
     try{await checkpoint(true);xmp=await labels.observeTextSource(context);await checkpoint(true);}
     catch(error){if(error.menuReadInterrupted)return true;}
-    if(generation===contextGeneration)
-      await record(folder,'menu-context-result.json',{...basic,text_source_xmp:xmp,menu_phase:'completed'});
+    if(stillCurrent())
+      await writeMenu({...basic,text_source_xmp:xmp,menu_phase:'completed'});
   }else if(needsShape) {
     const details={};
     let shape={available:false},error='',invitation='';
@@ -454,6 +482,7 @@ async function refreshMenuContext(folder,now,onCommand) {
         invitation=await labels.gradientInvitation(context,shape,details);await checkpoint(true);
       }}
     catch(e){if(e.menuReadInterrupted)return true;error=String(e).slice(0,200);}
+    if(!stillCurrent())return true;
     let nativeLatest=null;
     if(nativeSelection){try{nativeLatest=await labels.selectionContextFresh(checkpoint);}catch(e){if(e.menuReadInterrupted)return true;throw e;}}
     const matches=nativeLatest?nativeLatest.document_id===context.document_id && nativeLatest.layer_ids.join(',')===context.layer_ids.join(','):labels.selectionMatches(context),done=Date.now();
@@ -465,8 +494,8 @@ async function refreshMenuContext(folder,now,onCommand) {
       try {latest=nativeLatest || (done-readDone>=1000?await labels.selectionContextFresh(checkpoint):context);}
       catch(error){if(error.menuReadInterrupted)return true;throw error;}
       try {await checkpoint(true);}catch(error){if(error.menuReadInterrupted)return true;throw error;}
-      if(latest.document_id===context.document_id && latest.layer_ids.join(',')===context.layer_ids.join(','))
-        await record(folder,'menu-context-result.json',{...basic,...latest,plugin_time_ms:done-readDone>=1000?Date.now():readDone,
+      if(stillCurrent() && latest.document_id===context.document_id && latest.layer_ids.join(',')===context.layer_ids.join(','))
+        await writeMenu({...basic,...latest,plugin_time_ms:done-readDone>=1000?Date.now():readDone,
           ...(invitation?{gradient_invitation:invitation,...details}:{}),shape_editor:shape,menu_phase:'completed',timings_ms:{...basic.timings_ms,shape_ms:done-readDone}});
     }
   }
@@ -755,9 +784,9 @@ async function canvasResult(folder,name,value) {
     }
   }
 }
-// Only the plugin writes these two files, in sequence, for this request.
-// A failed frame publication must still reach the caller. Never retry it.
-function previewWriter(folder,name,reuse) {
+// Only for sequential, plugin-owned outputs within one request.
+// A failed publication must still reach the caller. Never retry it here.
+function requestWriter(folder,name,reuse) {
   if(!reuse)return value=>record(folder,name,value);
   let entry=null;
   return async value=>{
@@ -766,7 +795,7 @@ function previewWriter(folder,name,reuse) {
     catch(error){entry=null;throw error;}
   };
 }
-function previewReader(folder,name,fast) {
+function currentFileReader(folder,name,fast,stats=null) {
   // The backend atomically replaces the input. Resolve the current path for
   // every read. A host without path support falls back for this request only.
   let reader=fast && commandFS;
@@ -774,7 +803,10 @@ function previewReader(folder,name,fast) {
     if(reader){
       try {
         const raw=await reader.readFile('plugin-data:/'+name,{encoding:'utf-8'});
-        if(typeof raw==='string')return raw;
+        if(typeof raw==='string'){
+          if(stats)stats.menu_path_reads++;
+          return raw;
+        }
       } catch(_) {}
       const raw=await (await folder.getEntry(name)).read();
       reader=null;
@@ -1099,7 +1131,7 @@ async function probe(reason) {
       !request.paint?.mask && (request.paint?.fill?.kind==='gradient' || request.paint?.stroke?.kind==='gradient');
     const overlayFrames=gradientFrames && Number.isSafeInteger(request.effect_index) && !request.gradient_view_v1;
     const combinedReceipt=overlayFrames && request.effect_progress_v1===true && !request.preview_trace;
-    const writeProgress=previewWriter(folder,'preview-progress-'+request.id+'.json',gradientFrames);
+    const writeProgress=requestWriter(folder,'preview-progress-'+request.id+'.json',gradientFrames);
     function progressStage(name){
       if(name.includes('rollback')){progressRestoring=true;return name.startsWith('verify')?'restore-verify':'restore';}
       if(name==='redraw-native')return progressRestoring?'restore-redraw':'redraw';
@@ -1341,11 +1373,11 @@ async function probe(reason) {
           reportEffectWriteMismatch:diagnostic=>{response.effect_write_diagnostic=diagnostic;}
         });
       }else if (request.operation === 'set_label' && !['shape.legacy.preview','text.object'].includes(request.command)) {
-        const readFrame=previewReader(folder,'mask-preview-'+request.id+'.json',gradientFrames);
+        const readFrame=currentFileReader(folder,'mask-preview-'+request.id+'.json',gradientFrames);
         // Scope the decoded control to this request. Always read the current
         // file: a renewed lease or cancellation can reuse a sequence number.
         let lastRaw=null,lastPacket=null,pulseStarted=0;
-        const writeFrame=previewWriter(folder,'mask-preview-status-'+request.id+'.json',gradientFrames);
+        const writeFrame=requestWriter(folder,'mask-preview-status-'+request.id+'.json',gradientFrames);
         response.result = await labels.setLabel(request,
         (request.command==='shape.preview'||request.command==='layer.frame'&&request.frame_preview===true)?{
           stage:async(name,seq)=>{await executionStage(name,seq);const stage=progressStage(name);if(stage)await previewProgress(stage,0,0,seq);},

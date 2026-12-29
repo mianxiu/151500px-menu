@@ -30,7 +30,7 @@ foreach ($name in 'test-vm', 'vm-bench-256', 'vm-guest-bench-256', 'vm-real-psd-
     Assert-Condition ($ast.Extent.Text -notmatch 'Mount-VHD|Set-VMHost|Set-VMHardDiskDrive|New-VHD|Stop-Process|Checkpoint-VM') "Unexpected host or process changes in $name"
 }
 foreach ($name in 'Assert-TestVmIsolation', 'Get-Stats', 'Read-BenchmarkLog', 'Invoke-Shortcut',
-                  'Confirm-PasteAndUndo', 'Assert-BenchmarkResult', 'Set-ResourceMode', 'Write-ProbeLog','Read-PsdState','Complete-RetiredMenu') {
+                  'Confirm-PasteAndUndo', 'Assert-BenchmarkResult', 'Set-ResourceMode', 'Write-ProbeLog','Read-PsdState','Complete-RetiredMenu','Get-GuestBackendProcesses') {
     . ([scriptblock]::Create($functions[$name]))
 }
 
@@ -139,6 +139,29 @@ function Invoke-PsdScript($body) {
     return '649'
 }
 Assert-Condition ((Read-PsdState 'read') -eq '649' -and $reads -eq 2) 'A rejected read can be sampled independently'
+& {
+    $clock = @{seconds=0}
+    $service = @{Id=99;SessionId=1;Path='guest';HasExited=$false}
+    $menu = @{Id=4;SessionId=1;Path=$null}
+    function Start-Sleep($Seconds) { $clock.seconds += $Seconds }
+    function Get-Process($Name, $Id) {
+        if ($Id) { return $service }
+        $service
+        if ($clock.seconds -lt 5 -or $menu.Path) { $menu }
+    }
+    $processes = @(Get-GuestBackendProcesses 99 'guest')
+    Assert-Condition ($processes.Count -eq 1 -and $processes[0].Id -eq 99 -and $clock.seconds -eq 5) 'Snapshot after MenuHost exit'
+    $menu.Path = 'other'
+    Assert-Rejected { Get-GuestBackendProcesses 99 'guest' } 'path or session'
+    $menu.Path = 'guest'
+    $menu.SessionId = 2
+    Assert-Rejected { Get-GuestBackendProcesses 99 'guest' } 'path or session'
+    $service.HasExited = $true
+    Assert-Rejected { Get-GuestBackendProcesses 99 'guest' } 'Service exited'
+    $clock.seconds = 0
+    Assert-Rejected { Get-GuestBackendProcesses 0 'guest' } 'path or session'
+    Assert-Condition ($clock.seconds -eq 0) 'Pre-deploy check must not wait for unrelated processes'
+}
 Assert-Rejected { Complete-RetiredMenu @{Id=5} 99 4 } 'Cannot confirm'
 Assert-Condition ($functions['Complete-RetiredMenu'] -match 'Detaching idle windowless MenuHost after EOF' -and
     $functions['Complete-RetiredMenu'] -match 'ParentProcessId' -and $functions['Complete-RetiredMenu'] -match 'MainWindowHandle' -and

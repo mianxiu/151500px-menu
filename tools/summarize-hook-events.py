@@ -16,7 +16,7 @@ KINDS = {
     "hook.renew_failed", "hook.restart", "hook.external_slow", "hook.dropped",
     "hook.slow_callback", "hook.caps_leaked", "hook.caps_restore_sent",
     "hook.integrity_mismatch", "menu.e2e", "menu.stall", "menu.unresponsive",
-    "menu.show_blocked", "menu.data_ready",
+    "menu.show_blocked", "menu.data_ready", "menu.closed_pending",
 }
 KEYS = {9: "Tab", 13: "Enter", 20: "CapsLock", 27: "Esc", 113: "F2", 116: "F5"}
 
@@ -36,12 +36,41 @@ def duration(value):
     return (type(value) is int or (type(value) is float and math.isfinite(value))) and value >= 0
 
 
+def menu_pairs(pairs, counts):
+    # Two workers can finish in either order. Both timings start at the
+    # hook tick. Wall-clock timestamps only guard against stale records.
+    later_data, later_frame = [], []
+    same_tick = matched = 0
+    for pair in pairs.values():
+        if len(pair) != 2 or None in pair.values():
+            continue
+        frame_at, frame = pair["menu.e2e"]
+        data_at, data = pair["menu.data_ready"]
+        if abs(data_at - frame_at) >= 60_000:
+            continue
+        matched += 1
+        if data > frame:
+            later_data.append(data - frame)
+        elif frame > data:
+            later_frame.append(frame - data)
+        else:
+            same_tick += 1
+    return {
+        "matched": matched, "same_tick": same_tick,
+        "unmatched_frames": counts["menu.e2e"] - matched,
+        "unmatched_deliveries": counts["menu.data_ready"] - matched,
+        "data_after_frame_ms": timing(later_data),
+        "frame_after_data_ms": timing(later_frame),
+    }
+
+
 def summarize(lines, end_ms, days=7):
     start_ms = end_ms - days * DAY_MS
     counts = Counter()
     daily = defaultdict(Counter)
     detail = defaultdict(Counter)
     metrics = defaultdict(list)
+    pairs = defaultdict(dict)
     foreground = set()
     invalid = outside = 0
     first = last = None
@@ -95,9 +124,29 @@ def summarize(lines, end_ms, days=7):
         elif kind == "menu.e2e":
             fields = ("e2e_ms", "setup_ms", "show_ms")
         elif kind == "menu.data_ready":
-            fields = ("data_ready_ms", "after_publish_ms")
+            fields = ("data_ready_ms", "after_publish_ms", "plugin_selection_ms",
+                      "selection_age_ms", "packet_apply_ms", "selection_to_file_ms", "file_to_poll_ms", "checkpoint_ms",
+                      "heartbeat_ms", "request_ms", "cancel_ms", "command_ms", "reading_ack_ms")
+            paths = row.get("menu_path_reads")
+            if type(paths) is int and 0 <= paths < 60000:
+                detail["menu_path_reads"]["used" if paths else "fallback"] += 1
+        elif kind == "menu.closed_pending":
+            stage = row.get("read_stage")
+            if stage not in ("published", "reading", "filtered", "rejected", "invalid", "stale",
+                             "no_target", "panel", "input", "foreground"):
+                stage = "other"
+            detail["closed_pending"][stage] += 1
         elif kind == "menu.stall":
             fields = ("total_ms", "pump_ms")
+        if kind in ("menu.e2e", "menu.data_ready"):
+            identity = row.get("epoch"), row.get("hook_tick_ms")
+            if all(type(v) is int and v > 0 for v in identity):
+                pair = pairs[identity]
+                elapsed = row.get("e2e_ms" if kind == "menu.e2e" else "data_ready_ms")
+                # A duplicate makes this identity ambiguous, even if one
+                # occurrence lacks a duration. Keep all raw event totals.
+                pair[kind] = ((ms, elapsed) if kind not in pair and duration(elapsed)
+                              and elapsed < 60_000 else None)
         for key in fields:
             value = row.get(key)
             samples = metrics[key]
@@ -110,6 +159,7 @@ def summarize(lines, end_ms, days=7):
         "last_event": timestamp(last) if last is not None else None,
         "invalid_lines": invalid, "outside_window": outside,
         "counts": counts, "daily": daily, "detail": detail,
+        "menu_pairs": menu_pairs(pairs, counts),
         "external_alert_distinct_foreground_names": len(foreground),
         "timings": {key: timing(values) for key, values in metrics.items()},
     }

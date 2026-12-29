@@ -183,6 +183,11 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
           k==='smoothness' && Number.isInteger(v) && v>=0 && v<=4096)))))throw Error('Invalid gradient options');
     }
   }
+  // Layer styles clamp angles outside [-180,180] instead of wrapping like
+  // gradient layers. Keep the original fill and stroke descriptors intact.
+  function effectAngle(angle) {
+    return angle > 180 ? angle-360 : angle < -180 ? angle+360 : angle;
+  }
   function applyGradientOptions(next,options) {
     if(options.style!==undefined)next.type={_enum:'gradientType',_value:options.style};
     for(const [key,unit] of [['angle','angleUnit'],['scale','percentUnit']])if(options[key]!==undefined)next[key]={_unit:unit,_value:options[key]};
@@ -610,27 +615,33 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     const {gradientFill,gradientFillMulti,...rest}=raw || {};
     return rest;
   }
-  // Writing a gradient can make PS serialize the same linear shadow contour
+  // Writing a gradient can make PS serialize the same linear contour
   // as two default endpoints, a localized preset, or its resource identifier.
   // Normalize the comparison only. Never rewrite the user's shadow descriptor.
   function retainedStyleKey(effects) {
     const view={...effects};
-    const linear=shadow=>{
-      const spec=shadow?.transferSpec;
-      if(spec?._obj!=='shapeCurveType' || Object.keys(spec).some(k=>!['_obj','name','curve'].includes(k)))return shadow;
+    const linear=(effect,field)=>{
+      const spec=effect?.[field];
+      if(spec?._obj!=='shapeCurveType' || Object.keys(spec).some(k=>!['_obj','name','curve'].includes(k)))return effect;
       const preset=['Linear','线性','$$$/Contours/Defaults/Linear=Linear','$$/Contours/Defaults/Linear=Linear'].includes(spec.name);
       if(spec.curve===undefined ? !preset :
           (!preset && !['Default','默认'].includes(spec.name)) ||
           !Array.isArray(spec.curve) || spec.curve.length!==2 ||
           !spec.curve.every((p,i)=>p?._obj==='curvePoint' && Object.keys(p).length===3 &&
-            p.horizontal===255*i && p.vertical===255*i))return shadow;
-      return {...shadow,transferSpec:{_obj:'shapeCurveType',name:'Linear'}};
+            p.horizontal===255*i && p.vertical===255*i))return effect;
+      return {...effect,[field]:{_obj:'shapeCurveType',name:'Linear'}};
     };
+    if(view.bevelEmboss?._obj==='bevelEmboss'){
+      for(const field of ['transferSpec','mappingShape'])view.bevelEmboss=linear(view.bevelEmboss,field);
+    }
+    for(const key of ['innerGlow','outerGlow','chromeFX']){
+      if(view[key]?._obj===key)view[key]=linear(view[key],key==='chromeFX'?'mappingShape':'transferSpec');
+    }
     for(const key of ['dropShadow','innerShadow']){
-      if(key in view)view[key]=linear(view[key]);
+      if(key in view)view[key]=linear(view[key],'transferSpec');
       const multi=key+'Multi';
       if(Array.isArray(view[multi])){
-        view[multi]=view[multi].map(linear);
+        view[multi]=view[multi].map(item=>linear(item,'transferSpec'));
         // effectPayload leaves absent, disabled default slots to Photoshop.
         // PS may omit them or regenerate different defaults. Never collapse a
         // real effect, even a hidden one, or a custom contour.
@@ -829,6 +840,8 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
       validatePaint(fill);
       if(!fill.stops.every(stop=>stop.rgb))throw Error('仅支持 RGB 渐变填充转换');
       const overlay={...firstOverlay(),...clone(state.fill),_obj:'gradientFill',enabled:true,present:true,showInDialog:true};
+      if(state.fill.angle===undefined || hasUnit(state.fill.angle,'angleUnit'))
+        overlay.angle={_unit:'angleUnit',_value:effectAngle(fill.options.angle)};
       if(state.fill.gradientsInterpolationMethod)setEffectMethod(overlay,state.fill.gradientsInterpolationMethod);
       if(!samePaint(overlayPaint({gradientFill:overlay}),fill))throw Error('当前渐变无法无损转换为图层样式');
       if(!state.vector && !state.plain)throw Error('无法核对矢量蒙版，未转换');
@@ -866,6 +879,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
     // A parameter drag should not rebuild either list of stops on every frame.
     const source=original.gradientFill,gradient={...source.gradient},effect={...source,gradient},changedOptions={};
     for(const [key,v] of Object.entries(value.options || {}))if(v!==before.options[key])changedOptions[key]=v;
+    if(changedOptions.angle!==undefined)changedOptions.angle=effectAngle(changedOptions.angle);
     applyGradientOptions(effect,changedOptions);
     if(value.method!==undefined && value.method!==before.method)
       setEffectMethod(effect,{_enum:'gradientInterpolationMethodType',_value:value.method});

@@ -98,7 +98,7 @@ def runtime_report(value):
         'layer_context':context,'layer_observation':observed,'tasks':tasks,
         'application_update':{**pick(updates,('phase','current','available','last_checked','last_attempt')),'error_present':bool(updates.get('error'))},
         'graphics':pick(value.get('graphics',{}),('requested','active','actual','adapter','requested_mode','actual_mode','adapter_name','backend','software')),
-        'menu_context_delivery':pick(value.get('menu_context_delivery',{}),('phase','epoch','menu_phase','kind','selection_count','packet_bytes','selection_age_ms','accepted','editor_omitted','data_ready_ms','after_publish_ms'))}
+        'menu_context_delivery':pick(value.get('menu_context_delivery',{}),('phase','epoch','menu_phase','kind','selection_count','packet_bytes','selection_age_ms','accepted','editor_omitted','data_ready_ms','after_publish_ms','plugin_selection_ms','packet_apply_ms'))}
 
 def uxp_findings(report):
     backend=report.get('backend',{})

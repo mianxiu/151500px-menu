@@ -130,7 +130,8 @@ static RECT gradientWindowBounds(RECT work,UINT dpi) {
 // Once the preview acknowledges it, yield to a still-held canvas gesture.
 // Never synthesize a key or change focus from the timer.
 static bool heldGradientCanvasNavigation(HWND hwnd,HWND front){
-    if(!gradientCanvas.legacyPreview || gradientFocusing ||
+    if((!gradientCanvas.legacyPreview && (GetPropW(hwnd,GradientNavigation::liveProperty)==gradientOwner.hwnd ||
+       (gradientPanel.phase!="preview" && !gradientPanel.pending))) || gradientFocusing ||
        gradientViewDirty || gradientPanel.viewWaiting || !gradientPanel.overlay ||
        GetPropW(hwnd,GradientNavigation::editorIdleProperty)!=gradientOwner.hwnd ||
        !GradientNavigation::held() || (GetAsyncKeyState(VK_SHIFT)&0x8000) ||
@@ -412,8 +413,11 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
                 // A held rotation key alone has not changed the view. In a live
                 // session the first real canvas gesture sends WM_APP+33.
                 if(GetPropW(hwnd,GradientNavigation::liveProperty)==gradientOwner.hwnd)return 0;
-                if(gradientCanvas.legacyPreview && (gradientPanel.phase=="preview" ||
-                   gradientPanel.phase=="editing") && !gradientFocusing &&
+                // An interactive redrawDocument preview also owns modal history.
+                // Hand it back on key-down, before Photoshop can dispatch the
+                // first canvas drag to the tool that was active before Z/Space/R.
+                if((gradientPanel.phase=="preview" ||
+                   (gradientPanel.phase=="editing" && (gradientCanvas.legacyPreview || gradientPanel.pending))) && !gradientFocusing &&
                    GetPropW(hwnd,GradientNavigation::editorIdleProperty)==gradientOwner.hwnd &&
                    GetAncestor(GradientNavigation::keyboardCanvas(hwnd,gradientOwner.hwnd),GA_ROOT)==front){
                     // After a previous gesture has ended the preview, a bare
@@ -551,6 +555,36 @@ static void queueButtonPosition(HWND hwnd,UINT msg,LPARAM lp){
 }
 
 static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
+    // Read-only client geometry for the offline VM's pointer acceptance test.
+    // Querying a hidden window or a control from a previous frame yields no target.
+    if(msg==WM_APP+38){
+        static const bool enabled=[]{
+            wchar_t value[2]{};
+            return GetEnvironmentVariableW(L"PX_MENU_QA_GEOMETRY",value,2)==1 && value[0]==L'1';
+        }();
+        if(!enabled || hwnd!=window || !IsWindowVisible(hwnd) || (lp!=0 && lp!=1))return 0;
+        RECT r{};
+        if(!gradientWindow && shapeEditor.ready() && !holdFinished && !taskBusy && !busyFeedback){
+            if(wp==1)r=shapeEditor.featherBounds;
+            if(wp==2)r=shapeEditor.densityBounds;
+        }
+        if(gradientWindow && !gradientPanel.terminal){
+            if(wp==3 && gradientLoadingEpoch)r=gradientPanel.invitationBounds;
+            if(!gradientLoadingEpoch && gradientPanel.editable()){
+                if(wp==4)r=gradientPanel.colorRailBounds;
+                if(wp==5)r=gradientPanel.applyBounds;
+                if(wp>=6 && wp-6<gradientPanel.styleRowBounds.size())
+                    r=gradientPanel.styleRowBounds[wp-6];
+                if(wp==16 && !gradientPanel.overlayOrder.empty()){
+                    const auto pos=gradientPanel.overlayPosition();
+                    if(pos>=0 && size_t(pos)<gradientPanel.styleRowBounds.size())
+                        r=gradientPanel.styleRowBounds[pos];
+                }
+            }
+        }
+        if(IsRectEmpty(&r))return 0;
+        return MAKELRESULT(lp?r.right:r.left,lp?r.bottom:r.top);
+    }
     if(menuToolsVisible() && (msg==WM_LBUTTONUP || msg==WM_CAPTURECHANGED))menuTools.finishTableColumnDrag();
     const bool inspection=msg==WM_APP+11 || msg==WM_APP+18 || msg==WM_APP+19 || msg==WM_APP+24 ||
         msg==WM_APP+27 || msg==WM_APP+28 || msg==WM_APP+29 || msg==WM_APP+36;

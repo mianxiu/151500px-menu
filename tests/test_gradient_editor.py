@@ -1208,6 +1208,28 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await editor.standby[1]
         editor.prepare_window.assert_awaited_once_with(desktop, 11)
 
+    async def test_stale_overlay_releases_only_its_own_window_after_confirmed_failure(self):
+        from backend.uxp_bridge import UxpRequestFailed, UxpResultUnknown
+        message = 'Error: 叠加渐变目标已改变'
+        for case in ('stale','unknown','local','readback','applying','dirty','reopened','new-target','other'):
+            with self.subTest(case=case):
+                editor = GradientEditor(SimpleNamespace())
+                self.bind_window(editor, SimpleNamespace(stdin=Mock()))
+                editor.phase = 'applying' if case=='applying' else 'preview'
+                editor.effect_target = case!='other'
+                editor.draft_dirty = True
+                async def flush():
+                    self.assertEqual(editor.phase, 'error')
+                    editor.draft_dirty = case=='dirty'
+                    if case=='reopened': editor.window = object()
+                    if case=='new-target': editor.target = {}
+                editor.flush_draft = AsyncMock(side_effect=flush)
+                error = {'unknown': UxpResultUnknown, 'local': RuntimeError}.get(case,UxpRequestFailed)
+                await editor.failed(error('readback' if case=='readback' else message))
+                editor.flush_draft.assert_awaited_once()
+                self.assertEqual(editor.phase, 'closed' if case=='stale' else 'error')
+                self.assertEqual(editor.message, 'readback' if case=='readback' else message)
+
     async def test_late_drag_and_apply_preserve_preview_failure_and_allow_escape(self):
         editor = GradientEditor(SimpleNamespace())
         window = self.bind_window(editor, SimpleNamespace(stdin=Mock()))
@@ -1691,17 +1713,78 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         editor.request.assert_awaited_once_with('gradient.update',{'draft':editor.draft},view_generation=editor.view_generation)
         editor.read_view.assert_awaited_once_with('moveTool')
 
-    async def test_legacy_navigation_requires_same_held_key_after_verified_rollback(self):
-        for held, after, changed in [('zoomTool','zoomTool',False), ('rotateTool','rotateTool',False),
-                                     ('zoomTool',None,False), ('zoomTool','rotateTool',False),
-                                     ('zoomTool','zoomTool',True), (None,None,False)]:
+    async def test_redraw_navigation_waits_for_cancel_and_never_restarts_an_unknown_preview(self):
+        editor = GradientEditor(SimpleNamespace(operation_lock=asyncio.Lock()))
+        editor.phase = 'preview'
+        editor.live = True
+        editor.overlay_tool = 'typeCreateOrEditTool'
+        editor.base, editor.draft = {}, {'edited': True}
+        editor.require_focus = Mock()
+        editor.read_view = AsyncMock()
+        editor.send = AsyncMock()
+        editor.request = AsyncMock()
+        cancelled = asyncio.Event()
+        preview = editor.preview = Mock(native_view=False, view_ready=False)
+        preview.cancel.side_effect = cancelled.set
+        editor.task = asyncio.get_running_loop().create_future()
+        event = {'serial': 1, 'refresh': True, 'tracking': True}
+        navigation = asyncio.create_task(editor.request_view(event))
+        await asyncio.wait_for(cancelled.wait(), 1)
+        self.assertFalse(navigation.done())
+        editor.read_view.assert_not_awaited()
+        editor.send.assert_not_awaited()
+        editor.phase = 'error'
+        editor.task.set_result(None)
+        await navigation
+        preview.cancel.assert_called_once_with()
+        editor.read_view.assert_not_awaited()
+        editor.request.assert_not_awaited()
+        self.assertIsNone(editor.send.await_args.args[0]['view'])
+        self.assertFalse(editor.resume_preview_after_view)
+
+    async def test_rotate_hover_refresh_stays_on_idle_canvas_and_stops_on_change(self):
+        for case, expected in [('idle', 2), ('edge', 0), ('foreign', 0), ('button', 0),
+                               ('release', 1), ('moving', 1), ('new_target', 1), ('closed', 1)]:
+            with self.subTest(case=case):
+                gui = Mock()
+                gui.GetClassName.side_effect = {2:'PSViewC', 3:'Static'}.__getitem__
+                gui.GetParent.return_value = 2
+                gui.WindowFromPoint.side_effect = lambda pt: 4 if case=='edge' and pt[0]<100 else 3
+                gui.ScreenToClient.side_effect = lambda h, pt: (pt[0]-20, pt[1]-10)
+                editor = GradientEditor(SimpleNamespace(desktop=SimpleNamespace(gui=gui)))
+                editor.hwnd, editor.owner, editor.phase, editor.target = 9, 1, 'editing', {}
+                editor.held_navigation = Mock(return_value='rotateTool')
+                api = Mock()
+                api.GetAsyncKeyState.side_effect = lambda key: 0x8000 if case=='button' and key==1 else 0
+                api.GetCursorPos.return_value = (100, 50)
+                process = SimpleNamespace(GetWindowThreadProcessId=lambda h:(4, 8 if h==2 and case=='foreign' else 7))
+                user = SimpleNamespace(GetPropW=lambda h, name:3)
+                async def change(_):
+                    if case=='release': editor.held_navigation.return_value = None
+                    if case=='moving': api.GetCursorPos.return_value = (105, 51)
+                    if case=='new_target': editor.target = {}
+                    if case=='closed': editor.cancel_requested = True
+                with patch.dict(sys.modules, win32process=process, win32api=api, win32con=SimpleNamespace(WM_MOUSEMOVE=512)), \
+                        patch('ctypes.windll',SimpleNamespace(user32=user),create=True), patch('asyncio.sleep', change):
+                    await editor.refresh_rotation_hover(editor.view_generation, editor.target)
+                self.assertEqual([call.args for call in gui.PostMessage.call_args_list],
+                                 [(2,512,0,(40<<16)|x) for x in [79,80][:expected]])
+                api.SetCursorPos.assert_not_called()
+
+    async def test_navigation_requires_same_held_key_after_verified_rollback(self):
+        from itertools import product
+        cases = [('zoomTool','zoomTool',False), ('rotateTool','rotateTool',False),
+                 ('zoomTool',None,False), ('zoomTool','rotateTool',False),
+                 ('zoomTool','zoomTool',True), (None,None,False)]
+        for legacy, (held, after, changed) in product((True, False), cases):
             app=SimpleNamespace(operation_lock=asyncio.Lock())
             editor=GradientEditor(app)
-            editor.phase,editor.overlay_tool,editor.legacy_preview='preview','moveTool',True
+            editor.phase,editor.overlay_tool,editor.legacy_preview='preview','typeCreateOrEditTool',legacy
             editor.require_focus=Mock()
             editor.held_navigation=Mock(side_effect=[held,after])
             editor.send=AsyncMock()
-            editor.read_view=AsyncMock()
+            editor.read_view=AsyncMock(return_value={'tool':held})
+            editor.refresh_rotation_hover=AsyncMock()
             preview=editor.preview=Mock()
             async def rollback():
                 editor.phase,editor.preview='editing',None
@@ -1711,6 +1794,8 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
             with patch('backend.gradient_editor.require_available'):
                 await editor.request_view({'serial':1,'refresh':True,'tracking':True})
             preview.cancel.assert_called_once_with()
+            self.assertEqual(editor.refresh_rotation_hover.await_count,
+                             int(not legacy and held==after=='rotateTool' and not changed))
             if held and held==after and not changed:
                 editor.read_view.assert_awaited_once_with(navigation=(held,editor.view_generation))
             else:
@@ -2167,6 +2252,34 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(warmup.result(),(window,99))
                 window.stdin.close.assert_called_once()
                 self.assertEqual((editor.channel,editor.draft['stroke']['stops'][0]['rgb']),('stroke',[190,25,65]))
+
+    def test_offer_paints_accepted_menu_before_the_background_cache_catches_up(self):
+        now=int(time.time()*1000)-25
+        target=dict(session='test',document_id=3,layer_ids=[4],kind='shape-fill')
+        snapshot=dict(target,plugin_time_ms=now,menu_request_id='a'*32,menu_phase='completed',
+                      gradient_invitation='split',style_paint=BASE['fill'],
+                      shape_editor=dict(BASE,available=True,gradient_editor=True))
+        delivery=dict(accepted=True,epoch=7,request_id='a'*32,menu_phase='completed',editor_omitted=False)
+        desktop=SimpleNamespace(menu_epoch=7,menu_layer_context=snapshot,menu_context_delivery=delivery,
+                                layer_context={},color_editor_active=True)
+        editor=GradientEditor(SimpleNamespace(desktop=desktop,bridge=Mock(_status_snapshot=lambda:{})))
+        def offer():return editor._offer_event(desktop,7,'fill')
+        self.assertEqual(offer().get('paint'),BASE['fill'])
+        desktop.layer_context=dict(target,layer_ids=[2],plugin_time_ms=now-100)
+        self.assertEqual(offer().get('paint'),BASE['fill'])
+        for update in (dict(accepted=False),dict(request_id='b'*32),dict(epoch=6),
+                       dict(editor_omitted=True),dict(menu_phase='basic')):
+            desktop.menu_context_delivery={**delivery,**update}
+            self.assertNotIn('paint',offer())
+        desktop.menu_context_delivery=delivery
+        for update in (dict(plugin_time_ms=now),dict(plugin_time_ms=now+1),dict(session='other')):
+            desktop.layer_context={**target,'layer_ids':[2],'plugin_time_ms':now-100,**update}
+            self.assertNotIn('paint',offer())
+        desktop.layer_context={}
+        for update in (dict(plugin_time_ms=now-3000),dict(locked=True),dict(layer_ids=[4,5]),
+                       dict(background=True),dict(menu_phase='basic'),dict(menu_request_id='')):
+            desktop.menu_layer_context={**snapshot,**update}
+            self.assertNotIn('paint',offer())
 
     async def test_offer_never_reads_photoshop_or_loads_an_expired_menu(self):
         target={'session':'test','document_id':3,'layer_ids':[4]}

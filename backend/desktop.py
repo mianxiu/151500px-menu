@@ -296,6 +296,7 @@ class Desktop:
         self.gradient_window=(0,0)
         self.menu_lock = threading.Lock()
         self.last_menu_status = None
+        self.menu_document_host = None
         self.menu_thread = None
         self.menu_ready = threading.Event()
         self.shared_gradient_offer = False
@@ -1511,6 +1512,9 @@ class Desktop:
                     if key is not None and key==self.last_menu_status:return
                     self.process.stdin.write(line + '\n')
                     self.process.stdin.flush()
+                    if key is not None:
+                        self.menu_document_host = (self.process if ps.get('connected') and
+                                                   isinstance(ps.get('document'), str) else None)
                     if key is not None or event.get('type') in ('operation','document','notice'):
                         self.last_menu_status=key
                     return True
@@ -1786,6 +1790,30 @@ class Desktop:
         self.notify("dismiss")
         return scoped
 
+    def _poll_priority_menu(self):
+        # Give the first keyboard menu packet a short head start over discovery
+        # of the background cache. Arm before reading so a result published
+        # during the poll wakes this same monitor, even on the first attempt.
+        pending=self.menu_context_pending
+        priority=(pending and pending is self.menu_context_active and pending.get('hook_tick_ms')
+                  and 'published_at' in pending and self.visible and pending['epoch']==self.menu_epoch
+                  and getattr(self,'clipboard_epoch',None)!=self.menu_epoch
+                  and not pending.get('applied_phase') and not pending.get('resume')
+                  and not getattr(self,'layer_move_active',False) and not self.thumbnail_read and not self.thumbnail_target)
+        if priority:
+            until=min(pending['deadline'],pending['published_at']+.12)
+            priority=time.monotonic()<until
+        if priority:
+            self.layer_wake.follow(pending['folder'],'menu-context-result.json')
+        self._finish_menu_context()
+        if (priority and self.menu_context_pending is pending and not pending.get('applied_phase')
+                and self.visible and self.menu_epoch==pending['epoch'] and not self.stop.is_set()):
+            remaining=until-time.monotonic()
+            if remaining>0:
+                self.layer_wake.wait(min(.04,remaining))
+                return True
+        return False
+
     def _monitor_layer_context(self):
         # Independent of UIA/focus inspection and the window lock. A slow panel
         # lookup must not leave the next menu with old selection eligibility.
@@ -1800,7 +1828,7 @@ class Desktop:
                     # layer context, publish/finish that request BEFORE background cache reads.
                     self._cancel_closed_menu_context()
                     self._publish_menu_context()
-                    self._finish_menu_context()
+                    if self._poll_priority_menu():continue
                     previous_context=self.layer_context
                     if self.visible or self._is_photoshop(self.gui.GetForegroundWindow()):
                         self.layer_context=self.layer_context_provider()
@@ -2401,10 +2429,18 @@ class Desktop:
             if not request or (self.visible and request['epoch']==self.menu_epoch and
                                getattr(self,'clipboard_epoch',None)!=self.menu_epoch and
                                not superseded and not failed_open):return
+            closed=not self.visible or request['epoch']!=self.menu_epoch
         cancel=getattr(self,'menu_context_canceller',None)
         if cancel:cancel(request)
         with self.window_lock:
-            if self.menu_context_active is request:self.menu_context_active=None
+            if self.menu_context_active is not request:return
+            self.menu_context_active=None
+        # Do not infer delivery from the background selection or label a
+        # same-menu retry as a close. Only report locally observed stages.
+        if closed and request.get('hook_tick_ms') and request.get('read_stage')!='accepted':
+            stage=request.get('read_stage') or ('reading' if request.get('acked') else 'published')
+            self.hook_event_log.append('menu.closed_pending',epoch=request['epoch'],
+                                       hook_tick_ms=request['hook_tick_ms'],read_stage=stage)
 
     def _emit_menu_context_state(self, epoch, phase, message='', retryable=False):
         if not self.visible or self.menu_epoch != epoch:
@@ -2544,16 +2580,31 @@ class Desktop:
         # PS already published. Inspect the file once before replacing the ID.
         if time.monotonic()>pending['deadline']:
             return self._apply_menu_context(pending,None,None)
+        poll_started=None
+        if pending.get('hook_tick_ms') and not pending.get('applied_phase'):
+            try:poll_started=time.perf_counter_ns()
+            except OSError:pass
         try:
             source=pending['folder']/'menu-context-result.json'
             def version(stat):
                 return (stat.st_dev,stat.st_ino,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_size)
             key=version(source.stat())
+            observed_ns=None
+            if poll_started is not None:
+                try:observed_ns=time.time_ns()
+                except OSError:pass
             cached=getattr(self,'_menu_context_file_cache',None)
             if cached and cached[0] is pending and cached[1]==key:
                 snapshot=cached[2]
-                if snapshot and snapshot.get('menu_phase')=='basic' and pending.get('applied_phase')=='basic':
-                    return
+                if snapshot:
+                    phase=snapshot.get('menu_phase')
+                    # A repeated acknowledgement has no new data. Keep the
+                    # deadline check above and never skip a rejected packet.
+                    if (phase=='reading' and pending.get('acked') and not pending.get('resume')
+                            and self.visible and pending['epoch']==self.menu_epoch):
+                        return
+                    if phase=='basic' and pending.get('applied_phase')=='basic':
+                        return
                 prepared=copy.deepcopy(cached[3]) if cached[3] is not None else None
                 if prepared and version(source.stat())!=key:
                     self._menu_context_file_cache=None
@@ -2582,12 +2633,22 @@ class Desktop:
         if snapshot is None and (pending.get('acked') or pending.get('applied_phase') or
                 not pending.get('ack_deadline') or time.monotonic()<=pending['ack_deadline']):
             return
-        timing=self._apply_menu_context(pending,snapshot,prepared)
+        timing=self._apply_menu_context(pending,snapshot,prepared,poll_started)
         if timing:
+            # NTFS last-write time is a boundary, not proof of rename or
+            # notification time. Discard both intervals on clock disagreement.
+            if observed_ns is not None:
+                selected=snapshot.get('plugin_time_ms')
+                if type(selected) in (int,float):
+                    modified=key[2]/1_000_000
+                    observed=observed_ns/1_000_000
+                    if selected<=modified<=observed<selected+60000:
+                        timing['selection_to_file_ms']=round(modified-selected,1)
+                        timing['file_to_poll_ms']=round(observed-modified,1)
             # Persist only after releasing the menu lock, never on the hook thread.
             self.hook_event_log.append('menu.data_ready',**timing)
 
-    def _menu_data_timing(self,pending,phase):
+    def _menu_data_timing(self,pending,phase,snapshot,poll_started):
         # Acknowledgements, native rejection and optional enrichment are not
         # first delivery. Never let an unavailable timer lose an accepted target.
         tick=pending.get('hook_tick_ms')
@@ -2599,12 +2660,52 @@ class Desktop:
                     'menu_phase':phase,'attempt':pending.get('attempt',0)}
             if 'published_clock' in pending:
                 timing['after_publish_ms']=round((time.perf_counter()-pending['published_clock'])*1000,1)
+            # Overlapping measurements, not additive stages. Only retain
+            # bounded durations from this first accepted packet.
+            if poll_started is not None:
+                apply_ms=round((time.perf_counter_ns()-poll_started)/1_000_000,1)
+                if 0<=apply_ms<60000:timing['packet_apply_ms']=apply_ms
+            age=self.menu_context_delivery['selection_age_ms']
+            if 0<=age<60000:timing['selection_age_ms']=age
+            plugin=snapshot.get('timings_ms')
+            selection=plugin.get('selection_ms') if isinstance(plugin,dict) else None
+            if type(selection) is int and 0<=selection<60000:
+                timing['plugin_selection_ms']=selection
+                checks=plugin.get('checkpoint_ms')
+                paths=plugin.get('menu_path_reads')
+                if type(checks) is int and 0<=checks<=selection:
+                    timing['checkpoint_ms']=checks
+                    # These four intervals partition each poll. Ignore incomplete
+                    # or inconsistent details from older or malformed packets.
+                    parts={key:plugin.get(key) for key in ('heartbeat_ms','request_ms','cancel_ms','command_ms')}
+                    if all(type(ms) is int and ms>=0 for ms in parts.values()) and sum(parts.values())==checks:
+                        timing.update(parts)
+                    ack=plugin.get('reading_ack_ms')
+                    if type(ack) is int and 0<=ack<=selection-checks:timing['reading_ack_ms']=ack
+                if type(paths) is int and 0<=paths<60000:timing['menu_path_reads']=paths
             return timing
         except (OSError,TypeError,ValueError):
             return None
 
+    def _invalid_menu_result(self,pending,phase):
+        # A terminal response normalized to unavailable cannot be repaired by
+        # polling the same file. Never reuse it, even if the clocks catch up.
+        if pending.get('applied_phase'):return
+        pending['read_stage']='invalid'
+        if (phase!='completed' or not pending.get('ack_deadline') or not pending.get('hook_tick_ms')
+                or pending.get('hover_return') or pending.get('busy_wake') or pending.get('text_target')
+                or getattr(self,'clipboard_epoch',None)==pending['epoch'] or self.stop.is_set()):return
+        panel=self.panel_context.current
+        if (panel.get('kind')!=('canvas' if pending.get('canvas_read') else 'layers')
+                or panel.get('input_focused') or not self._scope()):return
+        if self._schedule_menu_context_retry(pending,'invalid-result','图层状态已失效，正在重新读取…',0.04):
+            return
+        self.menu_context_delivery={'phase':'error','epoch':pending['epoch'],'reason':'invalid-result'}
+        self.menu_context_pending=None
+        self._emit_menu_context_state(pending['epoch'],'failed','无法核对图层状态，请重新读取',retryable=True)
+
     @window_transition
-    def _apply_menu_context(self,pending,snapshot,prepared):
+    def _apply_menu_context(self,pending,snapshot,prepared,poll_started=None):
         if self.menu_context_pending is not pending:return
         if pending.get('resume'):self.menu_context_pending=None;return
         now=time.monotonic()
@@ -2663,11 +2764,18 @@ class Desktop:
                     or getattr(self,'mask_preview',None) and not self.mask_preview.closed):return
             from .layer_context import fresh,flags
             if prepared is None:return
+            if not pending.get('applied_phase'):pending['read_stage']='filtered'
             value,shape=prepared
-            if not fresh(value):return
+            if not value.get('plugin_time_ms'):
+                return self._invalid_menu_result(pending,phase)
+            if not fresh(value):
+                if not pending.get('applied_phase'):pending['read_stage']='stale'
+                return
             from .layer_context import empty_canvas_target
             if value.get('kind') in ('unknown','none') and not (
-                    empty_canvas_target(value) and (pending.get('canvas_read') or value.get('quick_mask'))):return
+                    empty_canvas_target(value) and (pending.get('canvas_read') or value.get('quick_mask'))):
+                if not pending.get('applied_phase'):pending['read_stage']='no_target'
+                return
             if pending.get('applied_phase')=='basic' and any(
                     value.get(key)!=(self.menu_layer_context or {}).get(key) for key in ('session','document_id','layer_ids')):
                 self.menu_context_pending=None;return
@@ -2676,7 +2784,11 @@ class Desktop:
             if text_target and (value.get('kind')!='smart' or any(value.get(key)!=expected for key,expected in text_target.items())):
                 self.menu_context_pending=None;return
             panels=('generic','canvas','layers') if text_target else ('canvas',) if pending.get('canvas_read') else ('layers',)
-            if panel.get('kind') not in panels or panel.get('input_focused') or not self._scope():return
+            blocked=('panel' if panel.get('kind') not in panels else 'input' if panel.get('input_focused')
+                     else 'foreground' if not self._scope() else None)
+            if blocked:
+                if not pending.get('applied_phase'):pending['read_stage']=blocked
+                return
             active=not text_target and shape_editor_allowed(panel,shape,True,value)
             envelope={'epoch':pending['epoch'],'flags':flags(value),'shape':shape if active else {'available':False}}
             if panel.get('kind')=='layers' and value.get('gradient_invitation') and (active or value['kind'] in ('pixel','text','group','smart','adjustment')):
@@ -2693,22 +2805,29 @@ class Desktop:
                 active=False
                 payload=json.dumps({**envelope,'shape':{'available':False}}).encode('utf-8')
             accepted=bool(self._menu_packet(0x4d435458,payload))
+            if not pending.get('applied_phase'):pending['read_stage']='accepted' if accepted else 'rejected'
             self.menu_context_delivery={'phase':'applied' if accepted else 'native-rejected','epoch':pending['epoch'],
                 'menu_phase':phase,'kind':value['kind'],'selection_count':len(value['layer_ids']),
                 'packet_bytes':len(payload)+1,'selection_age_ms':max(0,round(time.time()*1000-value['plugin_time_ms'])),
                 'accepted':accepted,'editor_omitted':editor_omitted,'request_id':pending['id']}
             if accepted:
-                timing=self._menu_data_timing(pending,phase)
+                timing=self._menu_data_timing(pending,phase,snapshot,poll_started)
                 if timing:pending['first_delivery']=timing
                 if pending.get('first_delivery'):
                     self.menu_context_delivery.update({k:v for k,v in pending['first_delivery'].items()
-                                                       if k in ('data_ready_ms','after_publish_ms')})
+                                                       if k in ('data_ready_ms','after_publish_ms','packet_apply_ms','plugin_selection_ms')})
                 if pending.get('hover_return'):self.menu_epoch+=1
                 if pending.get('busy_wake'):
                     self.menu_epoch+=1;self.hold_active=False
                     pending['epoch']=self.menu_epoch;pending.pop('busy_wake',None)
                     self.menu_context_delivery['epoch']=self.menu_epoch
                 self.menu_layer_context=dict(value);self.color_editor_active=active
+                # A new MenuHost can still have the startup "no document"
+                # status when the first fresh selection arrives. Wake the
+                # regular status publisher once, without granting any actions
+                # from a cached title or blocking the layer reader on IPC.
+                refresh_status = (not pending.get('applied_phase') and value.get('layer_ids')
+                                  and self.process is not self.menu_document_host and self.status_changed)
                 if phase=='completed':self.menu_context_pending=None
                 else:
                     pending['applied_phase']=phase
@@ -2717,6 +2836,8 @@ class Desktop:
                     # the request expiry or extend any modifying operation.
                     pending['deadline']=max(pending['deadline'],pending.get('completion_deadline',pending['deadline']))
                 self._native_config()
+                if refresh_status:
+                    self.status_changed()
                 return timing
         except (OSError,ValueError,KeyError):return
 

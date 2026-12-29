@@ -18,8 +18,15 @@ async function host(version,official=false,socket=false,sdk=false){
    if(!files.has(name))throw Error('missing');
    return {async read(){return files.get(name);}};
  },async createFile(name){
+   if(name==='menu-context-result.json')control.menuOpens=(control.menuOpens||0)+1;
+   control.onOpen?.(name);
    if(name.startsWith('result-'))control.resultOpens=(control.resultOpens||0)+1;
    return {async write(raw){
+     if(name==='menu-context-result.json'){
+       const phase=JSON.parse(raw).menu_phase;
+       if(control.failMenu===phase){control.failMenu=null;throw Error('menu write failed');}
+       control.onMenuWrite?.(phase);
+     }
      if(name.startsWith('result-')){
        const value=JSON.parse(raw);
        const phase=value.phase==='accepted' && value.captured_target?'bound':value.phase;
@@ -57,6 +64,14 @@ async function host(version,official=false,socket=false,sdk=false){
  }:undefined,console:{log(){}},module:{exports:{}},Date:class extends Date{static now(){return control.now;}},setInterval(fn,ms){if(ms===16)poll=fn;},
    setTimeout(fn,ms){timers.push([ms,fn]);},require(name){
    if(socket && name==='fs')return {async readFile(path,options){
+     control.onRead?.(path.slice('plugin-data:/'.length));
+     if(path.startsWith('plugin-data:/menu-context-')){
+       const name=path.slice('plugin-data:/'.length);
+       assert.equal(options.encoding,'utf-8');
+       (control.menuPaths??=[]).push(name);
+       if(control.brokenPath===name || !files.has(name))throw Error('unavailable');
+       return files.get(name);
+     }
      assert.equal(path,'plugin-data:/probe-request.json');
      assert.equal(options.encoding,'utf-8');
      control.fileReads=(control.fileReads||0)+1;
@@ -86,6 +101,64 @@ async function host(version,official=false,socket=false,sdk=false){
      assert.notEqual(timer,-1,'Deferred shape checks use a bounded wake');
      return timers.splice(timer,1)[0][1]();
    }};
+}
+
+async function testMenuPublication(){
+ for(const event of ['select','close','set','undo']){
+   const x=await host('25.5.1',false,true),c=x.control;
+   const cache=x.files.get('layer-context.json'),reads=c.reads;
+   c.kind='pixel';
+   c.onRead=name=>{
+     if(name!=='probe-request.json'||c.reads===reads)return;
+     c.onRead=null;
+     if(event!=='set')c.ids=[21];
+     x.notify(event);
+   };
+   x.request();await x.poll();await settle();
+   assert.equal(x.result().menu_phase,'error','An invalidation in the final mailbox check must discard the first snapshot');
+   assert.equal(x.result().mask,undefined);
+   assert.equal(x.files.get('layer-context.json'),cache);
+   x.request('b'.repeat(32));await x.poll();await settle();
+   assert.deepEqual(x.result().layer_ids,c.ids);
+   assert.equal(x.result().menu_phase,'completed');
+ }
+ for(const step of ['cache','shape','text']){
+   const x=await host(),c=x.control,cache=x.files.get('layer-context.json');
+   if(step==='cache')c.onOpen=name=>{if(name==='layer-context.json')x.notify('select');};
+   if(step==='shape')c.block=true;
+   if(step==='text'){c.kind='smart';c.textBlock=true;c.textSource='outdated';}
+   x.request();const reading=x.poll();await settle();
+   assert.equal(x.result().menu_phase,'basic');
+   if(step==='cache'){
+     assert.equal(x.files.get('layer-context.json'),cache);
+     assert.equal(c.shapes,0);
+   }else{
+     x.notify('set');
+     if(step==='shape')x.release();else x.releaseText();
+   }
+   await reading;
+   assert.equal(x.result().menu_phase,'basic','Do not enrich a stale basic result');
+   assert.equal(x.result().shape_editor.available,false);
+   assert.equal(x.result().text_source_xmp,undefined);
+ }
+ for(const phase of ['reading','completed']){
+   const x=await host();x.control.kind='pixel';x.control.failMenu=phase;
+   x.request();await x.poll();
+   assert.equal(x.result().menu_phase,'error');
+   assert.equal(x.result().menu_request_id,'a'.repeat(32));
+   assert.equal(x.control.menuOpens,2,'Only the error receipt reopens after a write failure');
+   x.request('b'.repeat(32));await x.poll();
+   assert.equal(x.result().menu_phase,'completed');
+   assert.equal(x.control.menuOpens,3,'Never share the output entry between requests');
+ }
+ const x=await host('25.5.1',false,true),c=x.control;
+ c.kind='pixel';x.files.set('menu-context-cancel.json','{}');
+ c.onRead=name=>{c.now+=({'menu-context-request.json':2,'menu-context-cancel.json':3,'probe-request.json':4})[name];};
+ c.onMenuWrite=phase=>{if(phase==='reading')c.now+=1;};
+ x.request();await x.poll();
+ const t=x.result().timings_ms;
+ assert.deepEqual([t.checkpoint_ms,t.heartbeat_ms,t.request_ms,t.cancel_ms,t.command_ms,t.reading_ack_ms],[18,0,4,6,8,1]);
+ assert.equal(c.menuOpens,1);
 }
 
 async function testGroupPriority(){
@@ -293,6 +366,7 @@ async function testShapeGrace(){
  assert.equal(h.control.shapes,1);
 }
 async function main(){
+ if(!process.argv.includes('--baseline'))await testMenuPublication();
  if(!process.argv.includes('--baseline')){
    await testGroupPriority();
    await testShapeGrace();
@@ -387,6 +461,61 @@ async function main(){
  h=await host();h.control.kind='pixel';h.request();await h.poll();await settle();
  assert.equal(h.result().menu_phase,'completed');assert.equal(h.control.shapes,0,'Ordinary layers must not read vector metadata');
  if(!process.argv.includes('--baseline')){
+  for(const fallback of [false,true])for(const change of ['none','closed','replaced','command']){
+   const x=await host('24.0.1',false,true);
+   const request='menu-context-request.json',cancel='menu-context-cancel.json';
+   const id='a'.repeat(32),session=x.control.session;
+   x.control.kind='pixel';x.control.readBlock=true;
+   x.control.menuChecks=x.control.cancelChecks=0;x.control.menuPaths=[];
+   if(fallback)x.control.brokenPath=request;
+   x.files.set(cancel,JSON.stringify({id:'c'.repeat(32),session,token:'token'}));
+   x.request(id);x.poll();await settle();
+   assert.equal(x.result().menu_phase,'reading');
+   if(change==='closed')x.files.set(cancel,JSON.stringify({id,session,token:'token'}));
+   if(change==='replaced')x.request('b'.repeat(32));
+   if(change==='command')x.files.set('probe-request.json',JSON.stringify({id:'during-read',operation:'capture',token:'token',session,expires_at_ms:x.control.now+9000}));
+   x.control.readBlock=false;x.releaseRead();await settle();
+   assert.equal(x.result().menu_phase,change==='none'?'completed':'reading');
+   assert.equal(x.control.cancelChecks,0,'Cancellation must read the current path without re-opening a folder entry');
+   assert.ok(x.control.menuPaths.filter(p=>p===cancel).length>=2);
+   if(fallback){
+    assert.ok(x.control.menuChecks>=3);
+    assert.equal(x.control.menuPaths.filter(p=>p===request).length,1,'A failed path falls back for this read only');
+   }else assert.equal(x.control.menuChecks,1,'Only the initial discovery uses the entry API');
+   if(change==='none'){
+    assert.ok(x.result().timings_ms.menu_path_reads>=2);
+    assert.ok(x.result().timings_ms.checkpoint_ms>=0);
+   }
+   if(change==='replaced'){
+    x.control.brokenPath=null;
+    await x.poll();await settle();
+    assert.equal(x.result().menu_request_id,'b'.repeat(32));
+    assert.equal(x.result().menu_phase,'completed');
+    assert.ok(x.control.menuPaths.filter(p=>p===request).length>=3);
+   }
+   if(change==='command')assert.equal(x.control.captures,1);
+  }
+  for(const variant of ['missing','entry','invalid','foreign','expired-replacement']){
+   const x=await host('25.5.1',false,true);
+   const id='f'.repeat(32),cancel='menu-context-cancel.json',request='menu-context-request.json';
+   const live={id,session:x.control.session,token:'token'};
+   x.control.kind='pixel';x.control.readBlock=true;x.control.menuPaths=[];
+   if(variant==='entry'){
+    x.control.brokenPath=cancel;
+    x.files.set(cancel,JSON.stringify({...live,id:'a'.repeat(32)}));
+   }
+   x.request(id);x.poll();await settle();
+   assert.equal(x.result().menu_phase,'reading');
+   if(variant==='invalid')x.files.set(request,'{');
+   else if(variant==='expired-replacement')x.request('1'.repeat(32),{expires_at_ms:x.control.now-1});
+   else x.files.set(cancel,JSON.stringify(variant==='foreign'?{...live,session:'stale'}:live));
+   x.control.readBlock=false;x.releaseRead();await settle();
+   assert.equal(x.result().menu_phase,variant==='foreign'?'completed':'reading',variant);
+   if(variant==='entry'){
+    assert.equal(x.control.menuPaths.filter(p=>p===cancel).length,1);
+    assert.ok(x.control.menuPaths.filter(p=>p===request).length>=2);
+   }
+  }
   for(const incoming of ['none','closed','command','superseded'])for(const elapsed of [0,12]){
    h=await host();h.control.kind='pixel';h.control.extraChecks=40;
    const id='a'.repeat(32);

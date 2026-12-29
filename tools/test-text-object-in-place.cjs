@@ -8,6 +8,36 @@ const functions = source.slice(source.indexOf('    function proofStep('), source
 const documentFileStamp = source.slice(source.indexOf('    function documentFileStamp('), source.indexOf('    function proofStamp('));
 const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
 
+// PDF generation must apply the unscaled type once, then set matrix and anchor
+// together. A DOM position assignment after that can change the type size.
+{
+    const render = source.slice(source.indexOf('    function axisScale('),source.indexOf('    function historyAt('));
+    for (const [kind,xx,yy] of [['paint',1.19811183586774,1.19458450587867],['box',.92290749305821,.91757940306623]]) {
+        const matrix={xx,yy,tx:0,ty:0,xy:0,yx:0};
+        const click={horizontal:{_unit:'percentUnit',_value:12},vertical:{_unit:'percentUnit',_value:24}};
+        const raw={textShape:[{char:{_value:kind}}],orientation:{_value:'horizontal'},textClickPoint:click,transform:matrix};
+        const original=structuredClone(raw),calls=[],copy={id:2,textItem:{}};
+        const work={id:10,activeLayer:copy,artLayers:{add:()=>copy}};
+        const scope={source:{schema:1,canvas:{width:1500,height:1875},layer:{text:raw}},app:{activeDocument:work},
+            work,prepared:{},request:{},LayerKind:{TEXT:3},TextType:{},UnitValue:function(){},
+            checkSourceFonts(){},applyText:t=>calls.push(t),rawText:()=>raw,checkText(a,b,c,d,scaled){assert.equal(scaled,true)},
+            checkSourceLayout(){},compactBounds(){},saveSourcePdf(){calls.push('saved')},inlinePdf:false,preparingPdf:false};
+        const run=vm.runInNewContext(render+';renderSource',scope);
+        run(false);
+        assert.equal(calls.length,3);
+        assert.equal(calls[0].transform,undefined);
+        assert.equal(calls[1].transform,matrix);
+        assert.equal(calls[1].textClickPoint,click);
+        assert.equal(copy.textItem.position,undefined);
+        assert.deepEqual(raw,original);
+        for (const change of [{xx:-1},{yy:0},{tx:5},{xy:.01},{yx:.1},{yy:Infinity}]){
+            raw.transform={...matrix,...change};
+            assert.throws(()=>run(false),/requires horizontal/);
+        }
+        assert.equal(calls.length,3);
+    }
+}
+
 {
     const affineFrame = source.slice(source.indexOf('    function affineFrame('), source.indexOf('    function remapPdfFrame('));
     const correction = source.slice(source.indexOf('    function correctReplacementSnap('), source.indexOf('    function replace('));
@@ -53,6 +83,33 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
     const encoder = source.slice(source.indexOf('    function encode(v)'), source.indexOf('    function name(id)'));
     const check = source.slice(source.indexOf('    function signature(style)'), source.indexOf('    function checkSourceFonts('));
     const near = source.slice(source.indexOf('    function near('), source.indexOf('    function embeddedId('));
+    // Photoshop retains the type dimensions as pixels even when reporting points.
+    // Exercise the actual range verifier, including a later run with explicit leading.
+    const template=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/list-v1-mixed/300/expected.json'))).layer.text;
+    const dimensions=[11.11,15,18.3,23.4567,39.99,47,64.2,87.5,120.75,45.83333,11,9,100.125,7.8];
+    for(const dpi of [72,96,150,300,350,600,Math.fround(299.999)]){
+        const compare=vm.runInNewContext(encoder+near+check+
+            ';(function(a,b){return checkText(JSON.parse(a),JSON.parse(b))})',{source:{canvas:{resolution:dpi}}});
+        for(const unit of ['pointsUnit','pixelsUnit'])for(const value of dimensions){
+            const wanted=structuredClone(template),got=structuredClone(template);
+            const px=Math.fround(unit==='pointsUnit'?value*dpi/72:value);
+            for(const [index,field] of [[0,'size'],[1,'leading']]){
+                wanted.textStyleRange[index].textStyle[field]={_unit:unit,_value:value};
+                got.textStyleRange[index].textStyle[field]={_unit:'pointsUnit',_value:px*72/dpi};
+            }
+            const raw=JSON.stringify(wanted);
+            assert.doesNotThrow(()=>compare(JSON.stringify(got),raw),[dpi,unit,value].join(' '));
+            if(unit==='pixelsUnit'&&value===45.83333&&(dpi===150||dpi===350)){
+                got.textStyleRange[0].textStyle.size._value=dpi===150?21.9999975585937:9.42857038225446;
+                assert.doesNotThrow(()=>compare(JSON.stringify(got),raw));
+            }
+            for(const [index,field,offset] of [[0,'size',0],[1,'leading',15]]){
+                const changed=structuredClone(got);
+                changed.textStyleRange[index].textStyle[field]._value+=.001;
+                assert.throws(()=>compare(JSON.stringify(changed),raw),new RegExp('at '+offset+' '+field));
+            }
+        }
+    }
     for (const dpi of [72, 300]) {
         const model = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/list-v1-mixed', String(dpi), 'expected.json')));
         const expected = model.layer.text;
@@ -61,6 +118,75 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
             return vm.runInNewContext(encoder + near + check + ';checkText(' +
                 JSON.stringify(actual) + ',' + JSON.stringify(wanted) + ')', context);
         }
+        // A new render layer may omit the unused paragraph fallback. A
+        // positive result must still depend on every explicit glyph's style.
+        const scaled = structuredClone(expected);
+        scaled.textKey = 'ABCD';
+        scaled.kerningRange = [];
+        scaled.textStyleRange = [{...scaled.textStyleRange[0], from:0, to:4}];
+        scaled.paragraphStyleRange = [{...scaled.paragraphStyleRange[0], from:0, to:4}];
+        const paragraph = scaled.paragraphStyleRange[0].paragraphStyle;
+        paragraph.defaultStyle = {_obj:'textStyle', fontPostScriptName:'ArialMT',
+            size:{_unit:'pointsUnit',_value:12},autoLeading:true};
+        const rendered = structuredClone(scaled);
+        delete rendered.paragraphStyleRange[0].paragraphStyle.defaultStyle;
+        const compareScaled = vm.runInNewContext(encoder+near+check+
+            ';(function(a,b){return checkText(JSON.parse(a),JSON.parse(b),null,null,true)})',
+            {source:{canvas:{resolution:dpi}}});
+        const checkScaled = (a,b) => compareScaled(JSON.stringify(a),JSON.stringify(b));
+        assert.doesNotThrow(() => checkScaled(rendered,scaled));
+        assert.throws(() => verify(rendered,scaled),/defaultStyle/);
+        const newer = structuredClone(rendered);
+        const noList = newer.paragraphStyleRange[0].paragraphStyle;
+        noList.listTier=0;
+        noList.listStyle={
+            _obj:'listStyleDetails',
+            bulletListStyleTag:{_enum:'bulletListStyleTag',_value:'listStylePredefinedTagNone'},
+            listStylePredefinedTag:{_enum:'listStylePredefinedTag',_value:'listStylePredefinedTagNone'}
+        };
+        assert.doesNotThrow(() => checkScaled(newer,scaled));
+        assert.doesNotThrow(() => verify(newer,rendered));
+        for(const change of [
+            p => p.listTier=1,
+            p => p.listStyle.bulletListStyleTag._value='bullet',
+            p => p.listStyle.listStylePredefinedTag._value='numbered',
+            p => p.listStyle.extra=true,
+            p => delete p.listStyle.bulletListStyleTag,
+            p => delete p.listTier
+        ]){
+            const changed = structuredClone(newer);
+            change(changed.paragraphStyleRange[0].paragraphStyle);
+            assert.throws(() => checkScaled(changed,scaled),/listStyle|listTier/);
+        }
+        const split = structuredClone(scaled);
+        const first = split.textStyleRange[0];
+        first.to = 2;
+        first.textStyle.size = {_unit:'pointsUnit',_value:Math.fround(11.11)};
+        const second = structuredClone(first);
+        second.from = 2;
+        second.to = 5;
+        second.textStyle.size._value = 9;
+        split.textStyleRange.push(second);
+        const segmented = structuredClone(split);
+        delete segmented.paragraphStyleRange[0].paragraphStyle.defaultStyle;
+        assert.doesNotThrow(() => checkScaled(segmented,split));
+        delete segmented.textStyleRange[1].textStyle.baseParentStyle;
+        assert.doesNotThrow(() => checkScaled(segmented,split));
+        for(const field of ['size','fontAvailable','fontPostScriptName','baseParentStyle']){
+            const sparse = structuredClone(split);
+            delete sparse.textStyleRange[field==='baseParentStyle'?0:1].textStyle[field];
+            const missing = structuredClone(sparse);
+            delete missing.paragraphStyleRange[0].paragraphStyle.defaultStyle;
+            assert.throws(() => checkScaled(missing,sparse),/defaultStyle/);
+        }
+        const hole = structuredClone(split);
+        hole.textStyleRange[1].from = 3;
+        assert.throws(() => checkScaled(segmented,hole),/defaultStyle/);
+        segmented.textStyleRange[1].textStyle.size._value += .001;
+        assert.throws(() => checkScaled(segmented,split),/at 2 size/);
+        const wrong = structuredClone(rendered);
+        wrong.textStyleRange[0].textStyle.size._value += .001;
+        assert.throws(() => checkScaled(wrong,scaled),/at 0 size/);
         const actual = structuredClone(expected);
         function convert(style) {
             for (const key of ['size','leading']) {
@@ -90,6 +216,26 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
         const sameUnit = structuredClone(expected);
         sameUnit.textStyleRange[0].textStyle.size._value += 1e-10;
         assert.throws(() => verify(sameUnit), /at 0 size/);
+        if (dpi===300) {
+            const stale=structuredClone(expected),next=structuredClone(expected);
+            next.textStyleRange[0].textStyle.size={_unit:'pointsUnit',_value:11};
+            stale.textStyleRange[0].textStyle.size={_unit:'pointsUnit',_value:10.9999987792969};
+            assert.throws(()=>verify(stale,next),/at 0 size/);
+            for (const [unit,value,readback] of [
+                ['pointsUnit',47,46.9999987792969],
+                ['pointsUnit',11.11,11.1100003051758],
+                ['pixelsUnit',18.3,4.39199981689453]
+            ]) {
+                const wanted=structuredClone(expected),got=structuredClone(expected);
+                wanted.textStyleRange[0].textStyle.size={_unit:unit,_value:value};
+                const size=got.textStyleRange[0].textStyle.size={_unit:'pointsUnit',_value:readback};
+                assert.doesNotThrow(()=>verify(got,wanted));
+                for(const bad of [readback+1e-10,readback-0.001,value+1]){
+                    size._value=bad;
+                    assert.throws(()=>verify(got,wanted),/at 0 size/);
+                }
+            }
+        }
         const fractional = structuredClone(expected);
         fractional.textStyleRange[0].textStyle.size={_unit:'pointsUnit',_value:11.3};
         const stored = structuredClone(fractional);
@@ -192,7 +338,8 @@ function fixture({limit = 20, documentName = name + '.psd', undoRestores = true,
     const ctx = {
         doc, proof: false, inPlaceFixture: name, proofUnknown: false, work: null, historyId: 42,
         request: {id: 'b'.repeat(32)},
-        source: {schema: 1, canvas: {width: 600, height: 400, resolution: 72, mode: 'RGB', depth: 8, profile: doc.colorProfileName}},
+        anchor: {visible:true, parent:{typename:'Document'}},
+        source: {schema: 1, layer:{text:{}}, canvas: {width: 600, height: 400, resolution: 72, mode: 'RGB', depth: 8, profile: doc.colorProfileName}},
         app: {version: '24.0.1', documents: [doc], activeDocument: doc, preferences: {numberOfHistoryStates: limit}},
         historyAt: index => doc.historyStates[index - 1],
         historyIds: () => doc.historyStates.slice(),
@@ -247,6 +394,13 @@ assert.equal(unknown.renders, 1);
 assert.equal(unknown.proofUnknown, true);
 
 const production = fixture({documentName: 'editable.psd'});
+for (const [visible,parent,scale] of [[false,'Document',1],[true,'LayerSet',1],[true,'Document',1.28]]) {
+    const isolated=fixture();
+    isolated.anchor={visible,parent:{typename:parent}};
+    isolated.source.layer.text.transform={xx:scale,yy:1,xy:0,yx:0};
+    assert.equal(vm.runInContext(functions + 'currentSourceStamp()', isolated), null);
+    assert.equal(isolated.groups,0);
+}
 production.inPlaceFixture = undefined;
 assert.deepEqual([...vm.runInContext(renderOwned, production)], [41, 42]);
 for (const host of ['23.3.0','24.7.5','25.5.1','27.0.0']) {

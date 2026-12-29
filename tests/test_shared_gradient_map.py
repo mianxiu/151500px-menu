@@ -41,6 +41,7 @@ class SharedMapCapabilityTests(unittest.TestCase):
             with self.subTest(shared_trial=flag):
                 desktop=object.__new__(Desktop)
                 desktop.process=process=SimpleNamespace(pid=17,stdout=[])
+                desktop.overlay_closing=None
                 desktop.shared_map_ipc=Mock()
                 desktop.shared_map_ipc.ingest.return_value=False
                 desktop.attach=Mock()
@@ -268,15 +269,19 @@ class SharedMapIpcTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SharedMapNativeTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def menu_command():
+        exe=os.environ['PX_MENU_SHARED_MAP_TEST_EXE']
+        return [exe,'--menu-host'] if os.path.basename(exe).lower()=='151500px-menu.exe' else [exe]
+
     @unittest.skipUnless(os.environ.get('PX_MENU_SHARED_MAP_TEST_EXE'), 'Requires the isolated native component')
     async def test_regular_menuhost_only_advertises_when_both_gates_are_enabled(self):
-        exe = os.environ['PX_MENU_SHARED_MAP_TEST_EXE']
         sessions = []
         for first, second in (('0','0'), ('1','0'), ('0','1'), ('1','1'), ('1','1')):
             env = dict(os.environ, PX_MENU_GRADIENT_MAP_TRIAL=first,
                        PX_MENU_SHARED_GRADIENT_MAP_TRIAL=second)
             process = await asyncio.create_subprocess_exec(
-                exe, '--parent', str(os.getpid()), env=env, stdin=asyncio.subprocess.PIPE,
+                *self.menu_command(), '--parent', str(os.getpid()), env=env, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NO_WINDOW)
             try:
@@ -312,9 +317,8 @@ class SharedMapNativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_hidden_dock_uses_shared_pipe_until_main_eof(self):
         # The test deliberately admits the hidden peer. This handshake never
         # advertises the ordinary production MenuHost capability.
-        exe=os.environ['PX_MENU_SHARED_MAP_TEST_EXE']
         process=subprocess.Popen(
-            [exe,'--self-test-shared-surfaces','--shared-map-pipe',SESSION],
+            [*self.menu_command(),'--self-test-shared-surfaces','--shared-map-pipe',SESSION],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding='utf-8', creationflags=subprocess.CREATE_NO_WINDOW)
         loop=asyncio.get_running_loop()
