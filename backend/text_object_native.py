@@ -83,6 +83,42 @@ def locked_pdf_digest(path, handles, expected_size=None):
     return hashlib.sha256(_locked_pdf_bytes(path,handles,expected_size)).hexdigest()
 
 
+def _expand_xmp_seconds(data, start, xmp_start, size, masked, trailer_start):
+    """Account for the extra clock bytes in a classic, single-section PS PDF."""
+    header=data[start:xmp_start]
+    length=re.search(rb'/Length\s+(\d+)(?=[\s/>])',header)
+    if not length or length[1]!=str(size).encode() or header.count(b'/Length')!=1:
+        raise ValueError('分组 PDF 的 XMP 长度不明确')
+    prefix=header[:length.start(1)]+str(len(masked)).encode()+header[length.end(1):]
+    delta=len(prefix)+len(masked)-len(header)-size
+    # Offset changes must be exactly the result of the XMP expansion. Keep
+    # object ordering, generation numbers, free entries and all other bytes.
+    tail=data[trailer_start:]
+    pointer=re.search(rb'startxref\s+(\d+)\s+%%EOF\s*\Z',tail)
+    if not pointer or b'/Prev' in tail or b'/XRefStm' in tail or len(pointer[1])>10:
+        raise ValueError('分组 PDF 交叉引用格式无法核对')
+    offset=int(pointer[1])
+    table=data[offset:trailer_start]
+    rows=table.splitlines(keepends=True)
+    if (offset<=xmp_start+size or len(rows)<3 or rows[0].strip()!=b'xref' or
+            rows[1].split()!=[b'0',str(len(rows)-2).encode()]):
+        raise ValueError('分组 PDF 交叉引用表不完整')
+    for i in range(2,len(rows)):
+        entry=re.fullmatch(rb'(\d{10}) (\d{5}) ([nf])\s*',rows[i])
+        if not entry:
+            raise ValueError('分组 PDF 交叉引用条目无效')
+        if entry[3]==b'f':
+            continue
+        pos=int(entry[1])
+        obj=b'%d %d obj'%(i-2,int(entry[2]))
+        if (pos>=offset or start<pos<xmp_start+size or not data.startswith(obj,pos)):
+            raise ValueError('分组 PDF 对象位置不匹配')
+        if pos>start:
+            rows[i]=b'%010d'%(pos+delta)+rows[i][10:]
+    tail=tail[:pointer.start(1)]+str(offset+delta).encode()+tail[pointer.end(1):]
+    return b''.join((data[:start],prefix,masked,data[xmp_start+size:offset],*rows,tail))
+
+
 def _embedded_payload_digest(data):
     """Hash the entire PS-encoded PDF except its document IDs and creation clocks."""
     reader=PdfReader(BytesIO(data),strict=True)
@@ -98,15 +134,20 @@ def _embedded_payload_digest(data):
     xmp_start=data.index(xmp,start)
     if not xmp or xmp_start-start>512 or not data[xmp_start+len(xmp):].lstrip(b'\r\n').startswith(b'endstream'):
         raise ValueError('分组 PDF 的 XMP 对象边界不匹配')
-    def mask_unique(block,pattern):
+    def mask_unique(block,pattern,clock=False):
         def replace(match):
-            return match[1]+b'0'*len(match[2])+match[3]
+            value=match[2]
+            # Photoshop writes whole minutes without ":00" in the three XMP
+            # dates. Reference and final placement may straddle that second.
+            if clock and re.fullmatch(rb'\d{4}-\d\d-\d\dT\d\d:\d\d(?:Z|[+-]\d\d:\d\d)',value):
+                value+=b':00'
+            return match[1]+b'0'*len(value)+match[3]
         masked,count=re.subn(pattern,replace,block)
         if count!=1:raise ValueError('分组 PDF 的时间或文件标识字段不明确')
         return masked
     masked=xmp
     for tag in (b'xmp:CreateDate',b'xmp:ModifyDate',b'xmp:MetadataDate'):
-        masked=mask_unique(masked,rb'(<'+tag+rb'>)([0-9:T.+Z-]{19,35})(</'+tag+rb'>)')
+        masked=mask_unique(masked,rb'(<'+tag+rb'>)([0-9:T.+Z-]{19,35}|\d{4}-\d\d-\d\dT\d\d:\d\dZ)(</'+tag+rb'>)',clock=True)
     for tag in (b'xmpMM:DocumentID',b'xmpMM:InstanceID'):
         masked=mask_unique(masked,rb'(<'+tag+rb'>uuid:)([0-9a-fA-F-]{36})(</'+tag+rb'>)')
     info_ref=reader.trailer.raw_get('/Info')
@@ -117,11 +158,13 @@ def _embedded_payload_digest(data):
         info=mask_unique(info,rb'(/'+key+rb'\(D:)([0-9\x27+Z-]{14,24})(\))')
     trailer_start=data.rindex(b'trailer',0,data.rindex(b'startxref'))
     trailer=mask_unique(data[trailer_start:],rb'(/ID\[<)([a-fA-F0-9]{32}><[a-fA-F0-9]{32})(>\])')
-    # Fixed-length masks keep offsets and the entire xref table in the hash.
     result=bytearray(data)
-    result[xmp_start:xmp_start+len(xmp)]=masked
     result[info_start:info_end]=info
     result[trailer_start:]=trailer
+    if len(masked)==len(xmp):
+        result[xmp_start:xmp_start+len(xmp)]=masked
+    else:
+        result=_expand_xmp_seconds(result,start,xmp_start,len(xmp),masked,trailer_start)
     return hashlib.sha256(result).hexdigest()
 
 

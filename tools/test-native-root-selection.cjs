@@ -49,6 +49,37 @@ function clean(value){value={...value};for(const key of ['read_path','read_scope
 async function parity(m,targeted=true){const got=await m.api.selectionContextNative(null,!targeted);assert.deepEqual(clean(got),m.reference.selectionContext());return got;}
 (async()=>{
   let comparisons=0;
+  for(const bg of [true,false])for(const depth of [0,1,3,4,5]){
+    const active=layer(),siblings=[layer(),active,layer()];
+    let roots=siblings;
+    for(let i=0;i<depth;i++)roots=[layer('group',roots)];
+    const m=model(roots,bg);
+    m.doc.activeLayers=[active];
+    const previous={session:'s',document_id:m.doc.id,layer_ids:[active.id]};
+    const activity={idle_descriptors:0};
+    const read=checkpoint=>m.api.idleMiddleSelection(previous,checkpoint,activity);
+    if(depth>4){assert.equal(await read(),null);continue;}
+    for(const kind of ['pixel','text','smart','fill','gradient','pattern'])for(const lock of ['none','position','all']){
+      active.kind=kind;
+      const target=depth?roots[0]:active;
+      target.allLocked=lock==='all';target.positionLocked=lock==='position';
+      const before=activity.idle_descriptors;
+      assert.deepEqual(await read(),m.reference.selectionContext());
+      assert.equal(activity.idle_descriptors-before,18+2*depth);comparisons++;
+    }
+    assert.equal(m.control.trees,0);
+    m.control.badNeighbour=true;assert.equal(await read(),null);m.control.badNeighbour=false;
+    const cancelled=Object.assign(Error('yield'),{menuReadInterrupted:true});
+    await assert.rejects(read(()=>{throw cancelled;}),e=>e===cancelled);
+    m.doc.activeLayers=[siblings[0]];assert.equal(await read(),null);
+    m.doc.activeLayers=[active,siblings[0]];assert.equal(await read(),null);
+    m.doc.activeLayers=[active];
+    let changed=false;
+    m.control.onScalar=ref=>{if(!changed && ref._index!==undefined){active.allLocked=!active.allLocked;changed=true;}};
+    assert.equal(await read(),null,'locks changed during a bracketed read');
+    m.control.onScalar=null;
+    active.kind='curves';assert.equal(await read(),null,'ambiguous adjustment');
+  }
   for(const count of [1,4,100,300,5000])for(const bg of [false,true]){
     const m=model(Array.from({length:count},()=>layer()),bg);
     for(const index of new Set([0,Math.floor(count/2),count-1]))for(const kind of ['pixel','text','smart','fill','gradient','pattern','curves','video','3d'])for(const lock of ['none','position','all']){

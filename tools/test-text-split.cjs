@@ -81,6 +81,25 @@ for(const run of expanded.paragraphStyleRange)Object.assign(run.paragraphStyle,{
 const reconstructs=value=>stylesMatch(value,savedText,72,undefined,undefined,false,true);
 assert(reconstructs(expanded));
 assert(!stylesMatch(expanded,savedText,72));
+const noList=clone(savedText);
+Object.assign(noList.paragraphStyleRange[1].paragraphStyle,{
+  listTier:0,listStyle:{_obj:'listStyleDetails',
+    bulletListStyleTag:{_enum:'bulletListStyleTag',_value:'listStylePredefinedTagNone'},
+    listStylePredefinedTag:{_enum:'listStylePredefinedTag',_value:'listStylePredefinedTagNone'}}
+});
+assert(reconstructs(noList));
+assert(stylesMatch(savedText,noList,72,undefined,undefined,false,true));
+assert(!stylesMatch(noList,savedText,72));
+for(const alter of [
+  p=>p.listTier=1, p=>delete p.listTier, p=>delete p.listStyle,
+  p=>p.listStyle.bulletListStyleTag._value='bullet',
+  p=>p.listStyle.listStylePredefinedTag._value='numbered',
+  p=>delete p.listStyle.bulletListStyleTag, p=>p.listStyle.extra=true
+]){
+  const different=clone(noList);
+  alter(different.paragraphStyleRange[1].paragraphStyle);
+  assert(!reconstructs(different));
+}
 for(const field of ['directionType','textComposerEngine']){
   const missing=clone(expanded);delete missing.paragraphStyleRange[1].paragraphStyle[field];assert(!reconstructs(missing));
 }

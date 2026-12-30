@@ -7,6 +7,7 @@
     [ValidateRange(0,2147483647)][int]$PreserveDocumentId = 0,
     [ValidateRange(0,2147483647)][int]$ExpectedPhotoshopPid = 0,
     [ValidateRange(0,30)][int]$SoakMinutes = 0,
+    [ValidateRange(0,600)][int]$IdleSeconds = 0,
     [ValidateRange(1,10)][int]$Repeats = 3
 )
 $ErrorActionPreference = 'Stop'
@@ -218,13 +219,42 @@ function Wait-Idle([int]$ms = 10000) {
     }
     throw 'Idle timeout'
 }
-function Read-LogFrom([string]$path, [long]$offset) {
-    $fs = [IO.FileStream]::new($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+function Get-LogCursor([string]$path) {
+    # A receipt can be the first line after RotatingFileHandler rolls over.
+    # Pin a small byte range, not just a length or a recycled NTFS creation time.
+    $fs = [IO.File]::Open($path,'Open','Read',([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
     try {
-        if ($fs.Length -le $offset) { return '' }
-        $fs.Position = $offset
-        return ([IO.StreamReader]::new($fs, [Text.Encoding]::UTF8)).ReadToEnd()
+        $offset = $fs.Length
+        $length = [int][Math]::Min(128L, $offset)
+        $fs.Position = $offset - $length
+        $bytes = [IO.BinaryReader]::new($fs).ReadBytes($length)
+        if ($bytes.Length -ne $length) { throw 'Incomplete log marker' }
+        return @{offset=$offset; length=$length; marker=[Convert]::ToBase64String($bytes)}
     } finally { $fs.Dispose() }
+}
+function Read-LogFrom([string]$path, $cursor) {
+    # Re-read only the logs. Never reissue input when a result is missing.
+    # Open the current file first, so even a concurrent rename keeps a stable view.
+    $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $suffix = ''
+    foreach ($name in $path, "$path.1") {
+        try { $fs = [IO.File]::Open($name,'Open','Read',$share) }
+        catch [IO.FileNotFoundException] { return '' }
+        try {
+            if ($fs.Length -ge $cursor.offset) {
+                $fs.Position = $cursor.offset - $cursor.length
+                $marker = [IO.BinaryReader]::new($fs).ReadBytes($cursor.length)
+                if ([Convert]::ToBase64String($marker) -ceq $cursor.marker) {
+                    return ([IO.StreamReader]::new($fs,[Text.Encoding]::UTF8)).ReadToEnd() + $suffix
+                }
+            }
+            if ($name -eq $path) {
+                $fs.Position = 0
+                $suffix = ([IO.StreamReader]::new($fs,[Text.Encoding]::UTF8)).ReadToEnd()
+            }
+        } finally { $fs.Dispose() }
+    }
+    return ''
 }
 function Set-ResourceMode([string]$mode) {
     $failures = @()
@@ -340,10 +370,63 @@ function Get-BenchmarkMemory {
         if ($p.HasExited) { throw "Benchmark process exited: $($entry.role)" }
         $sample[$entry.role] = [ordered]@{
             pid=$p.Id; private_bytes=$p.PrivateMemorySize64; working_set_bytes=$p.WorkingSet64
-            handles=$p.HandleCount; threads=$p.Threads.Count
+            handles=$p.HandleCount; threads=$p.Threads.Count; cpu_ms=$p.TotalProcessorTime.TotalMilliseconds
         }
     }
     return $sample
+}
+function Get-ObserverCounters {
+    # Only read the current session's numeric counters. Do not retain wake credentials or document data.
+    $root = Join-Path $env:APPDATA 'Adobe\UXP\PluginsStorage\PHSP'
+    foreach ($path in (Get-ChildItem "$root\*\External\com.15100px.menu.offline-probe\PluginData\probe-last.json" -File)) {
+        try {
+            $stream = [IO.File]::Open($path.FullName,'Open','Read',([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            try { $hb = ([IO.StreamReader]::new($stream)).ReadToEnd() | ConvertFrom-Json }
+            finally { $stream.Dispose() }
+        } catch { continue }
+        if ($hb.session -ceq $uxpSession) {
+            $context = $null
+            try {
+                $file = Join-Path $path.DirectoryName 'layer-context.json'
+                $stream = [IO.File]::Open($file,'Open','Read',([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+                try { $context = ([IO.StreamReader]::new($stream)).ReadToEnd() | ConvertFrom-Json }
+                finally { $stream.Dispose() }
+            } catch { $context = $null }
+            if ($context.session -cne $uxpSession -or $context.document_id -ne $docId -or
+                ($context.layer_ids -join ',') -ne "$sourceId") { $context = $null }
+            return [ordered]@{
+                time=$hb.plugin_time_ms; activity=$hb.layer_observation.activity
+                selection_ms=$hb.layer_observation.background.selection_ms
+                context=($context | Select-Object document_id,layer_ids,kind,mask,quick_mask,collapse_group_ids,plugin_time_ms)
+                sdk=[bool]$hb.sdk_wake; socket=[bool]$hb.wake_channel; path_read=$hb.command_path_read
+            }
+        }
+    }
+}
+function Measure-PsdIdle {
+    Select-Layers @($sourceId)
+    Confirm-Foreground @($sourceId)
+    $history = Get-PsdHistoryId
+    Write-ProbeLog "$mode idle $IdleSeconds seconds, 10 seconds warmup"
+    Start-Sleep -Seconds 10
+    $null = Wait-Idle
+    $before = Get-ObserverCounters
+    $samples = @(Get-BenchmarkMemory)
+    $until = $samples[0].tick + 1000*$IdleSeconds
+    # No COM, API traffic or input during the measured interval.
+    do {
+        if ([RealPsdWin32]::GetForegroundWindow() -ne $psMain) { throw 'Lost focus during idle' }
+        $remaining = $until - [double][RealPsdWin32]::GetTickCount64()
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([math]::Min(5000.0,$remaining)) }
+        $samples += Get-BenchmarkMemory
+    } while ($samples[-1].tick -lt $until)
+    $after = Get-ObserverCounters
+    if ([RealPsdWin32]::GetForegroundWindow() -ne $psMain -or (Get-PsdHistoryId) -ne $history) {
+        throw 'Focus or history changed during idle'
+    }
+    Confirm-Foreground @($sourceId)
+    Write-ProbeLog "$mode idle delta PS CPU ms=$($samples[-1].ps.cpu_ms - $samples[0].ps.cpu_ms), private bytes=$($samples[-1].ps.private_bytes - $samples[0].ps.private_bytes), counters=$($after.activity | ConvertTo-Json -Compress)"
+    return [ordered]@{samples=$samples; observer_before=$before; observer_after=$after}
 }
 $serviceLog = Join-Path $st.data_dir 'service.log'
 $st = Wait-Idle
@@ -507,10 +590,10 @@ function Confirm-Foreground([int[]]$ids) {
     if ((Get-SelectedIds) -ne ($ids -join ',')) { throw 'Layer selection changed before input' }
 }
 
-function Read-BenchmarkLog([long]$offset, [string]$pattern, [int]$timeout = 8000) {
+function Read-BenchmarkLog($cursor, [string]$pattern, [int]$timeout = 8000) {
     $wait = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $chunk = Read-LogFrom $serviceLog $offset
+        $chunk = Read-LogFrom $serviceLog $cursor
         if ($chunk -match $pattern) { return $Matches[1] }
         if ($chunk -match '(?s)Desktop action failed.*?RuntimeError: ([^\r\n]+)') {
             throw "Desktop action failed. Preserve the trace without retry: $($Matches[1])"
@@ -530,11 +613,11 @@ function Invoke-Shortcut($case) {
     Confirm-Foreground $case.ids
     if ($paste -and (Count-Fx $case.ids) -ne 0) { throw 'Paste target has pre-existing effects' }
     if ($paste) { $before = Get-PsdHistoryId }
-    $offset = (Get-Item -LiteralPath $serviceLog).Length
+    $cursor = Get-LogCursor $serviceLog
     $beforeKey = [RealPsdWin32]::GetTickCount64()
     $sw = [Diagnostics.Stopwatch]::StartNew()
     [RealPsdWin32]::SendCapsChord($psMain, [byte]$case.vk, [bool]$case.shift)
-    $rec = Read-BenchmarkLog $offset "Native $kind receipt (\{[^\r\n]+\})" | ConvertFrom-Json
+    $rec = Read-BenchmarkLog $cursor "Native $kind receipt (\{[^\r\n]+\})" | ConvertFrom-Json
     $wall = [math]::Round($sw.Elapsed.TotalMilliseconds,1)
     if (-not $rec -or $rec.outcome -ne 'verified' -or $rec.command -ne $case.command -or
         $rec.type -ne "$kind.direct" -or $rec.session -cne $uxpSession -or $rec.pid -ne $psProc.Id -or
@@ -605,6 +688,7 @@ try {
         Set-ResourceMode $mode
         $profile = [ordered]@{mode=$mode; cases=[ordered]@{}; memory_before=Get-BenchmarkMemory}
         $report.profiles += $profile
+        if ($IdleSeconds) { $profile.idle = Measure-PsdIdle }
         if ($MeasureMenu) {
             $duration = if ($mode -eq 'LowCpu') { $SoakMinutes } else { 0 }
             $profile.tab = Invoke-MenuProbe $duration $Repeats
@@ -617,11 +701,12 @@ try {
         }
         Confirm-Foreground @($sourceId)
         if ((Count-Fx @($sourceId)) -ne 1) { throw 'Missing source style' }
-        $copyOffset = (Get-Item -LiteralPath $serviceLog).Length
+        $copyCursor = Get-LogCursor $serviceLog
         [RealPsdWin32]::SendCapsChord($psMain, 67, $false)
-        $profile.copy_ms = [double](Read-BenchmarkLog $copyOffset 'Clipboard copyStyle result delivered in ([\d.]+)ms')
+        $profile.copy_ms = [double](Read-BenchmarkLog $copyCursor 'Clipboard copyStyle result delivered in ([\d.]+)ms')
         Confirm-Foreground @($sourceId)
         Start-Sleep -Milliseconds 700
+        if ($IdleSeconds) { $profile.before_cases = Get-BenchmarkMemory }
         foreach ($case in $cases) {
             $samples = @()
             for ($i = 1; $i -le $Repeats; $i++) {
@@ -632,6 +717,8 @@ try {
             }
             $summary = [ordered]@{samples=$samples; native_ms=Get-Stats $samples.native_ms; wall_ms=Get-Stats $samples.wall_ms}
             if ($case.command -eq 'pasteStyle') { $summary.ps_am_ms = Get-Stats $samples.ps_am_ms }
+            # Sample between groups, outside the timed shortcut and undo.
+            if ($IdleSeconds) { $summary.memory_after = Get-BenchmarkMemory }
             $profile.cases[$case.name] = $summary
         }
         if ($basic -and $MeasureMenu) {

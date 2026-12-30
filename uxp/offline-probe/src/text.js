@@ -418,6 +418,9 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     return value._unit==='pixelsUnit'?value._value:value._unit==='pointsUnit'&&Number.isFinite(resolution)&&resolution>0?value._value*resolution/72:NaN;
   }
   // On a newly reconstructed text layer Photoshop expands sparse horizontal Optyca paragraphs.
+  const noListStyle={_obj:'listStyleDetails',
+    bulletListStyleTag:{_enum:'bulletListStyleTag',_value:'listStylePredefinedTagNone'},
+    listStylePredefinedTag:{_enum:'listStylePredefinedTag',_value:'listStylePredefinedTagNone'}};
   const reconstructedParagraphDefaults={
     align:{_enum:'alignmentType',_value:'left'},autoLeadingPercentage:1.2,
     burasagari:{_enum:'burasagari',_value:'burasagariStandard'},hangingRoman:false,hyphenate:false,
@@ -462,6 +465,12 @@ function createTextTools(ps,session,capture,readTree,options={}) {
         // Photoshop omits the mojikumi descriptor when the selected set is Off.
         if(field==='paragraphStyle'&&same(style.mojiKumiName,{_enum:'mojiKumiName',_value:'Photoshop6MojiKumiNone'}))
           delete style.mojiKumiName;
+        // PS 26 materializes this exact pair on a scratch layer rebuilt from
+        // older text. Keep partial descriptors, real lists and normal edits strict.
+        if(reconstructed&&field==='paragraphStyle'&&style.listTier===0&&same(style.listStyle,noListStyle)){
+          delete style.listStyle;
+          delete style.listTier;
+        }
         if(field==='paragraphStyle')for(const key of paragraphDistances)if(style[key]!==undefined){if(resolution===undefined)resolution=ps.app.activeDocument.resolution;style[key]=style[key]===0?0:Math.fround(pixels(style[key],resolution));}
         if(reconstructed&&field==='paragraphStyle'&&style.textComposerEngine?._value==='textOptycaComposer'&&style.directionType?._value==='dirLeftToRight'){
           for(const [name,value] of Object.entries(reconstructedParagraphDefaults))

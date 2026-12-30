@@ -49,6 +49,12 @@ async function host(version,official=false,socket=false,sdk=false){
    observeShape:async(context,force,catalog,checkpoint)=>{control.shapes++;if(control.block)await new Promise(r=>{release=r;});if(checkpoint)await checkpoint(true);control.afterShape=(control.afterShape||0)+1;if(control.shapeFail)throw Error('color unavailable');
      return {available:true,revision:'s:1'};}};
  labels.captureSelection=labels.capture;
+ labels.idleMiddleSelection=async(previous,checkpoint)=>{
+   control.middle=(control.middle||0)+1;
+   await checkpoint(true);
+   if(control.badScalar)throw Error('unsupported property');
+   return {session:control.session,document_id:1,layer_ids:previous.layer_ids,kind:'pixel',mask:15,quick_mask:127};
+ };
  labels.captureGroupTarget=async()=>{
    if(control.blockGroupCheck)await new Promise(resolve=>{control.releaseGroupCheck=resolve;});
    return {...await labels.capture(),layer_ids:control.ids.slice()};
@@ -461,6 +467,48 @@ async function main(){
  h=await host();h.control.kind='pixel';h.request();await h.poll();await settle();
  assert.equal(h.result().menu_phase,'completed');assert.equal(h.control.shapes,0,'Ordinary layers must not read vector metadata');
  if(!process.argv.includes('--baseline')){
+  for(const version of ['23.3.1','24.0.1','25.5.1','26.0.0']){
+   const x=await host(version),c=x.control;
+   assert.equal(c.middle,undefined,'startup always uses the full reader');
+   const first=c.reads;
+   c.now+=1100;await x.poll();
+   if(version!=='24.0.1'){
+     assert.equal(c.middle,undefined);
+     assert.equal(c.reads,first+1);
+     continue;
+   }
+   assert.equal(c.middle,1);
+   assert.equal(c.reads,first);
+   c.badScalar=true;c.now+=1100;await x.poll();
+   assert.equal(c.reads,first+1,'unsupported scalar must immediately use DOM');
+   c.now+=1100;await x.poll();
+   assert.equal(c.middle,2,'do not repeat unsupported reads on every poll');
+   assert.equal(c.reads,first+2);
+   c.ids=[15];x.notify('select');await settle();
+   assert.equal(c.reads,first+3,'changed selections always start with a full DOM read');
+   c.badScalar=false;c.now+=1100;await x.poll();assert.equal(c.middle,3);
+   x.request();await x.poll();
+   assert.deepEqual(x.result().layer_ids,[15]);
+   assert.equal(x.result().kind,'shape-fill','an explicit menu never uses the idle snapshot');
+  }
+  // Repeated idle discovery reopens the current path, never a previous
+  // File. An API failure must see the replacement through getEntry now.
+  for(const fallback of [false,true]){
+   const x=await host('24.0.1',false,true),c=x.control;
+   c.kind='pixel';
+   x.request();await x.poll();await settle();
+   const name='menu-context-request.json';
+   c.menuChecks=0;c.menuPaths=[];
+   if(fallback)c.brokenPath=name;
+   x.request('b'.repeat(32));await x.poll();await settle();
+   assert.equal(x.result().menu_request_id,'b'.repeat(32));
+   assert.ok(c.menuPaths.includes(name));
+   if(fallback)assert.ok(c.menuChecks>0);
+   else assert.equal(c.menuChecks,0);
+   x.files.delete(name);c.now+=100;await x.poll();
+   x.request('c'.repeat(32));await x.poll();await settle();
+   assert.equal(x.result().menu_request_id,'c'.repeat(32));
+  }
   for(const fallback of [false,true])for(const change of ['none','closed','replaced','command']){
    const x=await host('24.0.1',false,true);
    const request='menu-context-request.json',cancel='menu-context-cancel.json';

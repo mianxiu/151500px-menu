@@ -46,6 +46,9 @@ const clone=value=>JSON.parse(JSON.stringify(value));
   const parts=[{source:{},xmp:'first',source_sha256:'a',lockedSize:100},{source:{},xmp:'second',source_sha256:'b',lockedSize:101}];
   let selected,final;
   const env={doc,anchor,splitSources:parts,splitFinal:[],prepared:{},request:{},splitIndex:-1,near:(a,b)=>JSON.stringify(a)===JSON.stringify(b),
+   app:{activeDocument:doc},sourceLayerState(inventoryOnly){
+    assert.equal(inventoryOnly,true);return doc.layers.map(l=>({id:l.id,parent:doc.id}));
+   },
    renderFile:()=>({exists:true,length:parts[env.splitIndex].lockedSize}),embeddedId:l=>l.content,
    target:()=>assert.equal(doc.activeLayer.id,anchor.id),
    withCanvasSelection:()=>{
@@ -60,7 +63,7 @@ const clone=value=>JSON.parse(JSON.stringify(value));
    publishFinal:v=>{final=clone(v);}
   };
   vm.runInNewContext(part('layerInventory','prepareSplitPdfs')+part('placeSplit','replaceContents')+
-   'splitInventory=layerInventory(doc);placeSplit()',env);
+   'splitInventory=layerInventory();placeSplit()',env);
   assert.deepEqual(clone(env.result),{verified:true,count:2,layer_id:10,layer_ids:[10,11],engine:'native-pdf-vector'});
   assert.deepEqual(doc.layers.map(l=>l.id),[3,10,11,14]);assert.equal(doc.activeLayer.id,10);
   assert.deepEqual(final.groups,[{id:10,xmp:'first'},{id:11,xmp:'second'}]);

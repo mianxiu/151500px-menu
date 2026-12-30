@@ -30,6 +30,40 @@ def stats(values):
     return {"n": n, "median": median(ordered), "p95": ordered[(95 * n - 1) // 100], "max": ordered[-1]}
 
 
+def resources(profile, pids, seconds):
+    """Process counters cover real elapsed intervals, including Photoshop's own work."""
+    samples = profile["idle"]["samples"]
+    require(len(samples) >= 2, "missing idle samples")
+    pairs = profile.get("tab", {}).get("pairs", [])
+    points = samples + [pair["memory_closed"] for pair in pairs] + [profile["memory_after"]]
+    ticks = [duration(p["tick"]) for p in points]
+    require(all(a < b for a, b in zip(ticks, ticks[1:])), "invalid process sample order")
+    elapsed = samples[-1]["tick"] - samples[0]["tick"]
+    require(elapsed >= seconds * 1000, "short idle interval")
+    result = {"idle_ms": elapsed, "operations_ms": ticks[-1] - samples[-1]["tick"]}
+    for role in ("ps", "backend", "menu", "hotkey"):
+        pid = pids[role]
+        rows = [p[role] for p in points]
+        require(type(pid) is int and pid > 0 and all(row["pid"] == pid for row in rows), "PID changed")
+        cpu = [duration(row["cpu_ms"]) for row in rows]
+        require(all(a <= b for a, b in zip(cpu, cpu[1:])), "CPU time decreased")
+        end = len(samples) - 1
+        counters = {"idle_cpu_ms": cpu[end] - cpu[0],
+                    "operations_cpu_ms": cpu[-1] - cpu[end],
+                    "idle_interval_cpu_ms": stats(cpu[i+1] - cpu[i] for i in range(end))}
+        if pairs:
+            counters["through_last_menu_cpu_ms"] = cpu[-2] - cpu[end]
+            counters["after_last_menu_cpu_ms"] = cpu[-1] - cpu[-2]
+        for field in ("private_bytes", "working_set_bytes"):
+            values = [row[field] for row in rows]
+            require(all(type(value) is int and value > 0 for value in values), "invalid memory sample")
+            counters[field] = {"idle_start": values[0], "idle_end": values[end],
+                               "idle_delta": values[end] - values[0], "idle_peak": max(values[:end+1]),
+                               "operations_end": values[-1]}
+        result[role] = counters
+    return result
+
+
 def phases(sample, paste):
     row = {key: duration(sample[key]) for key in TIMES}
     if paste:
@@ -55,6 +89,8 @@ def summarize(report):
                 "unverified source PSD")
     repeats = report["repeats"]
     require(type(repeats) is int and 1 <= repeats <= 10, "invalid repeats")
+    seconds = report.get("idle_seconds", 0)
+    require(type(seconds) is int and 0 <= seconds <= 600, "invalid idle duration")
     sessions, results = set(), []
     for run in report["results"]:
         session = run["uxp_session"]
@@ -73,6 +109,8 @@ def summarize(report):
         for profile in run["profiles"]:
             result = {k: run[k] for k in ("backend", "uxp", "ps_version", "layer_count")}
             result.update(mode=profile["mode"], cases={})
+            if seconds:
+                result["resources"] = resources(profile, run["pids"], seconds)
             if report["measure_menu"]:
                 probe = profile["tab"]
                 tab = probe["samples"]

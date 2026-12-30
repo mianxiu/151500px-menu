@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.347';
+const probeVersion = '0.3.350';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -25,7 +25,7 @@ const inputTool=(()=>{
     try {
       if(pendingReceipt)await flushReceipt(folder);
       let request;
-      try {const raw=await(await folder.getEntry('input-tool-request.json')).read();if(raw.length>2048)return;request=JSON.parse(raw);}catch(_){return;}
+      try {const raw=await observerText(folder,'input-tool-request.json');if(raw.length>2048)return;request=JSON.parse(raw);}catch(_){return;}
       const now=Date.now();
       if(!request || typeof request!=='object' || Array.isArray(request) || request.schema!==1 || request.token!==token || request.session!==session ||
          typeof request.id!=='string' || !/^[0-9a-f]{32}$/.test(request.id) || request.id===lastId ||
@@ -143,7 +143,8 @@ let contextInterval=100;
 // Notifications invalidate the observation. A bounded fallback detects
 // silent script changes; no idle observation authorizes a write.
 let groupBurstUntil=0,groupWakeUntil=0,groupObservation=null,groupPollMissed=false;
-const activity={full_reads:0,id_checks:0,observer_scans:0,command_checks:0,event_wakes:0,command_wakes:0,menu_wakes:0};
+const activity={full_reads:0,id_checks:0,idle_middle:0,idle_descriptors:0,idle_fallback:0,
+  observer_scans:0,observer_path_reads:0,command_checks:0,event_wakes:0,command_wakes:0,menu_wakes:0};
 let observation={activity};
 let pendingResponse=null;
 let completedReceipts=[];
@@ -277,7 +278,7 @@ function validSmartCopy(request) {
     typeof value.cache_token==='string' && value.cache_token.length<=128 && value.cache_token.startsWith(session+':clipboard:');
 }
 // Rejected packets stay on disk for their owner, but cannot reserve the host.
-let consumedGroupRaw=null;
+let ignoredCommandRaw=null;
 // Read the current path after each atomic replacement. Never retain a file
 // handle across publications or cache the contents of an unseen request.
 let commandFS=null;
@@ -300,13 +301,13 @@ async function readCommand(folder) {
   activity.command_checks++;
   try {
     const raw=await commandText(folder);
-    if(raw.length>65536 || raw===consumedGroupRaw)return null;
+    if(raw.length>65536 || raw===ignoredCommandRaw)return null;
     const command=JSON.parse(raw);
     if(!command || command.known_style_paste!==undefined)return null;
-    // Only remember an exact, already consumed group command. A checkpoint
-    // observing an unseen request must still let the dispatcher read it.
-    if(command.command==='collapseGroups' && raw.length<=4096 && seen.has(command.id)){
-      consumedGroupRaw=raw;
+    // Only these rejections are permanent for the lifetime of this session.
+    // A checkpoint seeing a new command or a future deadline cannot consume it.
+    if(raw.length<=4096 && (seen.has(command.id) || command.session && command.session!==session)){
+      ignoredCommandRaw=raw;
       return null;
     }
     const arrange=command.operation==='set_label' && command.command==='layer.arrange';
@@ -341,7 +342,7 @@ function menuReadPending(request,now) {
 }
 async function refreshMenuContext(folder,now,onCommand) {
   let request;
-  try {request=JSON.parse(await (await folder.getEntry('menu-context-request.json')).read());}catch(_){return false;}
+  try {request=JSON.parse(await observerText(folder,'menu-context-request.json'));}catch(_){return false;}
   const pending=menuReadPending(request,now);
   if(!pending || deferredMenuShape?.id!==request.id)deferredMenuShape=null;
   if(!pending)return false;
@@ -503,7 +504,7 @@ async function refreshMenuContext(folder,now,onCommand) {
 }
 async function refreshLayerSearch(folder,now,priorityCheckpoint) {
   let request;
-  try {request=JSON.parse(await(await folder.getEntry('layer-search-request.json')).read());}catch(_){return false;}
+  try {request=JSON.parse(await observerText(folder,'layer-search-request.json'));}catch(_){return false;}
   if(request.token!==token||request.session!==session||!/^[0-9a-f]{32}$/.test(request.id)||request.id===searchRefreshId||!Number.isFinite(request.expires_at_ms)||request.expires_at_ms<now||request.expires_at_ms>now+30000)return false;
   searchRefreshId=request.id;
   async function checkpoint() {
@@ -711,10 +712,21 @@ async function updateLayerContext(folder,now,force=false,prepared=null,checkpoin
   groupObservation=null;
   let value;
   let error='';
+  let skipMiddle=previous?.generation===generation && previous.skipMiddle;
   try {
     const readCheckpoint=checkpoint && layerReadCheckpoint(checkpoint);
     if(prepared && !nativeSelection && labels.selectionMatches(prepared))value=prepared;
-    else {activity.full_reads++;value=await labels.selectionContextFresh(readCheckpoint);}
+    else {
+      activity.full_reads++;
+      if(hostVersion==='24.0.1' && !nativeSelection && !force && listening && previous?.generation===generation &&
+          previous.middle && !skipMiddle && labels.idleMiddleSelection){
+        try {value=await labels.idleMiddleSelection(previous,readCheckpoint,activity);}
+        catch(e){if(e.menuReadInterrupted)throw e;}
+        if(value)activity.idle_middle++;
+        else {activity.idle_fallback++;skipMiddle=true;}
+      }
+      if(!value)value=await labels.selectionContextFresh(readCheckpoint);
+    }
     if(readCheckpoint)await readCheckpoint(true);
   }
   catch(e) {if(e.menuReadInterrupted){observation.background={interrupted:e.reason,elapsed_ms:Date.now()-now,completed_at_ms:Date.now()};return;}
@@ -737,7 +749,9 @@ async function updateLayerContext(folder,now,force=false,prepared=null,checkpoin
   const signature=JSON.stringify(state);
   if(!error && !nativeSelection && (listening || readDone<groupBurstUntil) && value?.session===session &&
      value.layer_ids?.length>0 && value.layer_ids.length<=4){
-    groupObservation={session,document_id:value.document_id,layer_ids:value.layer_ids.slice(),generation,readAt:readDone};
+    groupObservation={session,document_id:value.document_id,layer_ids:value.layer_ids.slice(),generation,readAt:readDone,
+      middle:value.layer_ids.length===1 && value.mask===15 && ['pixel','text','smart','shape-fill'].includes(value.kind),
+      skipMiddle:skipMiddle && value.document_id===previous.document_id && value.layer_ids[0]===previous.layer_ids[0]};
   }
   if(force || signature!==contextSignature || readDone-contextWriteAt>=900) {
     if(await record(folder,'layer-context.json',snapshot,()=>generation===contextGeneration)===false)return;
@@ -795,7 +809,7 @@ function requestWriter(folder,name,reuse) {
     catch(error){entry=null;throw error;}
   };
 }
-function currentFileReader(folder,name,fast,stats=null) {
+function currentFileReader(folder,name,fast,stats=null,counter='menu_path_reads') {
   // The backend atomically replaces the input. Resolve the current path for
   // every read. A host without path support falls back for this request only.
   let reader=fast && commandFS;
@@ -804,7 +818,7 @@ function currentFileReader(folder,name,fast,stats=null) {
       try {
         const raw=await reader.readFile('plugin-data:/'+name,{encoding:'utf-8'});
         if(typeof raw==='string'){
-          if(stats)stats.menu_path_reads++;
+          if(stats)stats[counter]++;
           return raw;
         }
       } catch(_) {}
@@ -814,6 +828,19 @@ function currentFileReader(folder,name,fast,stats=null) {
     }
     return (await folder.getEntry(name)).read();
   };
+}
+// The three observer mailboxes are replaced atomically. On PS 24.0.1
+// avoid constructing a new UXP File on every poll of an existing mailbox.
+// Discover a missing mailbox via the ordinary entry API as before. A path
+// failure falls back in the same tick, independently for each mailbox.
+const observerReaders=new Map();
+async function observerText(folder,name){
+  const reader=observerReaders.get(name);
+  if(reader)return reader();
+  const text=await (await folder.getEntry(name)).read();
+  if(hostVersion==='24.0.1' && commandFS)
+    observerReaders.set(name,currentFileReader(folder,name,true,activity,'observer_path_reads'));
+  return text;
 }
 async function readHeartbeat(folder) {
   return publishHeartbeat(folder,'read-progress',5000,{read_only_work:true});
@@ -1026,7 +1053,7 @@ async function probe(reason) {
         await readHeartbeat(folder);
         let menu;
         const command=await readCommand(folder);
-        try {menu=JSON.parse(await(await folder.getEntry('menu-context-request.json')).read());}catch(_){}
+        try {menu=JSON.parse(await observerText(folder,'menu-context-request.json'));}catch(_){}
         const pendingCommand=command && command.expires_at_ms>=Date.now();
         const pendingMenu=menuReadPending(menu,Date.now());
         if(pendingCommand || pendingMenu){

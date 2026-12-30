@@ -29,7 +29,7 @@ foreach ($name in 'test-vm', 'vm-bench-256', 'vm-guest-bench-256', 'vm-real-psd-
     if ($name -eq 'test-vm') { continue }
     Assert-Condition ($ast.Extent.Text -notmatch 'Mount-VHD|Set-VMHost|Set-VMHardDiskDrive|New-VHD|Stop-Process|Checkpoint-VM') "Unexpected host or process changes in $name"
 }
-foreach ($name in 'Assert-TestVmIsolation', 'Get-Stats', 'Read-BenchmarkLog', 'Invoke-Shortcut',
+foreach ($name in 'Assert-TestVmIsolation', 'Get-Stats', 'Get-LogCursor', 'Read-LogFrom', 'Read-BenchmarkLog', 'Invoke-Shortcut',
                   'Confirm-PasteAndUndo', 'Assert-BenchmarkResult', 'Set-ResourceMode', 'Write-ProbeLog','Read-PsdState','Complete-RetiredMenu','Get-GuestBackendProcesses') {
     . ([scriptblock]::Create($functions[$name]))
 }
@@ -97,6 +97,34 @@ try {
     Assert-Condition (([IO.File]::ReadAllLines($runLog) -join ',') -eq 'sample 1,sample 2') 'Shared log reader'
 } finally { [IO.File]::Delete($runLog) }
 
+# The first line of a rotated service.log may be the only receipt. The
+# previous log must still identify the marker taken before the chord.
+$serviceLog = [IO.Path]::GetTempFileName()
+try {
+    $old = ('x' * 600) + 'Native layer receipt {stale}'
+    $pattern = 'Native layer receipt (\{[^}]+\})'
+    [IO.File]::WriteAllText($serviceLog,$old)
+    $cursor = Get-LogCursor $serviceLog
+    Assert-Condition ((Read-LogFrom $serviceLog $cursor) -eq '') 'Ignore earlier receipts'
+    [IO.File]::AppendAllText($serviceLog,'tail')
+    Assert-Condition ((Read-LogFrom $serviceLog $cursor) -eq 'tail') 'Same file append'
+    [IO.File]::WriteAllText("$serviceLog.1",$old + 'tail')
+    [IO.File]::WriteAllText($serviceLog,'Native layer receipt {current}')
+    Assert-Condition ((Read-BenchmarkLog $cursor $pattern 100) -eq '{current}') 'Receipt in new file'
+    [IO.File]::AppendAllText($serviceLog,('x' * 1200))
+    Assert-Condition ((Read-BenchmarkLog $cursor $pattern 100) -eq '{current}') 'New file exceeded old length'
+    [IO.File]::WriteAllText("$serviceLog.1",'wrong')
+    Assert-Condition ((Read-LogFrom $serviceLog $cursor) -eq '') 'Missing original cursor rejects unrelated log'
+    $cursor = Get-LogCursor $serviceLog
+    [IO.File]::WriteAllText("$serviceLog.1",[IO.File]::ReadAllText($serviceLog) + 'Native layer receipt {tail}')
+    [IO.File]::WriteAllText($serviceLog,'after')
+    Assert-Condition ((Read-BenchmarkLog $cursor $pattern 100) -eq '{tail}') 'Receipt before rollover'
+    Assert-Condition ((Read-LogFrom "$serviceLog.missing" $cursor) -eq '') 'Gap between log files'
+} finally {
+    [IO.File]::Delete($serviceLog)
+    [IO.File]::Delete("$serviceLog.1")
+}
+
 # Simulate a missing process without touching real processor affinities.
 $survivor = [pscustomobject]@{HasExited=$false; ProcessorAffinity=[IntPtr]15; PriorityClass='Normal'}
 $survivor | Add-Member -MemberType ScriptMethod -Name Refresh -Value {}
@@ -129,6 +157,7 @@ function Select-Layers {}
 function Confirm-Foreground {}
 function Start-Sleep {}
 function Wait-Idle {}
+function Get-LogCursor { @{offset=0;length=0;marker=''} }
 function Read-LogFrom { 'Native layer receipt ' + ($event | ConvertTo-Json -Compress) }
 Assert-Rejected { Read-BenchmarkLog 0 'Clipboard copyStyle result delivered in ([\d.]+)ms' 2 } 'Missing result'
 function Get-SelectedIds { $selected }

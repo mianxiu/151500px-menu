@@ -31,14 +31,17 @@ QA-Windows-CleanBase.vhdx (干净 Win11 底盘)
 # 离线推送当前 dist/ 最新构建到来宾 C:\PS-QA\app（不写死版本号或哈希）
 .\tools\test-vm.ps1 -Action Deploy
 
-# 一键跑完 PS 2022 + PS 2023 双版本、正常 + 双核低优先级实机验收（默认弹出监看，测完自动关机）
+# PS 2022 至 2025 四版基础验收，先双核低优先级，再四核正常（默认弹出监看，测完自动关机）
 .\tools\vm-acceptance.ps1
 
-# 真实 311 层 PSD，依次测 PS 2022 和 2023
+# 真实 311 层 PSD，依次测 PS 2022、2023、2024、2025
 .\tools\vm-real-psd-bench.ps1
 
 # 只测一个版本，每项 5 次，后台运行，不打开监看窗口
 .\tools\vm-real-psd-bench.ps1 -Versions 2023 -Repeats 5 -NoWatch
+
+# 每档先静置 60 秒，再采集 Tab 菜单和 Caps 的响应
+.\tools\vm-real-psd-bench.ps1 -Versions 2023 -IdleSeconds 60 -MeasureMenu -Repeats 3 -NoWatch
 
 # 切换 2 核 / 4 核对照
 .\tools\test-vm.ps1 -Action SetCores -Cores 2
@@ -60,16 +63,22 @@ QA-Windows-CleanBase.vhdx (干净 Win11 底盘)
 
 ## 在大 PSD 上检查选层和样式粘贴
 
+可选的 `-IdleSeconds` 默认关闭。开启后，每档选中同一来源图层，预热 10 秒再开始计时。每 5 秒以及窗口末尾记录 Photoshop、后台、菜单和热键进程的累计 CPU 时间、私有提交、工作集、句柄和线程。用 `profiles[].idle.samples` 中相邻的 `cpu_ms` 与 `tick` 差值计算消耗。插件计数来自同一会话前后的心跳，使用心跳自己的时间差。测量期间不调用 Photoshop 接口，不清理工作集。四核档在双核档操作和撤销之后，内存对比要按相同版本、档位、文件和操作顺序分别进行。
+
 1. 在 `dist` 中准备对应的后台 ZIP 和同名 `.sha256` 文件。确认来宾里没有运行中的 Photoshop 和菜单后台。脚本会检查虚拟机、网络、磁盘链与基线只读属性，发现不符时停止。
 2. 运行 `.\tools\vm-real-psd-bench.ps1`。脚本只读取主机的 `测试文件\多图层日常修图例子.psd`，按 SHA-256 命名副本并单向传入来宾的 `C:\PS-QA\work`。相同副本校验一致后可复用。旧命令中的 `-SkipGoldenSeal` 仍可保留，省略它也不会挂载或改动基线盘。
 3. 每个版本先限制 Photoshop、后台、菜单与热键进程使用双核和低于正常的优先级，再用四核正常优先级对照。每档默认重复 3 次，覆盖同组、跨组和单层粘贴及一次撤销，以及相邻选层和 Shift 扩选。脚本还用 Photoshop 的 Action Manager 在同一批目标上做粘贴和撤销对照。
-4. 两个版本均完成后查看 `.runtime\vm-real-psd-report.json`。每次运行的分版本报告、日志和桌面截图保存在单独的 `.runtime\real-…\` 目录。报告中的 `native_ms` 取自原生执行回执，`wall_ms` 从开始模拟组合键算到读到回执，含按键间隔和日志轮询，`ps_am_ms` 是经 COM 调用 Photoshop 粘贴的耗时。这些值都不能代表按键到显示器出现画面的延迟。
+4. 所选版本均完成后查看 `.runtime\vm-real-psd-report.json`。每次运行的分版本报告和日志保存在单独的 `.runtime\real-…\` 目录。报告中的 `native_ms` 取自原生执行回执，`wall_ms` 从开始模拟组合键算到读到回执，含按键间隔和日志轮询，`ps_am_ms` 是经 COM 调用 Photoshop 粘贴的耗时。这些值都不能代表按键到显示器出现画面的延迟。
 
 若快捷键回执缺失、会话或图层不匹配、撤销检查失败，脚本会停止后续操作并保留来宾现场。先按日志中的运行目录和请求编号核对原任务，再决定如何收尾。结果未确认时不要重跑或重置工作盘。成功时默认正常退出并关机，可加 `-LeaveRunning` 保留开机。
 
 ## 连续验收与复用已部署版本
 
-同一个构建可以连续测多个版本。第一次验收加 `-LeaveRunning`，后续验收加 `-SkipDeploy`。脚本先核对安装包摘要、已展开的文件和来宾加载的 UXP。默认按版本切换 Photoshop，保留虚拟机当前工作盘。自动构建部署与验收互斥，忙时保留正在测试的版本。单独部署且不立即启动后台时，用 `test-vm.ps1 -Action Deploy -NoLaunch`。
+基础验收和真实 PSD 脚本默认覆盖 Photoshop 2022 至 2025。用 `-Versions` 选择部分版本可单独排查问题。推送前须按[项目规则](../AGENTS.md)核对四版真实文件结果，并补齐 PSB 和本次改动的专项场景。
+
+切换 Photoshop 版本后重新确认图层面板和鼠标悬停区域。各版本会保留各自的面板布局，上一个版本的图层列表位置可能落在下一个版本的下拉框。若打开排版工具时提示正在编辑，检查 `/api/status` 的 `menu.panel_context`，同时核对 `source`、`kind` 和 `input_focused`。先确认任务没有派发，再用对应版本的专用脚本核实图层列表位置。勿关闭输入保护或重发结果未知的写入。
+
+第一次验收加 `-LeaveRunning`，后续验收加 `-SkipDeploy`。脚本先核对安装包摘要、已展开的文件和来宾加载的 UXP。默认按版本切换 Photoshop，保留虚拟机当前工作盘。自动构建部署与验收互斥，忙时保留正在测试的版本。单独部署且不立即启动后台时，用 `test-vm.ps1 -Action Deploy -NoLaunch`。
 
 ```powershell
 .\tools\vm-acceptance.ps1 -Versions 2022,2023,2024,2025 -LeaveRunning
@@ -77,7 +86,7 @@ QA-Windows-CleanBase.vhdx (干净 Win11 底盘)
 .\tools\vm-real-psd-bench.ps1 -Synthetic -SkipDeploy -MeasureMenu -SoakMinutes 5 -ReportPath .runtime\vm-bench256-report.json
 ```
 
-- `-MeasureMenu` 先激活隔离窗口再切回 Photoshop，在图层面板发送 Tab，记录桌面合成帧中首次观察到菜单范围变化的耗时。还会核对菜单窗口、文档及选中图层，保存截图后按 Esc 关闭。`frame_ms` 包含截图和采样开销，不能当成显示器的物理延迟。
+- `-MeasureMenu` 切回 Photoshop 后在图层面板发送 Tab，核对菜单窗口、文档和选中图层，关闭菜单。脚本按同一次触发配对原生首帧提交耗时 `present_ms` 和图层数据就绪耗时 `data_ms`。这些是程序内计时，不能代表实体按键到显示器的延迟。
 - `-SoakMinutes` 在双核档加入额外负载，反复切窗、开关菜单和验证相邻选层。每次有独立的请求和回执，禁止重发未确认的操作。
 - 如果切换版本后只剩退出中的 MenuHost，脚本会核对后台退出回执、父子进程、路径、会话、窗口、线程和日志。只有已确认后台退出、MenuHost 空闲并断开通道、没有 Photoshop 或待处理写入时才单独清理它。身份不符时保留现场。不要用 Reset 处理未确认写入。
 

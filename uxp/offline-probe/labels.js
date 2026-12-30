@@ -1,5 +1,5 @@
 // Experimental executor: only fixed-target labels, no arbitrary scripts.
-const {extendedLabelColors,selectionKind,selectionQuickMask,nativeSelectionContext,nativeCapture,nativeSelectionProperty}=require('./src/layer-context.js');
+const {extendedLabelColors,selectionKind,selectionQuickMask,nativeSelectionContext,nativeCapture,nativeSelectionProperty,idleMiddleSelection}=require('./src/layer-context.js');
 const {validateStyle,createToolStyle}=require('./src/shape-tool-style.js');
 const createLayerSearch=require('./src/search.js');
 const createLayerView=require('./src/layer-view.js');
@@ -592,6 +592,7 @@ module.exports = function createLabels(ps, session, options={}) {
   return {createGradientMapProbe:token=>createGradientMapProbe(ps,options.hostVersion,session,token),gradientMap,
     groupEvent:caps.groupEvent,observeGroups:caps.observeGroups,
     groupSelectionUnchanged,
+    idleMiddleSelection:(previous,checkpoint,activity)=>idleMiddleSelection(ps,session,previous,checkpoint,activity),
     inspectArrangement:arrangement.inspect,
     toolPatterns:shapePaint.toolPaint?.patterns,isShapeTool:command=>shapeTools.has(command),extendedLabelColors:extendedColors,isolationID:layerView.isolationID,inspectLayerView:layerView.inspect,inspectGradientView:layerView.gradient,restoreTabChrome:tabChrome.restoreTabChrome,clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,captureKnownStyleTarget,captureGroupTarget,inspectLayerMove:layerMove.inspect,readText:textTools.read,readTextCanvas:textTools.canvas,readTextFonts:textTools.fonts,observeTextSource:textTools.menuSource,inspectDimension:dimensionTools.inspect,readDimensionCanvas:dimensionTools.canvas,searchLayers:layerSearch.search,previewLayer:layerSearch.preview,styleReadComparison,labelInheritanceComparison,feedbackReadComparison,nativeReadComparison,selectionContextNative:(checkpoint,full=false)=>nativeSelectionContext(ps,session,readSelectionContext,checkpoint,!full,nativePlan),stability,capture,captureSelection,setLabel,documentTarget,createDocument,selectionContext,selectionContextFresh,selectionMatches,interfacePreferences,observeShape:async(...args)=>{
     if(!nativeSelection)return shapePaint.observe(...args);

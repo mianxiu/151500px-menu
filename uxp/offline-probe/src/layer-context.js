@@ -47,6 +47,76 @@ async function nativeDocumentCount(ps,checkpoint=null) {
   if(!Number.isInteger(count)||count<0)throw Error('Native document state unavailable');
   return count;
 }
+function nativeLayerScalar(target){
+  return {_obj:'multiGet',_target:{_ref:target},
+    extendedReference:[['layerID','parentLayerID','itemIndex','layerSection','layerKind','background','layerLocking']],
+    options:{failOnMissingProperty:false,failOnMissingElement:false},_options:{dialogOptions:'silent'}};
+}
+// A warm single selection between two ordinary siblings needs no Layers
+// collection. Read both neighbours, all ancestors and their locks afresh.
+// Any ambiguous structure returns to the normal DOM reader. No tree scan.
+async function idleMiddleSelection(ps,session,previous,checkpoint,activity){
+  const docId=previous.document_id,id=previous.layer_ids[0];
+  const scalar=ref=>nativeLayerScalar([ref,{_ref:'document',_id:docId}]);
+  const byId=_id=>scalar({_ref:'layer',_id});
+  const headers=['documentID','targetLayersIDs','numberOfLayers','hasBackgroundLayer','mode','depth']
+    .map(name=>nativeSelectionProperty(name));
+  async function read(commands){
+    if(checkpoint)await checkpoint();
+    const rows=await ps.action.batchPlay(commands,{});
+    if(checkpoint)await checkpoint();
+    if(!Array.isArray(rows)||rows.length!==commands.length||rows.some(v=>!v||v._obj==='error'))throw Error('Incomplete idle selection');
+    activity.idle_descriptors+=rows.length;
+    return rows;
+  }
+  const first=await read([...headers,byId(id)]),refs=first[1].targetLayersIDs,row=first[6];
+  const bg=first[3].hasBackgroundLayer,count=first[2].numberOfLayers,index=row.itemIndex;
+  if(first[0].documentID!==docId || !Array.isArray(refs) || refs.length!==1 || refs[0]._ref!=='layer' || refs[0]._id!==id ||
+     typeof bg!=='boolean' || !Number.isInteger(count) || !Number.isInteger(index) || index<=(bg?2:1) || index>=count+Number(bg) ||
+     row.layerID!==id || row.layerSection?._value!=='layerSectionContent' || row.background!==false ||
+     !Number.isInteger(row.parentLayerID) || ![1,3,4,5,9,10,11].includes(row.layerKind))return null;
+  const {mode,depth}=nativeModeDepth(ps.constants,first);
+  const kind=selectionKind(ps.constants.LayerKind,nativeKinds(ps.constants)[row.layerKind],false);
+  if(kind==='unknown' || kind==='other')return null;
+  const commands=[byId(id)],data=[row],seen=new Set([id]);
+  let locked=false,parentLocked=false;
+  function checkLocks(layer){
+    const locks=layer.layerLocking;
+    if(typeof locks?.protectAll!=='boolean'||typeof locks.protectPosition!=='boolean')return false;
+    if(locks.protectAll || locks.protectPosition)locked=true;
+    if(layer!==row && locks.protectAll)parentLocked=true;
+    return true;
+  }
+  if(!checkLocks(row))return null;
+  const neighbours=[index+1,index-1].map(position=>scalar({_ref:'layer',_index:position-Number(bg)}));
+  let parent=row.parentLayerID,position=index;
+  if(parent>0)neighbours.push(byId(parent));
+  const adjacent=await read(neighbours);
+  for(let i=0;i<2;i++){
+    const n=adjacent[i];
+    if(n.itemIndex!==index+(i?-1:1) || n.layerSection?._value!=='layerSectionContent' || n.parentLayerID!==row.parentLayerID ||
+       n.background!==false || !Number.isInteger(n.layerID) || n.layerID<=0 || seen.has(n.layerID))return null;
+    seen.add(n.layerID);
+  }
+  commands.push(...neighbours);data.push(...adjacent);
+  for(let level=0;parent>0;level++){
+    if(level>=4 || seen.has(parent))return null;
+    seen.add(parent);
+    if(level){commands.push(byId(parent));data.push(...await read([commands[commands.length-1]]));}
+    const group=data[data.length-1];
+    if(group.layerID!==parent || group.layerSection?._value!=='layerSectionStart' ||
+       !Number.isInteger(group.itemIndex) || group.itemIndex<=position || group.itemIndex>count+Number(bg) ||
+       !Number.isInteger(group.parentLayerID) || !checkLocks(group))return null;
+    parent=group.parentLayerID;position=group.itemIndex;
+  }
+  const close=[...headers.slice(2),...headers.slice(0,2)];
+  const last=await read([...commands,...close]);
+  if(JSON.stringify(last)!==JSON.stringify([...data,...first.slice(2,6),...first.slice(0,2)]))return null;
+  const ids=[id];
+  return {session,document_id:docId,layer_ids:ids,selection_count:1,kind,types:[kind],background:false,
+    locked,same_parent:true,mask:locked?3:15,quick_mask:selectionQuickMask(ps.constants,mode,depth,ids,[kind],false,locked,parentLocked,true),
+    ...(row.parentLayerID>0?{collapse_group_ids:[row.parentLayerID]}:{})};
+}
 async function nativeSelectionContext(ps,session,reader,checkpoint=null,targeted=true,plan={total:null,single:true}) {
   if(await nativeDocumentCount(ps,checkpoint)===0)return {session,document_id:null,layer_ids:[],kind:'none',mask:0};
   const tick=async()=>{if(checkpoint)await checkpoint();};
@@ -59,9 +129,7 @@ async function nativeSelectionContext(ps,session,reader,checkpoint=null,targeted
     if(!Number.isInteger(id)||id<=0||!Array.isArray(refs)||refs.some(x=>x?._ref!=='layer'||!Number.isInteger(x._id)||x._id<=0))throw Error('Invalid native selection identity');
     const ids=refs.map(x=>x._id).sort((a,b)=>a-b);if(new Set(ids).size!==ids.length)throw Error('Duplicate native selection');return {id,ids};
   }
-  const fields=['layerID','parentLayerID','itemIndex','layerSection','layerKind','background','layerLocking'];
-  const scalar=target=>({_obj:'multiGet',_target:{_ref:target},extendedReference:[fields],
-    options:{failOnMissingProperty:false,failOnMissingElement:false},_options:{dialogOptions:'silent'}});
+  const scalar=nativeLayerScalar;
   const headers=()=>['documentID','targetLayersIDs','numberOfLayers','hasBackgroundLayer','mode','depth'].map(property);
   const prefetch=targeted && plan.single && (plan.total===null || plan.total>8);
   const initial=await batch([...headers(),...(prefetch?[scalar([{_ref:'layer',_enum:'ordinal',_value:'targetEnum'},...ref])]:[])],6);
@@ -185,4 +253,4 @@ async function nativeCapture(ps,session) {
   if(after?.[0]?.documentID!==id||!Array.isArray(after[1]?.targetLayersIDs)||after[1].targetLayersIDs.map(x=>x._id).sort((a,b)=>a-b).join(',')!==ids.join(','))throw Error('Target changed during native capture');
   return {session,document_id:id,active_layer_id:active,layer_ids:ids};
 }
-module.exports={extendedLabelColors,selectionKind,selectionQuickMask,nativeDocumentCount,nativeSelectionContext,nativeCapture,nativeSelectionProperty};
+module.exports={extendedLabelColors,selectionKind,selectionQuickMask,nativeDocumentCount,nativeSelectionContext,nativeCapture,nativeSelectionProperty,idleMiddleSelection};

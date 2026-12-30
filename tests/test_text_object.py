@@ -53,10 +53,11 @@ class TextObjectTests(unittest.TestCase):
 
     def test_split_embedded_identity_only_masks_document_ids_and_clocks(self):
         from backend.text_object_native import _embedded_payload_digest
-        def pdf(digit=b'1', paint=b'0.5 g',font=b'Helvetica',pagesize=b'600',author=b'Codex'):
+        def pdf(digit=b'1', paint=b'0.5 g',font=b'Helvetica',pagesize=b'600',author=b'Codex',
+                minute=False,extra=b'',eol=b'\n',metadata_first=False):
             uid=b'uuid:'+b'00000000-0000-4000-8000-'+digit*12
-            clock=b'2026-12-07T13:10:0'+digit+b'+08:00'
-            xmp=(b'<x:xmpmeta>'+b''.join(b'<xmp:'+key+b'>'+clock+b'</xmp:'+key+b'>'
+            clock=b'2026-12-07T13:10'+(b'' if minute else b':0'+digit)+b'+08:00'
+            xmp=(b'<x:xmpmeta>'+extra+b''.join(b'<xmp:'+key+b'>'+clock+b'</xmp:'+key+b'>'
                  for key in (b'CreateDate',b'ModifyDate',b'MetadataDate'))+
                  b''.join(b'<xmpMM:'+key+b'>'+uid+b'</xmpMM:'+key+b'>'
                  for key in (b'DocumentID',b'InstanceID'))+b'</x:xmpmeta>')
@@ -68,16 +69,29 @@ class TextObjectTests(unittest.TestCase):
                      b'<</Type/Metadata/Subtype/XML/Length '+str(len(xmp)).encode()+b'>>stream\n'+xmp+b'\nendstream',
                      b'<</CreationDate'+stamp+b'/ModDate'+stamp+b'/Author('+author+b')>>']
             data=b'%PDF-1.5\n'
-            offsets=[]
-            for i,value in enumerate(objects,1):
-                offsets.append(len(data))
+            offsets=[0]*len(objects)
+            order=[1,6,2,3,5,4,7] if metadata_first else range(1,8)
+            for i in order:
+                value=objects[i-1]
+                offsets[i-1]=len(data)
                 data+=str(i).encode()+b' 0 obj\n'+value+b'\nendobj\n'
             start=len(data)
-            return (data+b'xref\n0 8\n0000000000 65535 f \n'+b''.join(b'%010d 00000 n \n'%n for n in offsets)+
+            end=b' \n' if eol==b'\n' else eol
+            return (data+b'xref'+eol+b'0 8'+eol+b'0000000000 65535 f'+end+b''.join(b'%010d 00000 n'%n+end for n in offsets)+
                     b'trailer\n<</Size 8/Root 1 0 R/Info 7 0 R/ID[<'+digit*32+b'><'+digit*32+b'>]>>\nstartxref\n'+
                     str(start).encode()+b'\n%%EOF\n')
         baseline=_embedded_payload_digest(pdf())
         self.assertEqual(_embedded_payload_digest(pdf(digit=b'2')),baseline)
+        # Photoshop omits :00 in XMP at the minute boundary. The two embedded
+        # exports can straddle it, shifting /Length, object offsets and startxref.
+        for layout in ({},{'metadata_first':True,'eol':b'\r\n'}):
+            normal=_embedded_payload_digest(pdf(**layout))
+            short=pdf(minute=True,**layout)
+            self.assertEqual(_embedded_payload_digest(short),normal)
+            for change in ({'paint':b'0.6 g'},{'font':b'CourierXX'},{'author':b'Boris'},{'extra':b'<other/>'}):
+                with self.subTest(layout=layout,change=change):
+                    self.assertNotEqual(_embedded_payload_digest(pdf(minute=True,**layout,**change)),normal)
+            self.assertNotEqual(_embedded_payload_digest(short.replace(b'65535 f',b'65534 f')),normal)
         for change in ({'paint':b'0.6 g'},{'font':b'CourierXX'},{'pagesize':b'601'},{'author':b'Boris'}):
             with self.subTest(change=change):self.assertNotEqual(_embedded_payload_digest(pdf(**change)),baseline)
         with self.assertRaises(ValueError):

@@ -41,6 +41,24 @@
         for(var other in b)if(b.hasOwnProperty(other)&&!a.hasOwnProperty(other))return false;
         return true;
     }
+    // PS 26 may repeat a full point-text run without repeating its shared
+    // parent. UXP styleRuns returns one run. Compare every other field intact.
+    function matchesPreparedText(actual,expected){
+        if(sameTextSource(actual,expected))return true;
+        var rows=actual&&actual.textStyleRange,wanted=expected&&expected.textStyleRange;
+        if(!(rows instanceof Array)||rows.length!==2||!(wanted instanceof Array)||wanted.length!==1||
+           typeof actual.textKey!=='string'||!rows[0]||!rows[1]||rows[0].from!==0||
+           rows[0].to!==actual.textKey.length+1||!rows[0].textStyle||!rows[1].textStyle||
+           !rows[0].textStyle.baseParentStyle||rows[1].textStyle.hasOwnProperty('baseParentStyle'))return false;
+        var key,style={},run={},copy={};
+        for(key in rows[0].textStyle)if(rows[0].textStyle.hasOwnProperty(key)&&key!=='baseParentStyle')style[key]=rows[0].textStyle[key];
+        for(key in rows[0])if(rows[0].hasOwnProperty(key))run[key]=rows[0][key];
+        run.textStyle=style;
+        if(!sameTextSource(run,rows[1]))return false;
+        for(key in actual)if(actual.hasOwnProperty(key))copy[key]=actual[key];
+        copy.textStyleRange=[rows[0]];
+        return sameTextSource(copy,expected);
+    }
     function name(id){return typeIDToStringID(id)||typeIDToCharID(id);}
     function documents(){var ids=[];for(var i=0;i<app.documents.length;i++)ids.push(app.documents[i].id);ids.sort(function(a,b){return a-b;});return ids;}
     function contains(ids,id){for(var i=0;i<ids.length;i++)if(ids[i]===id)return true;return false;}
@@ -756,7 +774,7 @@
         target();
         if(prepared.text_update){
             if(proof||prepared.kind!=='new-table'||doc.activeLayer.kind!==LayerKind.TEXT||
-               !sameTextSource(rawText(),prepared.before_text)||metadata()!==prepared.before_xmp)
+               !matchesPreparedText(rawText(),prepared.before_text)||metadata()!==prepared.before_xmp)
                 throw Error('合并应用的原文字层已改变');
             changed=true;
             var update=prepared.text_update;
@@ -860,14 +878,11 @@
         if(pixelSnapped)result.placement_pixel_snap=true;
         if(pdfBounds)result.pdf_bounds=pdfBounds;
     }
-    function layerInventory(parent){
-        var rows=[];
-        for(var i=0;i<parent.layers.length;i++){
-            var layer=parent.layers[i];
-            rows.push({id:layer.id,parent:parent.id});
-            if(layer.typename==='LayerSet')rows=rows.concat(layerInventory(layer));
-        }
-        return rows;
+    function layerInventory(){
+        // Read the live indices again after each placement. These checks
+        // need the exact order and parent IDs, but no DOM visibility data.
+        if(app.activeDocument.id!==doc.id)throw Error('图层结构核对时文档已改变');
+        return sourceLayerState(true);
     }
     function prepareSplitPdfs(){
         if(splitSources.length<2||splitSources.length>64||proof||!prepared.before_render)throw Error('文字分组无效');
@@ -884,7 +899,7 @@
             group.lockedSize=pdf.length;
             // Photoshop rewrites vector PDF bytes on import. Build the expected
             // embedded contents with a verified temporary placement on this document.
-            var inventory=layerInventory(doc);
+            var inventory=layerInventory();
             var place=new ActionDescriptor();place.putPath(c('null'),pdf);
             place.putEnumerated(c('FTcs'),c('QCSt'),c('Qcsa'));place.putInteger(s('crop'),2);
             executeAction(c('Plc '),place,DialogModes.NO);
@@ -892,7 +907,7 @@
             if(app.activeDocument.id!==doc.id||layer.kind!==LayerKind.SMARTOBJECT||placed.linked!==false||placed.placed._value!=='vectorData'||
                !backendRenderHash(exportRender('reference-'+i),'reference-'+i))throw Error('分组参考必须是已核验的嵌入矢量对象');
             removeScratch(layer,combinedCreation);
-            if(!near(layerInventory(doc),inventory))throw Error('分组参考图层没有恢复');
+            if(!near(layerInventory(),inventory))throw Error('分组参考图层没有恢复');
         }
         verifyScratch(combinedCreation);
         if(renderHash('before-split')!==prepared.before_render)throw Error('分组渲染期间原对象已改变');
@@ -905,7 +920,7 @@
         target();
         var raw=source.layer.text,canvas=source.canvas,shape=raw.textShape[0],click=raw.textClickPoint;
         var more=object(property('smartObjectMore')).smartObjectMore,frame=more.transform;
-        var page=prepared.before_pdf_bounds||fullPdfBounds(),before=layerInventory(doc);
+        var page=prepared.before_pdf_bounds||fullPdfBounds(),before=layerInventory();
         if(!affineFrame(frame)||!near(frame,prepared.transform)||frame[2]<=frame[0]||frame[5]<=frame[1]||
            Math.abs(frame[3]-frame[1])>.01||Math.abs(frame[6]-frame[0])>.01||
            more.nonAffineTransform&&!near(more.nonAffineTransform,frame)||
@@ -954,7 +969,7 @@
         var select=new ActionReference(),cmd=new ActionDescriptor();
         select.putIdentifier(s('layer'),id);cmd.putReference(c('null'),select);cmd.putBoolean(s('makeVisible'),false);
         executeAction(s('select'),cmd,DialogModes.NO);
-        if(!near(layerInventory(doc),before)||doc.activeLayer.id!==id||doc.activeLayer.kind!==LayerKind.TEXT||
+        if(!near(layerInventory(),before)||doc.activeLayer.id!==id||doc.activeLayer.kind!==LayerKind.TEXT||
            !near(rawText(),read)||metadata()!==source.layer.xmp||layer.visible!==visible)
             throw Error('普通文字层的内容、图层顺序或选区不一致');
         publishFinal({layer_id:id});
@@ -982,7 +997,7 @@
         var select=new ActionReference(),cmd=new ActionDescriptor();
         select.putIdentifier(s('layer'),ids[0]);cmd.putReference(c('null'),select);cmd.putBoolean(s('makeVisible'),false);
         executeAction(s('select'),cmd,DialogModes.NO);
-        if(doc.activeLayer.id!==ids[0]||!near(layerInventory(doc),wanted))throw Error('分组图层顺序或选区不一致');
+        if(doc.activeLayer.id!==ids[0]||!near(layerInventory(),wanted))throw Error('分组图层顺序或选区不一致');
         publishFinal({groups:splitFinal});
         result={verified:true,count:ids.length,layer_id:ids[0],layer_ids:ids,engine:'native-pdf-vector'};
     }
@@ -1026,23 +1041,37 @@
         for(var n=0;n<2;n++)if(Math.abs(position[n].as('px')+bounds[n]-original[n])>.01)
             throw Error('紧凑 PDF 的原稿坐标无法核对');
     }
+    function setSourceVisibility(ids,visible){
+        if(!ids.length)return;
+        if(app.activeDocument.id!==work.id)throw Error('导出文字时文档已改变');
+        var list=new ActionList(),cmd=new ActionDescriptor(),ref,i;
+        for(i=0;i<ids.length;i++){
+            ref=new ActionReference();ref.putIdentifier(s('layer'),ids[i]);list.putReference(ref);
+        }
+        cmd.putList(s('null'),list);
+        executeAction(s(visible?'show':'hide'),cmd,DialogModes.NO);
+        // A successful action does not prove every requested switch changed.
+        for(i=0;i<ids.length;i++){
+            ref=new ActionReference();ref.putProperty(s('property'),s('visible'));
+            ref.putIdentifier(s('layer'),ids[i]);ref.putIdentifier(s('document'),work.id);
+            if(executeActionGet(ref).getBoolean(s('visible'))!==visible)
+                throw Error(visible?'导出后图层可见状态无法恢复':'无法隐藏文字草稿背景');
+        }
+    }
     function saveSourcePdf(layers,copy,bounds){
-        var options=new PDFSaveOptions(),hidden=[],restoreError=null;
+        var options=new PDFSaveOptions();
         options.preserveEditing=false;options.embedColorProfile=true;
         try{
-            for(var i=0;i<layers.length;i++){hidden.push(layers[i]);layers[i].visible=false;}
+            setSourceVisibility(layers,false);
+            if(app.activeDocument.id!==work.id||work.activeLayer.id!==copy.id||!copy.visible)
+                throw Error('导出前文字草稿已改变');
             if(bounds)cropSource(copy,bounds);
             var started=new Date().getTime();
             work.saveAs(pdf,options,true,Extension.LOWERCASE);
             nativeTimes.export_ms=new Date().getTime()-started;
         }finally{
-            // Visibility can survive history navigation in Photoshop. Restore
-            // every layer before leaving the suspended export history step.
-            for(var j=hidden.length-1;j>=0;j--)try{
-                hidden[j].visible=true;
-                if(!hidden[j].visible)throw Error('导出后图层可见状态无法恢复');
-            }catch(error){restoreError=error;}
-            if(restoreError)throw restoreError;
+            // Visibility can survive undo, including a partial hide or failed save.
+            setSourceVisibility(layers,true);
         }
     }
     function axisScale(matrix){
@@ -1081,12 +1110,24 @@
         }
         return text;
     }
-    function renderSource(inPlace){
+    function visibleSourceIds(states){
+        var layers=[];
+        // Use only the verified top-level switches from this transaction.
+        // Touching children of hidden groups can reveal their ancestors.
+        if(states){
+            for(var i=0;i<states.length;i++)if(states[i][3]===1&&states[i][2])layers.push(states[i][0]);
+        }else{
+            for(var j=0,n=work.layers.length;j<n;j++){
+                var layer=work.layers[j];if(layer.visible)layers.push(layer.id);
+            }
+        }
+        return layers;
+    }
+    function renderSource(inPlace,states){
         var canvas=source.canvas;
         if(source.schema===3)throw Error('表格 PDF 未在外部完成排版');
         checkSourceFonts(source.layer.text);
-        var layers=[];
-        if(inPlace)for(var i=0;i<work.layers.length;i++)if(work.layers[i].visible)layers.push(work.layers[i]);
+        var layers=inPlace?visibleSourceIds(states):[];
         var raw=source.layer.text;
         renderWorkspace=null;renderFit=1;
         if(inPlace&&prepared.kind==='smart-object'&&!proof){
@@ -1175,7 +1216,7 @@
     // only the three descriptor properties needed for this identity check.
     // 'visible' is the layer switch, even inside a hidden group. Preserve both
     // the switch and effective visibility, plus the complete group structure.
-    function sourceLayerState(){
+    function sourceLayerState(inventoryOnly){
         function prop(key,index){
             var r=new ActionReference();
             r.putProperty(s('property'),s(key));
@@ -1185,7 +1226,7 @@
         }
         var n=prop('numberOfLayers').getInteger(s('numberOfLayers'));
         var first=prop('hasBackgroundLayer').getBoolean(s('hasBackgroundLayer'))?0:1;
-        var states=[],parents=[{visible:true,next:0,layer:doc}];
+        var states=[],parents=[{id:doc.id,visible:true,next:0,layer:doc}];
         // For children of a hidden group the DOM can report either the
         // individual switch or inherited visibility. Preserve that reading too.
         function resolve(row){
@@ -1204,8 +1245,13 @@
             }
             var group=section===s('layerSectionStart');
             if(!group&&section!==s('layerSectionContent'))throw Error('文字源图层类型异常');
-            var id=prop('layerID',i).getInteger(s('layerID')),own=prop('visible',i).getBoolean(s('visible'));
-            var parent=parents[parents.length-1],visible=own&&parent.visible;
+            var id=prop('layerID',i).getInteger(s('layerID')),parent=parents[parents.length-1];
+            if(inventoryOnly){
+                states.push({id:id,parent:parent.id});
+                if(group)parents.push({id:id});
+                continue;
+            }
+            var own=prop('visible',i).getBoolean(s('visible')),visible=own&&parent.visible;
             var row={id:id,visible:visible,next:0,index:parent.next++,parent:parent};
             var dom=visible!==own?resolve(row).visible:visible;
             states.push([id,dom,own,parents.length,group,visible]);
@@ -1273,7 +1319,7 @@
     function renderScratch(plan){
         var copy;
         work=doc;changed=true;
-        try{copy=renderSource(true);}finally{work=null;}
+        try{copy=renderSource(true,plan.layers);}finally{work=null;}
         if(copy.parent.typename!=='Document'||copy.kind!==LayerKind.TEXT)throw Error('原位文字草稿身份改变');
         removeScratch(copy,plan);
         if(!pdf.exists||pdf.length<100||pdf.length>16777216)throw Error('PDF 导出结果无效');
@@ -1293,7 +1339,7 @@
     function verifyScratch(plan){
         target();
         if(proofStamp(true,undefined,true)!==plan.stamp||doc.channels.length!==placementBaseline.channels||
-           canvasSelection()!==placementBaseline.selection||prepared.before_text&&!sameTextSource(rawText(),prepared.before_text))
+           canvasSelection()!==placementBaseline.selection||prepared.before_text&&!matchesPreparedText(rawText(),prepared.before_text))
             throw Error('移除排版草稿后原图层或选区已改变');
     }
     function createInPlacement(){
@@ -1351,8 +1397,8 @@
         if(currentHistoryId()!==historyId||!historyMatches||
            doc.saved!==placementBaseline.saved||doc.activeLayer.id!==request.target.active_layer_id||metadata()!==prepared.before_xmp||
            doc.channels.length!==placementBaseline.channels||canvasSelection()!==placementBaseline.selection||
-           prepared.before_text&&!sameTextSource(rawText(),prepared.before_text))throw Error('Vector placement rollback state mismatch');
-        if((splitSources||convert)&&!near(layerInventory(doc),splitInventory))throw Error('分组回滚后图层结构未恢复');
+           prepared.before_text&&!matchesPreparedText(rawText(),prepared.before_text))throw Error('Vector placement rollback state mismatch');
+        if((splitSources||convert)&&!near(layerInventory(),splitInventory))throw Error('分组回滚后图层结构未恢复');
         if(updatedOriginal||splitSources||convert){
             var evidence=exportRender('rollback');
             var restored=backendRenderHash(evidence,'rollback')||sha256(pdfBytes(evidence));
@@ -1396,17 +1442,18 @@
                Math.abs(canvas.width-doc.width.as('px'))>.00001||
                Math.abs(canvas.height-doc.height.as('px'))>.00001||canvas.profile!==documentProfile()||
                Math.abs(canvas.resolution-doc.resolution)>.001)return null;
-            return proofStamp(true);
+            var layers=sourceLayerState();
+            return {stamp:proofStamp(true,undefined,false,layers),layers:layers};
         }catch(_){return null;}
     }
-    function renderInPlace(stamp){
-        if(!stamp||inPlaceFixture&&(!/^151500px text acceptance [a-f0-9]{32} (72|300)$/.test(inPlaceFixture)||
+    function renderInPlace(plan){
+        if(!plan||inPlaceFixture&&(!/^151500px text acceptance [a-f0-9]{32} (72|300)$/.test(inPlaceFixture)||
            (doc.name!==inPlaceFixture&&doc.name!==inPlaceFixture+'.psd')))
             throw Error('原位导出需要匹配的文字文档和可用的撤销历史');
-        inPlaceStamp=stamp;
+        inPlaceStamp=plan.stamp;
         var ages=historyIds();
         work=doc;
-        try{proofStep(function(){renderSource(true);},'排版生成 PDF '+request.id,stamp);}
+        try{proofStep(function(){renderSource(true,plan.layers);},'排版生成 PDF '+request.id,plan.stamp);}
         finally{work=null;}
         return ages;
     }
@@ -1491,7 +1538,7 @@
         }
         if(prepared.anchor_history!==undefined && ((prepared.kind!=='new-table'&&prepared.kind!=='new-text')||currentHistoryId()!==prepared.anchor_history))throw Error('Canvas placement target changed');
         if(metadata()!==prepared.before_xmp)throw Error('Text object metadata changed');
-        if(prepared.before_text&&!sameTextSource(rawText(),prepared.before_text))throw Error('Text source changed');
+        if(prepared.before_text&&!matchesPreparedText(rawText(),prepared.before_text))throw Error('Text source changed');
         if(placingPdf&&(!request.rendered||!/^[0-9a-f]{64}$/.test(request.rendered.pdf_sha256)||
            prepared.before_render&&request.rendered.original_sha256!==prepared.before_render))throw Error('Vector PDF digest missing');
         if(prepared.before_render){
@@ -1521,9 +1568,9 @@
                 if(splitSources||externalPdf||placingPdf||inlinePdf||preparingPdf||prepared.kind!=='smart-object'||
                    source.schema!==1||!prepared.before_render||historyId!==convert.history||canvasSelection()!==null)
                     throw Error('原稿已改变或存在像素选区，请取消选区后重新读取');
-                splitInventory=layerInventory(doc);
+                splitInventory=layerInventory();
             }else if(splitSources){
-                splitInventory=layerInventory(doc);
+                splitInventory=layerInventory();
                 combinedCreation=creationPlan(historyIds(),app.preferences.numberOfHistoryStates);
                 if(!combinedCreation)throw Error('无法在原文档中拆分文字');
             }else if(placingPdf){
@@ -1561,7 +1608,7 @@
                     nativeTimes.com_round_trips=1;
                 }
             }
-            if(currentHistoryId()!==historyId||metadata()!==prepared.before_xmp||prepared.before_text&&!sameTextSource(rawText(),prepared.before_text))throw Error('Original changed during source generation');
+            if(currentHistoryId()!==historyId||metadata()!==prepared.before_xmp||prepared.before_text&&!matchesPreparedText(rawText(),prepared.before_text))throw Error('Original changed during source generation');
             // The placement replaces the owned redo. Its final history must
             // equal the pre-export history followed by exactly one new state.
             var beforeHistory=retainedHistory||historyIds(),historyLimit=app.preferences.numberOfHistoryStates;

@@ -27,6 +27,44 @@ def report():
 
 
 class LatencySummaryTests(unittest.TestCase):
+    def test_idle_and_operation_counters_are_separate_and_keep_signed_memory_change(self):
+        doc = report()
+        doc["idle_seconds"] = 10
+        run = doc["results"][0]
+        run["pids"].update(ps=3, backend=4, menu=5)
+
+        def sample(tick, cpu, private):
+            return dict(tick=tick, **{k: dict(pid=v, cpu_ms=cpu, private_bytes=private,
+                                              working_set_bytes=2000) for k, v in run["pids"].items()})
+
+        for profile in run["profiles"]:
+            profile["idle"] = dict(samples=[sample(1, 10, 3000), sample(5001, 11, 3400), sample(10001, 14, 2800)])
+            profile["memory_after"] = sample(20001, 54, 4000)
+        result = summary["summarize"](doc)["profiles"][0]["resources"]["ps"]
+        self.assertEqual(result["idle_cpu_ms"], 4)
+        self.assertEqual(result["idle_interval_cpu_ms"]["median"], 2)
+        self.assertEqual(result["operations_cpu_ms"], 40)
+        self.assertEqual(result["private_bytes"]["idle_delta"], -200)
+        self.assertEqual(result["private_bytes"]["idle_peak"], 3400)
+        self.assertNotIn("after_last_menu_cpu_ms", result)
+        pairs = [{"memory_closed": sample(11001, 24, 3000)}, {"memory_closed": sample(12001, 27, 3100)}]
+        with_menu = dict(profile, tab={"pairs": pairs})
+        result = summary["resources"](with_menu, run["pids"], 10)["ps"]
+        self.assertEqual(result["through_last_menu_cpu_ms"], 13)
+        self.assertEqual(result["after_last_menu_cpu_ms"], 27)
+        pairs[1]["memory_closed"]["tick"] = 11000
+        with self.assertRaisesRegex(ValueError, "sample order"):
+            summary["resources"](with_menu, run["pids"], 10)
+        for field, bad in (("pid", 8), ("cpu_ms", 15), ("working_set_bytes", 0), ("private_bytes", True)):
+            row = profile["idle"]["samples"][1]["ps"]
+            old, row[field] = row[field], bad
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                summary["summarize"](doc)
+            row[field] = old
+        profile["idle"]["samples"][-1]["tick"] = 9999
+        with self.assertRaisesRegex(ValueError, "short idle"):
+            summary["summarize"](doc)
+
     def test_present_and_data_are_paired_and_distinct_from_legacy_screen_timing(self):
         doc = report()
         for i, profile in enumerate(doc["results"][0]["profiles"]):

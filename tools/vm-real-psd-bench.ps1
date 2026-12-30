@@ -5,9 +5,10 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('2022','2023','2024','2025')][string[]]$Versions = @('2022','2023'),
+    [ValidateSet('2022','2023','2024','2025')][string[]]$Versions = @('2022','2023','2024','2025'),
     [switch]$MeasureMenu,
     [ValidateRange(0,30)][int]$SoakMinutes = 0,
+    [ValidateRange(0,600)][int]$IdleSeconds = 0,
     [ValidateRange(1,10)][int]$Repeats = 3,
     [switch]$SkipGoldenSeal,
     [switch]$Synthetic,
@@ -49,6 +50,20 @@ function Assert-BenchmarkResult($result, $year, $build, $sha, $repeats) {
     }
     $seen = [Collections.Generic.HashSet[string]]::new()
     foreach ($profile in $result.profiles) {
+        if ($IdleSeconds) {
+            $points = $profile.idle.samples
+            if ($points.Count -lt 2 -or $points[-1].tick - $points[0].tick -lt 1000*$IdleSeconds) {
+                throw "Missing idle interval for $year $($profile.mode)"
+            }
+            foreach ($role in 'ps','backend','menu','hotkey') {
+                foreach ($sample in $points) {
+                    if ($sample.$role.pid -ne $result.pids.$role -or $null -eq $sample.$role.cpu_ms -or
+                        $sample.$role.private_bytes -le 0 -or $sample.$role.working_set_bytes -le 0) {
+                        throw "Incomplete $role counters for $year $($profile.mode)"
+                    }
+                }
+            }
+        }
         $cases = @($profile.cases.PSObject.Properties)
         $required = @('single','select_above','select_below')
         if ($sha -ne 'basic-3') { $required += @('same_group','cross_group','extend_above','extend_below') }
@@ -115,7 +130,7 @@ if ($vm.State -notin 'Off','Running' -or $vm.ProcessorCount -ne 4 -or $vm.Dynami
     throw 'Expected the offline four-core, 12 GB, GPU-P, 1080p basic session configuration.'
 }
 $report = [ordered]@{
-    measure_menu = [bool]($MeasureMenu -or $SoakMinutes); soak_minutes = $SoakMinutes
+    measure_menu = [bool]($MeasureMenu -or $SoakMinutes); soak_minutes = $SoakMinutes; idle_seconds = $IdleSeconds
     run = $run; timestamp = Get-Date -Format o; machine = $vmName; vm_id = $vm.Id.ToString()
     psd_sha256 = $sha; package_sha256 = $zipHash; repeats = $Repeats; results = @()
 }
@@ -218,10 +233,11 @@ try {
             $command += " -PreserveDocumentId $PreserveDocumentId -ExpectedPhotoshopPid $ExpectedPhotoshopPid"
         }
         if ($report.measure_menu) { $command += " -MeasureMenu -SoakMinutes $SoakMinutes" }
+        if ($IdleSeconds) { $command += " -IdleSeconds $IdleSeconds" }
         if ($TextFlow) { $command += ' -TextFlow' }
         # From submission until verified cleanup, a disconnect or timeout must leave the VM intact.
         $canStop = $false
-        $res = & $testVm -Action Exec -Interactive -Command $command -TimeoutSeconds (260 + 45 * $Repeats + 60 * $SoakMinutes) -PassThru
+        $res = & $testVm -Action Exec -Interactive -Command $command -TimeoutSeconds (290 + 45 * $Repeats + 60 * $SoakMinutes + 2 * $IdleSeconds) -PassThru
         $res.Output | Set-Content -LiteralPath "$artifacts\$year.log" -Encoding UTF8
         Write-Host $res.Output
         foreach ($suffix in 'json','live.log') {

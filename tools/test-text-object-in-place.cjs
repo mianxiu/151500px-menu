@@ -131,6 +131,24 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
 // PS 25.5.1, 72 ppi, 9.37 pt. One ULP straddled the last decimal
 // digit of the right text bound. This guard also runs after source export.
 {
+    const check=vm.runInNewContext(source.slice(source.indexOf('    function sameTextSource('),
+        source.indexOf('    function name(id)'))+'(a,b)=>matchesPreparedText(JSON.parse(a),JSON.parse(b))');
+    const first={_obj:'textStyleRange',from:0,to:21,textStyle:{_obj:'textStyle',size:26,baseParentStyle:{size:24}}};
+    const repeat=structuredClone(first);delete repeat.textStyle.baseParentStyle;
+    const before={textKey:'Alpha test\rBeta text',textStyleRange:[first],orientation:'horizontal'};
+    const duplicate={...before,textStyleRange:[first,repeat]};
+    const compare=a=>check(JSON.stringify(a),JSON.stringify(before));
+    assert.equal(compare(before),true);
+    assert.equal(compare(duplicate),true);
+    for(const change of [
+        a=>a.textStyleRange[1].textStyle.size++,a=>a.textStyleRange[1].from++,
+        a=>a.textStyleRange[1].textStyle.baseParentStyle={size:25},
+        a=>a.textStyleRange[0].textStyle.baseParentStyle.size++,
+        a=>a.textStyleRange[1].to--,a=>a.textStyleRange.reverse(),
+        a=>a.textStyleRange.push(repeat),a=>a.textKey='X'+a.textKey.slice(1),a=>a.orientation='vertical'
+    ]){
+        const altered=structuredClone(duplicate);change(altered);assert.equal(compare(altered),false);
+    }
     const same = vm.runInNewContext(source.slice(source.indexOf('    function sameTextSource('),
         source.indexOf('    function name(id)')) + 'sameTextSource', {Array});
     const original = {textKey:'Small text', bounds:{right:{_unit:'pixelsUnit', _value:41.135581970214844}},
@@ -167,7 +185,7 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
 {
     const layers = [[7,true,'Content'],[0,false,'End'],[3,true,'Content'],[4,false,'Start']];
     let background=true, reads=0;
-    const child={id:3,visible:false},doc={layers:[{id:4,layers:[child]}]};
+    const child={id:3,visible:false},doc={id:20,layers:[{id:4,layers:[child]}]};
     class Ref {
         putProperty(_,key){this.key=key;}
         putEnumerated(){}
@@ -193,17 +211,26 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
     });
     assert.deepEqual(structuredClone(state()),[[4,false,false,1,true,false],[3,false,true,2,false,false],[7,true,true,1,false,true]]);
     assert.equal(reads,12);
+    reads=0;
+    assert.deepEqual(structuredClone(state(true)),[{id:4,parent:20},{id:3,parent:4},{id:7,parent:20}]);
+    assert.equal(reads,9);
     background=false;
     child.visible=true;
     assert.deepEqual(structuredClone(state()[1]),[3,true,true,2,false,false]);
     child.id=6;
     assert.throws(state,/顺序/);
+    assert.deepEqual(structuredClone(state(true)),[{id:4,parent:20},{id:3,parent:4}]);
+    layers[2][0]=6;
+    assert.deepEqual(structuredClone(state(true)),[{id:4,parent:20},{id:6,parent:4}]);
+    layers[2][0]=3;
     layers[2][1]=false;
     assert.deepEqual(structuredClone(state()),[[4,false,false,1,true,false],[3,false,false,2,false,false]]);
     layers[1][2]='Content';
     assert.throws(state,/不完整/);
+    assert.throws(()=>state(true),/不完整/);
     layers[3][2]='End';
     assert.throws(state,/边界异常/);
+    assert.throws(()=>state(true),/边界异常/);
 }
 
 // PDF generation must apply the unscaled type once, then set matrix and anchor
@@ -541,17 +568,46 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
     assert.throws(() => verify(translated), /shape\.transform\.tx actual=.*expected=/);
 }
 
-const saveSourcePdf = source.slice(source.indexOf('    function saveSourcePdf('), source.indexOf('    function renderSource('));
-for (const failSave of [false, true]) {
-    const layers = [{visible: true}, {visible: true}];
-    const ctx = {layers, pdf: {}, nativeTimes: {}, PDFSaveOptions: class {}, Extension: {LOWERCASE: 'lowercase'},
-        work: {saveAs() {
-            assert.ok(layers.every(layer => !layer.visible));
-            if (failSave) throw new Error('Save failed');
-        }}};
-    const exportPDF = () => vm.runInNewContext(saveSourcePdf + 'saveSourcePdf(layers)', ctx);
-    if (failSave) assert.throws(exportPDF, /Save failed/); else exportPDF();
-    assert.ok(layers.every(layer => layer.visible));
+const saveSourcePdf = source.slice(source.indexOf('    function setSourceVisibility('), source.indexOf('    function axisScale(')) +
+    source.slice(source.indexOf('    function visibleSourceIds('),source.indexOf('    function renderSource('));
+for (const fault of ['', 'save', 'partial', 'rejected', 'restore', 'switched', 'selection']) {
+    const calls=[], switches=new Map([[1,true],[2,false],[3,true],[4,true]]),copy={id:5,visible:true};
+    const states=[[1,true,true,1,false,true],[2,false,false,1,true,false],[3,false,true,2,false,false],[4,true,true,1,true,true]];
+    const work={id:20,activeLayer:copy,saveAs(){
+        calls.push('save');
+        assert.deepEqual([...switches.values()],[false,false,true,false]);
+        if(fault==='save')throw Error('Save failed');
+    }};
+    const ctx={work,app:{activeDocument:fault==='switched'?{id:21}:work},DialogModes:{NO:0},s:k=>k,
+        pdf:{},nativeTimes:{},PDFSaveOptions:class{},Extension:{LOWERCASE:'lowercase'},
+        ActionReference:class{putProperty(_,k){this.key=k;}putIdentifier(k,id){this[k]=id;}},
+        ActionList:class{ids=[];putReference(ref){this.ids.push(ref.layer);}},
+        ActionDescriptor:class{putList(_,list){this.ids=list.ids;}},
+        executeAction(k,d){
+            calls.push(k);
+            assert.deepEqual(d.ids,[1,4]);
+            for(const id of d.ids){
+                if(id===4&&((fault==='partial'&&k==='hide')||(fault==='restore'&&k==='show')))continue;
+                switches.set(id,k==='show');
+                if(fault==='rejected'&&k==='hide')throw Error('partial write');
+            }
+            if(fault==='selection')work.activeLayer={id:1};
+        },
+        executeActionGet(ref){
+            assert.equal(ref.document,20);
+            assert.equal(ref.key,'visible');
+            return {getBoolean:()=>switches.get(ref.layer)};
+        }};
+    const api=vm.runInNewContext(saveSourcePdf+'({saveSourcePdf,visibleSourceIds})',ctx);
+    const ids=api.visibleSourceIds(states);
+    assert.deepEqual([...ids],[1,4]);
+    const run=()=>api.saveSourcePdf(ids,copy);
+    if(fault)assert.throws(run,({save:/Save failed/,partial:/隐藏/,rejected:/partial write/,restore:/恢复/,
+        switched:/文档/,selection:/草稿/})[fault]);
+    else run();
+    assert.deepEqual(calls,fault==='switched'?[]:['partial','rejected','selection'].includes(fault)?
+        ['hide','show']:['hide','save','show']);
+    if(fault!=='restore')assert.deepEqual([...switches.values()],[true,false,true,true]);
 }
 
 function untagged(ctx) {
@@ -569,7 +625,7 @@ function fixture({limit = 20, documentName = name + '.psd', undoRestores = true,
         saved: !unsaved, mode: 'rgb', bitsPerChannel: 8, colorProfileName: 'sRGB IEC61966-2.1', resolution: 72,
         width: {as: () => width}, height: {as: () => 400}};
     const ctx = {
-        doc, proof: false, inlinePdf: false, inPlaceFixture: name, proofUnknown: false, work: null, historyId: 42,
+        doc, sourceLayerState:()=>[], proof: false, inlinePdf: false, inPlaceFixture: name, proofUnknown: false, work: null, historyId: 42,
         request: {id: 'b'.repeat(32)},
         anchor: {visible:true, parent:{typename:'Document'}},
         source: {schema: 1, layer:{text:{}}, canvas: {width: 600, height: 400, resolution: 72, mode: 'RGB', depth: 8, profile: doc.colorProfileName}},
