@@ -435,7 +435,7 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     const keys=Object.keys(left);
     return keys.length===Object.keys(right).length&&keys.every(key=>Object.prototype.hasOwnProperty.call(right,key)&&reconstructedEqual(left[key],right[key]));
   }
-  function stylesMatch(actual,wanted,resolution,original,origins,listFormatting=false,reconstructed=false,edits=[]) {
+  function stylesMatch(actual,wanted,resolution,original,origins,listFormatting=false,reconstructed=false,edits=[],mismatch=null) {
     if(!same(Array.from(kernings(actual).values()),Array.from(kernings(wanted).values())))return false;
     for(const [key,field] of [['textStyleRange','textStyle'],['paragraphStyleRange','paragraphStyle']]) {
       const a=styleRuns(actual,key),b=styleRuns(wanted,key);let ai=0,bi=0;
@@ -445,7 +445,14 @@ function createTextTools(ps,session,capture,readTree,options={}) {
         const offset=baseline===undefined||baseline===0?0:pixels(baseline,resolution);
         if(field==='textStyle'&&Number.isFinite(offset))delete style.baselineShift;
         if(field==='textStyle'&&style.autoLeading===true)delete style.leading;
-        if(field==='textStyle')for(const k of ['size','leading'])if(style[k]&&typeof style[k]==='object'&&'_unit' in style[k]&&'_value' in style[k]){
+        const dimensions=reconstructed?['size','leading','diacXOffset','diacYOffset','markYDistFromBaseline',
+          'underlineOffset','lineWidth','miterLimit']:['size','leading'];
+        if(field==='textStyle')for(const k of dimensions)if(style[k]&&typeof style[k]==='object'&&'_unit' in style[k]&&'_value' in style[k]){
+          // Canvas templates store 1 px / 4 px. Photoshop reports inactive
+          // stroke defaults as 1 pt / 4 pt even when the document is not 72 ppi.
+          if(style.stroke===false&&(k==='lineWidth'||k==='miterLimit')&&
+             style[k]._unit==='pixelsUnit'&&style[k]._value===(k==='lineWidth'?1:4))
+            style[k]={_unit:'pointsUnit',_value:style[k]._value};
           if(style[k]._unit==='pointsUnit'&&resolution===undefined)resolution=ps.app.activeDocument.resolution;
           const px=pixels(style[k],resolution);
           if(Number.isFinite(px))style[k]=Math.fround(px);
@@ -510,7 +517,14 @@ function createTextTools(ps,session,capture,readTree,options={}) {
           }
           inheritedEnd=left.style===stable(expected);
         }
-        if(left.style!==right.style&&!fallback&&!terminalKern&&!paragraphDefaults&&!inheritedEnd || Number.isFinite(left.offset)&&Number.isFinite(right.offset)&&Math.abs(left.offset-right.offset)>.0001)return false;
+        if(left.style!==right.style&&!fallback&&!terminalKern&&!paragraphDefaults&&!inheritedEnd || Number.isFinite(left.offset)&&Number.isFinite(right.offset)&&Math.abs(left.offset-right.offset)>.0001){
+          if(mismatch){
+            const a=JSON.parse(left.style),b=JSON.parse(right.style);
+            const keys=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(k=>!same(a[k],b[k]));
+            mismatch.push(field,offset,...keys.slice(0,6));
+          }
+          return false;
+        }
       }
     }
     return true;
@@ -975,6 +989,33 @@ function createTextTools(ps,session,capture,readTree,options={}) {
       textClickPoint:{_obj:'paint',horizontal:{_unit:'percentUnit',_value:origin[0]*100},
         vertical:{_unit:'percentUnit',_value:100*(origin[1]+em/doc.height)}}};
   }
+  function measurementText(text,from,to,partial=false){
+    // A placed object's origin is relative to its source, not to the current
+    // document. Keep pixel distances unchanged in both directions.
+    const raw=clone(text),click=raw.textClickPoint;
+    if(!partial||click)for(const [key,side] of [['horizontal','width'],['vertical','height']]){
+      const value=click?.[key];
+      if(value?._unit!=='percentUnit'||!Number.isFinite(value._value)||!(from[side]>0&&to[side]>0))
+        throw Error('无法核对文字源锚点');
+      if(from[side]!==to[side])value._value*=from[side]/to[side];
+    }
+    if(from.resolution!==to.resolution){
+      function convert(value){
+        if(!value||typeof value!=='object')return;
+        if(value._unit==='pointsUnit'){
+          if(!Number.isFinite(value._value))throw Error('文字源尺寸无效');
+          value._value*=from.resolution/to.resolution;
+        }else for(const [key,child] of Object.entries(value)){
+          // Keep Photoshop's inactive stroke defaults in points at every DPI.
+          if((key==='lineWidth'||key==='miterLimit')&&value.stroke!==true&&
+             child?._unit==='pointsUnit'&&child._value===(key==='lineWidth'?1:4))continue;
+          convert(child);
+        }
+      }
+      convert(raw);
+    }
+    return raw;
+  }
   async function prepareObject(request,params){
     const saved=snapshot;
     if(!saved||params?.revision!==saved.revision||!sameTarget(saved.target,request.target)||Date.now()-saved.time>1800000)throw Error('文字对象读取已过期');
@@ -1016,44 +1057,50 @@ function createTextTools(ps,session,capture,readTree,options={}) {
       const groups=await ps.core.executeAsModal(async context=>{
         if(context.isCancelled||Date.now()>request.expires_at_ms||!same(await descriptor(request.target,true),row)||
             !same(stamp,await proofStamp(doc,true)))throw Error('拆分前文字对象已改变');
-        const inventory=()=>Array.from(ps.app.documents,d=>d.id).sort((a,b)=>a-b);
-        const before=inventory();let scratch;
+        const original=stamp.visibility.map(layer=>layer[0]);
+        if(doc.mode!==ps.constants.DocumentMode.RGB||doc.bitsPerChannel!==ps.constants.BitsPerChannelType.EIGHT||
+           !original.includes(request.target.active_layer_id))throw Error('拆分需要当前 RGB 8 位文档');
+        const raw=measurementText(model.layer.text,canvas,doc);
+        const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'测量分组文字'});
         try{
-          scratch=await ps.app.createDocument({name:'文字拆分 '+request.id,width:canvas.width,height:canvas.height,
-            resolution:canvas.resolution,mode:'RGBColorMode',fill:'transparent',profile:canvas.profile});
-          if(!scratch||before.includes(scratch.id)||scratch.id!==ps.app.activeDocument.id||scratch.width!==canvas.width||
-              scratch.height!==canvas.height||Math.abs(scratch.resolution-canvas.resolution)>.001||
-              scratch.colorProfileName!==canvas.profile||scratch.bitsPerChannel!==ps.constants.BitsPerChannelType.EIGHT)
-            throw Error('无法核对文字测量画布');
-          const raw=model.layer.text;
           const [made]=await batch([{_obj:'make',_target:[{_ref:'textLayer'}],using:clone(raw),_options:{dialogOptions:'silent'}}]);
           const target=await capture();
-          if(target.document_id!==scratch.id||target.layer_ids.length!==1||target.active_layer_id!==made.layerID)
+          if(target.document_id!==doc.id||target.layer_ids.length!==1||target.active_layer_id!==made.layerID||
+             !Number.isSafeInteger(made.layerID)||original.includes(made.layerID))
             throw Error('无法核对文字测量图层');
           // A single make can drop the composer and direction of the last real paragraph.
           // Apply the editable fields to the identified scratch layer before verifying all runs.
           const restored={_obj:'textLayer'};
           for(const name of ['textKey','textStyleRange','paragraphStyleRange','antiAlias','orientation','textGridding','textShape','textClickPoint','transform','warp','kerningRange'])
             if(raw[name]!==undefined)restored[name]=clone(raw[name]);
-          await batch([{_obj:'set',_target:[{_ref:'textLayer',_id:made.layerID}],to:restored,_options:{dialogOptions:'silent'}}]);
+          await batch([{_obj:'set',_target:[{_ref:'layer',_id:made.layerID}],
+            to:{_obj:'layer',opacity:{_unit:'percentUnit',_value:0}},_options:{dialogOptions:'silent'}},
+            {_obj:'set',_target:[{_ref:'textLayer',_id:made.layerID}],to:restored,_options:{dialogOptions:'silent'}}]);
           const measured=await descriptor(target);
-          if(!reconstructedEqual(layout(measured.textKey),layout(raw))||!stylesMatch(measured.textKey,raw,canvas.resolution,undefined,undefined,false,true)||
-              measured.textKey.textKey!==raw.textKey)throw Error('文字测量源与对象排版不一致');
-          let wanted=Object.prototype.hasOwnProperty.call(params,'value')?plan(measured.textKey,params,canvas.resolution,canvas.width).value:null;
+          if(measured.textKey.textKey!==raw.textKey)throw Error('测量文字与对象内容不一致');
+          const found=layout(measured.textKey),expected=layout(raw);
+          for(const key of Object.keys(expected))if(!reconstructedEqual(found[key],expected[key]))
+            throw Error('文字测量源与对象排版不一致 · '+key);
+          const mismatch=[];
+          if(!stylesMatch(measured.textKey,raw,doc.resolution,undefined,undefined,false,true,[],mismatch))
+            throw Error('测量文字与对象样式不一致 · '+mismatch.join(' '));
+          let wanted=null;
+          if(Object.prototype.hasOwnProperty.call(params,'value')){
+            const originalText=measurementText(measured.textKey,doc,canvas);
+            const edited=plan(originalText,params,canvas.resolution,canvas.width).value;
+            wanted=measurementText(edited,canvas,doc,true);
+          }
           if(params.list_layout){
             if(!wanted)throw Error('缺少列表文字映射');
             await formatList(measured.textKey,wanted,params.list_layout,target,context);
           }
           const preview={...saved,row:measured,target};
-          return await split({...request,target,text:params},{saved:preview,context,wanted});
+          const slices=await split({...request,target,text:params},{saved:preview,context,wanted});
+          return slices.map(group=>({...group,text:measurementText(group.text,doc,canvas)}));
         }finally{
           try{
-            if(!scratch){
-              const added=Array.from(ps.app.documents).filter(d=>!before.includes(d.id));
-              if(added.length===1&&added[0].title==='文字拆分 '+request.id)scratch=added[0];
-            }
-            if(scratch&&!before.includes(scratch.id))await scratch.closeWithoutSaving();
-            if(!same(inventory(),before)||ps.app.activeDocument.id!==doc.id||!same(stamp,await proofStamp(doc,true))||
+            await context.hostControl.resumeHistory(history,false);
+            if(ps.app.activeDocument.id!==doc.id||!same(stamp,await proofStamp(doc,true))||
                 !same(await descriptor(request.target,true),row))throw Error('文字拆分测量恢复结果待核对');
           }catch(error){error.resultUnknown=true;throw error;}
         }
@@ -1639,7 +1686,7 @@ function createTextTools(ps,session,capture,readTree,options={}) {
         await context.hostControl.resumeHistory(history,true);
         return {verified:true,count:created.length,layer_ids:created,positions};
       } catch(error) {
-        if(measurement)throw error; // The caller closes and verifies its owned measurement document.
+        if(measurement)throw error; // The caller rolls back and verifies the measurement history.
         if(commitAttempted)throw error;
         try {
           await context.hostControl.resumeHistory(history,false);

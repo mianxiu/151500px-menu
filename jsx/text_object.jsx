@@ -7,7 +7,7 @@
     var externalTable=source.schema===3&&prepared.external_table===true;
     var externalText=source.schema===1&&prepared.external_text_bounds instanceof Array;
     var externalPdf=externalTable||externalText;
-    var nativeTimes={},splitSources=request.split_sources,splitIndex=-1,splitFinal=[],splitInventory=null;
+    var nativeTimes={},splitSources=request.split_sources,splitIndex=-1,splitFinal=[],splitInventory=null,renderWorkspace=null,renderFit=1;
     var isolated=proof&&request.proof_isolated===true;
     var inPlaceFixture=request.in_place_fixture,inPlaceStamp=null,anchorVisible,combinedCreation=null;
     var convert=prepared&&prepared.plain_conversion;
@@ -114,15 +114,23 @@
         if(marker.exists||answer.exists||staging.exists)throw Error('Embedded PDF verification evidence already exists');
         var expected={schema:1,id:request.id,session:request.session,operation:request.operation,token:request.token,
             nonce:nonce,size:size};
+        var group=splitSources&&suffix.indexOf('group-')===0;
+        if(group){expected.bounds=pdfBounds;expected.workspace=renderWorkspace;}
         staging.encoding='UTF-8';if(!staging.open('w'))throw Error('Cannot publish embedded PDF verification');
         try{staging.write(encode(expected));}finally{staging.close();}
         if(!staging.rename(marker.name))throw Error('Cannot publish embedded PDF verification');
-        answer=openWorkerReceipt(answer.fsName,4096,new Date().getTime()+1500,
+        answer=openWorkerReceipt(answer.fsName,4096,new Date().getTime()+(group?5000:1500),
             'Embedded PDF hash worker did not return a receipt: '+suffix,'Invalid embedded PDF verification receipt');
         var result;
         try{result=answer.read().split('|');}finally{answer.close();}
-        if(result.length!==4||result[0]!==request.id||result[1]!==nonce||result[2]!==String(size))
+        if(result.length!==(group?5:4)||result[0]!==request.id||result[1]!==nonce||result[2]!==String(size))
             throw Error('Embedded PDF verification identity mismatch');
+        if(group){
+            file=pdf=new File(file.fsName);
+            size=Number(result[4]);
+            if(!/^[0-9]{3,8}$/.test(result[4])||size<100||size>16777216||!file.exists)
+                throw Error('分组 PDF 裁切凭据无效');
+        }
         if(splitSources&&result[3]==='mismatch')throw Error('分组置入的矢量 PDF 与隔离参考不一致');
         if(splitSources&&result[3]==='unverifiable')throw Error('分组嵌入 PDF 的内容无法核对');
         if(!/^[a-f0-9]{64}$/.test(result[3])||
@@ -137,6 +145,7 @@
         if(marker.exists||staging.exists||answer.exists){identityConflict=true;throw Error('原生 PDF 裁切凭据已经存在');}
         var data={schema:1,id:request.id,session:request.session,operation:request.operation,token:request.token,
             nonce:nonce,size:rendered.pdf_size,bounds:rendered.bounds};
+        if(typeof renderWorkspace!=='undefined'&&renderWorkspace)data.workspace=renderWorkspace;
         staging.encoding='UTF-8';
         if(!staging.open('w'))throw Error('无法写入 PDF 裁切请求');
         try{staging.write(encode(data));}finally{staging.close();}
@@ -277,8 +286,9 @@
         // ExtendScript can serialize the host double with 15 significant digits.
         return rounded!==null&&(actual===rounded||actual===Number(rounded.toPrecision(15)));
     }
-    function checkText(actual,wanted,original,edit,scaledRender){
+    function checkText(actual,wanted,original,edit,scaledRender,workspaceDpi){
         if(actual.textKey!==wanted.textKey)throw Error('Text source content readback mismatch');
+        var textDpi=workspaceDpi||(typeof source!=='undefined'&&source.canvas.resolution);
         function pairs(value){
             var out=[],rows=value.kerningRange||[],previous=0;
             for(var i=0;i<rows.length;i++){
@@ -353,7 +363,7 @@
             if(!supported(a)||!supported(b))return false;
             if(a._unit===b._unit&&(a._value===b._value||matchesSingleReadback(a._value,b._value)))return true;
             if(a._unit===b._unit&&a._unit!=='pointsUnit')return false;
-            var dpi=source.canvas.resolution;
+            var dpi=textDpi;
             if(typeof dpi!=='number'||!isFinite(dpi)||dpi<=0)return false;
             // PS may store a single-precision pixel size and report it in points.
             // Compare the actual conversion, including ExtendScript's decimal serialization.
@@ -447,7 +457,7 @@
                 for(var q=0;q<keys.length;q++){
                     var key=keys[q],b=o[key];
                     if(b===undefined||b===0)o[key]=0;
-                    else if(b&&b._unit==='pointsUnit')o[key]=Math.round(b._value*source.canvas.resolution/72*1000)/1000;
+                    else if(b&&b._unit==='pointsUnit')o[key]=Math.round(b._value*textDpi/72*1000)/1000;
                     else if(b&&b._unit==='pixelsUnit')o[key]=Math.round(b._value*1000)/1000;
                 }
                 if(k===1)for(var key in o)if(o.hasOwnProperty(key)&&/^justification(?:Word|Letter|Glyph)(?:Minimum|Desired|Maximum)$/.test(key)&&typeof o[key]==='number')
@@ -860,35 +870,32 @@
         return rows;
     }
     function prepareSplitPdfs(){
-        splitInventory=layerInventory(doc);
         if(splitSources.length<2||splitSources.length>64||proof||!prepared.before_render)throw Error('文字分组无效');
         var siblings=anchor.parent.layers;
         for(var l=1;l<siblings.length;l++){
             if(siblings[l].id===anchor.id&&siblings[l-1].grouped)throw Error('被上方图层剪贴的对象暂不能安全拆分');
         }
-        var stamp=proofStamp(true);
         for(var i=0;i<splitSources.length;i++){
             var group=splitSources[i];source=group.source;pdf=renderFile('group-'+i);
             if(pdf.exists||renderFile('render-'+i).exists||renderFile('reference-'+i).exists){identityConflict=true;throw Error('分组文件身份已被占用');}
-            var canvas=source.canvas;
-            work=app.documents.add(UnitValue(canvas.width,'px'),UnitValue(canvas.height,'px'),canvas.resolution,
-                '文字分组 '+request.id+' '+(i+1),NewDocumentMode.RGB,DocumentFill.TRANSPARENT,1,BitsPerChannelType.EIGHT,canvas.profile);
-            if(contains(documentsBefore,work.id))throw Error('分组测量文档身份不明');
-            renderSource(false);
+            renderScratch(combinedCreation);
             group.bounds=pdfBounds;group.fallbacks=fontFallbacks;
             if(!backendRenderHash(pdf,'group-'+i))throw Error('分组生成文件未锁定');
             group.lockedSize=pdf.length;
             // Photoshop rewrites vector PDF bytes on import. Build the expected
-            // embedded contents from this same locked file in the owned workspace.
+            // embedded contents with a verified temporary placement on this document.
+            var inventory=layerInventory(doc);
             var place=new ActionDescriptor();place.putPath(c('null'),pdf);
             place.putEnumerated(c('FTcs'),c('QCSt'),c('Qcsa'));place.putInteger(s('crop'),2);
             executeAction(c('Plc '),place,DialogModes.NO);
-            var placed=object(property('smartObject')).smartObject;
-            if(app.activeDocument.id!==work.id||placed.linked!==false||placed.placed._value!=='vectorData'||
+            var layer=doc.activeLayer,placed=object(property('smartObject')).smartObject;
+            if(app.activeDocument.id!==doc.id||layer.kind!==LayerKind.SMARTOBJECT||placed.linked!==false||placed.placed._value!=='vectorData'||
                !backendRenderHash(exportRender('reference-'+i),'reference-'+i))throw Error('分组参考必须是已核验的嵌入矢量对象');
-            work.close(SaveOptions.DONOTSAVECHANGES);work=null;app.activeDocument=doc;target();
+            removeScratch(layer,combinedCreation);
+            if(!near(layerInventory(doc),inventory))throw Error('分组参考图层没有恢复');
         }
-        if(proofStamp(true)!==stamp||renderHash('before-split')!==prepared.before_render)throw Error('分组渲染期间原对象已改变');
+        verifyScratch(combinedCreation);
+        if(renderHash('before-split')!==prepared.before_render)throw Error('分组渲染期间原对象已改变');
     }
     function setLabel(created){
             var label=new ActionDescriptor(),value=new ActionDescriptor(),ref=new ActionReference();ref.putIdentifier(s('layer'),created.id);label.putReference(s('null'),ref);value.putEnumerated(s('color'),colorType,colorValue);label.putObject(s('to'),s('layer'),value);executeAction(s('set'),label,DialogModes.NO);
@@ -983,11 +990,11 @@
         var a=new ActionDescriptor();a.putPath(s('null'),pdf);a.putInteger(s('crop'),2);
         executeAction(s('placedLayerReplaceContents'),a,DialogModes.NO);
     }
-    function compactBounds(copy){
+    function compactBounds(copy,fit){
         var previous=prepared.before_pdf_bounds,canvas=source.canvas;
         var limits=copy.bounds,ink=[];
         for(var i=0;i<4;i++){
-            var pixel=limits[i].as('px');
+            var pixel=limits[i].as('px')/(fit||1);
             if(!isFinite(pixel))return null;
             ink.push(pixel);
         }
@@ -1043,19 +1050,57 @@
             typeof matrix.yy==='number'&&isFinite(matrix.yy)&&matrix.yy>0&&matrix.xy===0&&matrix.yx===0&&
             (matrix.tx===undefined||matrix.tx===0)&&(matrix.ty===undefined||matrix.ty===0);
     }
+    function workspaceText(raw,canvas,w,h,dpi){
+        function adapt(v){
+            if(!v||typeof v!=='object')return v;
+            if(dpi!==canvas.resolution&&v._unit==='pointsUnit')
+                return {_unit:'pixelsUnit',_value:v._value*canvas.resolution/72};
+            var out=v instanceof Array?[]:{};
+            for(var k in v)if(v.hasOwnProperty(k)){
+                // Disabled strokes keep Photoshop's default 1 pt / 4 pt at any resolution.
+                var fixed=(k==='lineWidth'||k==='miterLimit')&&v.stroke!==true&&v[k]&&
+                    v[k]._unit==='pointsUnit'&&v[k]._value===(k==='lineWidth'?1:4);
+                out[k]=fixed?v[k]:adapt(v[k]);
+            }
+            return out;
+        }
+        if(!(w>0&&h>0&&dpi>0&&canvas.width>0&&canvas.height>0&&canvas.resolution>0))
+            throw Error('文字源或工作区尺寸无效');
+        renderWorkspace=[w,h,dpi];renderFit=1;
+        while(canvas.width*renderFit>w||canvas.height*renderFit>h){
+            renderFit/=2;
+            if(renderFit<1/524288)throw Error('文字源与工作区比例超出范围');
+        }
+        var text=adapt(raw),point=text.textClickPoint;
+        point.horizontal._value*=canvas.width*renderFit/w;
+        point.vertical._value*=canvas.height*renderFit/h;
+        if(renderFit!==1){
+            var matrix=text.transform||{_obj:'transform',xx:1,yy:1,xy:0,yx:0,tx:0,ty:0};
+            if(!axisScale(matrix))throw Error('当前文字变换无法在目标画布排版');
+            matrix.xx*=renderFit;matrix.yy*=renderFit;text.transform=matrix;
+        }
+        return text;
+    }
     function renderSource(inPlace){
         var canvas=source.canvas;
         if(source.schema===3)throw Error('表格 PDF 未在外部完成排版');
         checkSourceFonts(source.layer.text);
         var layers=[];
         if(inPlace)for(var i=0;i<work.layers.length;i++)if(work.layers[i].visible)layers.push(work.layers[i]);
-        var raw=source.layer.text,shape=raw.textShape&&raw.textShape[0],matrix=raw.transform||{xx:1,yy:1,xy:0,yx:0};
+        var raw=source.layer.text;
+        renderWorkspace=null;renderFit=1;
+        if(inPlace&&prepared.kind==='smart-object'&&!proof){
+            var width=doc.width.as('px'),height=doc.height.as('px');
+            if(canvas.width!==width||canvas.height!==height||canvas.resolution!==doc.resolution)
+                raw=workspaceText(raw,canvas,width,height,doc.resolution);
+        }
+        var shape=raw.textShape&&raw.textShape[0],matrix=raw.transform||{xx:1,yy:1,xy:0,yx:0};
         var scaled=Math.abs(matrix.xx-1)>.00001||Math.abs(matrix.yy-1)>.00001;
         if(!shape||raw.textShape.length!==1||(shape['char']._value!=='paint'&&shape['char']._value!=='box')||raw.orientation._value!=='horizontal'||raw.warp&&raw.warp.warpStyle._value!=='warpNone'||(shape.columnCount||1)!==1||(shape.rowCount||1)!==1||
             (scaled?!axisScale(matrix):Math.abs(matrix.xy)>.00001||Math.abs(matrix.yx)>.00001))throw Error('Vector source currently requires horizontal, unwarped, single-column text');
         // Start outside the selected group. Creating a layer inside a hidden
         // group can reveal ancestors even after the scratch layer is undone.
-        if(inPlace&&inlinePdf&&anchor.parent.typename!=='Document'){
+        if(inPlace&&(inlinePdf||splitSources)&&anchor.parent.typename!=='Document'){
             var first=work.layers[0],ref=new ActionReference(),cmd=new ActionDescriptor();
             ref.putIdentifier(s('layer'),first.id);cmd.putReference(s('null'),ref);cmd.putBoolean(s('makeVisible'),false);
             executeAction(s('select'),cmd,DialogModes.NO);
@@ -1071,9 +1116,10 @@
             copy.textItem.height=UnitValue(shape.bounds.bottom,'px');
             measuredBox=rawText().textShape[0].bounds;
         }
-        var click=source.layer.text.textClickPoint;
+        var click=raw.textClickPoint;
         if(!click||!click.horizontal||!click.vertical||click.horizontal._unit!=='percentUnit'||click.vertical._unit!=='percentUnit')throw Error('Unsupported native text anchor units');
-        var position=[UnitValue(click.horizontal._value*canvas.width/100,'px'),UnitValue(click.vertical._value*canvas.height/100,'px')];
+        var position=[UnitValue(click.horizontal._value*(renderWorkspace?renderWorkspace[0]:canvas.width)/100,'px'),
+                      UnitValue(click.vertical._value*(renderWorkspace?renderWorkspace[1]:canvas.height)/100,'px')];
         var hasKerns=raw.kerningRange&&raw.kerningRange.length;
         // Repositioning after the descriptor write can collapse adjacent manual pairs.
         if(scaled){
@@ -1092,14 +1138,14 @@
         }
         var edit=request.edit;
         var original=prepared.before_text||(edit&&typeof edit.original_text==='string'&&{textKey:edit.original_text});
-        var actualText=rawText();fontFallbacks=checkText(actualText,raw,original,edit,scaled);
+        var actualText=rawText();fontFallbacks=checkText(actualText,raw,original,edit,scaled,work.resolution);
         checkSourceLayout(actualText,raw,measuredBox);
         var point=actualText.textClickPoint;
         if(!point||!point.horizontal||!point.vertical||point.horizontal._unit!=='percentUnit'||point.vertical._unit!=='percentUnit'||
            !isFinite(point.horizontal._value)||!isFinite(point.vertical._value)||
            Math.abs(point.horizontal._value-click.horizontal._value)>.00001||Math.abs(point.vertical._value-click.vertical._value)>.00001)throw Error('Text anchor readback mismatch');
-        pdfBounds=compactBounds(copy);
-        saveSourcePdf(layers,copy,(preparingPdf||inlinePdf)?null:pdfBounds);
+        pdfBounds=compactBounds(copy,renderFit);
+        saveSourcePdf(layers,copy,inPlace&&proof?pdfBounds:null);
         return copy;
     }
     function historyAt(index){
@@ -1202,8 +1248,9 @@
         return encode(state);
     }
     function creationPlan(ages,limit){
-        if(!inlinePdf||proof||inPlaceFixture||source.schema!==1||externalPdf||splitSources||convert||
-           (prepared.kind!=='new-text'&&prepared.kind!=='text'))return null;
+        var update=prepared.kind==='smart-object'&&!!prepared.before_render;
+        if(!(inlinePdf||splitSources)||proof||inPlaceFixture||source.schema!==1||externalPdf||convert||
+           (!update&&(splitSources||prepared.kind!=='new-text'&&prepared.kind!=='text')))return null;
         var canvas=source.canvas,at=-1;
         for(var i=0;i<ages.length;i++)if(ages[i]===historyId){
             if(at!==-1)throw Error('文字置入历史身份重复');
@@ -1211,27 +1258,25 @@
         }
         if(at<0||!limit||canvas.mode!=='RGB'||canvas.depth!==8||
            doc.mode!==DocumentMode.RGB||doc.bitsPerChannel!==BitsPerChannelType.EIGHT||
-           Math.abs(canvas.width-doc.width.as('px'))>.00001||Math.abs(canvas.height-doc.height.as('px'))>.00001||
-           canvas.profile!==String(doc.colorProfileName)||Math.abs(canvas.resolution-doc.resolution)>.001)
-            throw Error('新建文字的画布或历史已改变，请重新读取');
-        checkSourceFonts(source.layer.text);
+           !update&&(Math.abs(canvas.width-doc.width.as('px'))>.00001||Math.abs(canvas.height-doc.height.as('px'))>.00001||
+           canvas.profile!==String(doc.colorProfileName)||Math.abs(canvas.resolution-doc.resolution)>.001))
+            throw Error('文字的画布或历史已改变，请重新读取');
+        if(!splitSources)checkSourceFonts(source.layer.text);
         var layers=sourceLayerState();
         return {prefix:ages.slice(0,at+1),stamp:proofStamp(true,undefined,true,layers),layers:layers};
     }
-    function createInPlacement(){
-        target();
-        var plan=combinedCreation;
-        if(!plan||currentHistoryId()!==historyId||proofStamp(true,undefined,true)!==plan.stamp)
-            throw Error('生成前原文档已改变');
-        var started=new Date().getTime(),copy;
-        // No intermediate undo. The scratch type, its removal and the placed
-        // vector all belong to the same native history step.
+    function renderScratch(plan){
+        var copy;
         work=doc;changed=true;
         try{copy=renderSource(true);}finally{work=null;}
-        if(app.activeDocument.id!==doc.id||doc.activeLayer.id!==copy.id||copy.parent.typename!=='Document'||
-           copy.kind!==LayerKind.TEXT||doc.activeLayer.id===request.target.active_layer_id)
-            throw Error('原位文字草稿身份改变');
+        if(copy.parent.typename!=='Document'||copy.kind!==LayerKind.TEXT)throw Error('原位文字草稿身份改变');
+        removeScratch(copy,plan);
+        if(!pdf.exists||pdf.length<100||pdf.length>16777216)throw Error('PDF 导出结果无效');
+    }
+    function removeScratch(copy,plan){
         var id=copy.id;
+        if(app.activeDocument.id!==doc.id||doc.activeLayer.id!==id||id===request.target.active_layer_id)
+            throw Error('原位文字草稿身份改变');
         for(var i=0;i<plan.layers.length;i++)if(plan.layers[i][0]===id)throw Error('不能移除原有图层');
         copy.remove();
         var ref=new ActionReference(),cmd=new ActionDescriptor();
@@ -1239,15 +1284,33 @@
         cmd.putReference(s('null'),ref);cmd.putBoolean(s('makeVisible'),false);
         executeAction(s('select'),cmd,DialogModes.NO);
         target();
-        if(!pdf.exists||pdf.length<100||pdf.length>16777216)throw Error('PDF 导出结果无效');
-        var rendered=cropReceipt({pdf_size:pdf.length,bounds:pdfBounds,finished_ms:new Date().getTime()});
-        nativeTimes.compact_ms=rendered.compact_ms;
-        nativeTimes.render_ms=rendered.finished_ms-started;
-        nativeTimes.com_round_trips=1;
+    }
+    function verifyScratch(plan){
         target();
         if(proofStamp(true,undefined,true)!==plan.stamp||doc.channels.length!==placementBaseline.channels||
            canvasSelection()!==placementBaseline.selection||prepared.before_text&&!sameTextSource(rawText(),prepared.before_text))
             throw Error('移除排版草稿后原图层或选区已改变');
+    }
+    function createInPlacement(){
+        target();
+        var plan=combinedCreation;
+        if(!plan||currentHistoryId()!==historyId||proofStamp(true,undefined,true)!==plan.stamp)
+            throw Error('生成前原文档已改变');
+        var started=new Date().getTime();
+        if(splitSources){
+            prepareSplitPdfs();
+            nativeTimes.render_ms=new Date().getTime()-started;
+            nativeTimes.compact_ms=0;
+            placeSplit();
+            return;
+        }
+        renderScratch(plan);
+        var rendered=cropReceipt({pdf_size:pdf.length,bounds:pdfBounds,finished_ms:new Date().getTime()});
+        nativeTimes.compact_ms=rendered.compact_ms;
+        nativeTimes.render_ms=rendered.finished_ms-started;
+        nativeTimes.com_round_trips=1;
+        verifyScratch(plan);
+        if(prepared.before_render)checkCurrentRender();
         withCanvasSelection();
     }
     function verifyCreationHistory(plan,after,baseline){
@@ -1455,22 +1518,27 @@
                     throw Error('原稿已改变或存在像素选区，请取消选区后重新读取');
                 splitInventory=layerInventory(doc);
             }else if(splitSources){
-                prepareSplitPdfs();
+                splitInventory=layerInventory(doc);
+                combinedCreation=creationPlan(historyIds(),app.preferences.numberOfHistoryStates);
+                if(!combinedCreation)throw Error('无法在原文档中拆分文字');
             }else if(placingPdf){
                 retainedHistory=useStagedPdf(request.rendered);
+            }else if(preparingPdf&&prepared.legacy_vector_trial){
+                // The verified legacy renderer uses the exported original PDF,
+                // never a newly typeset Photoshop page.
+                if(!prepared.before_render||prepared.kind!=='smart-object')throw Error('缺少历史文字源');
+                checkSourceFonts(source.layer.text);
+                app.displayDialogs=dialogs;
+                return encode({schema:1,id:request.id,session:request.session,operation:request.operation,token:request.token,
+                    phase:'rendered',legacy_source_only:true,stamp:proofStamp(false),retained_history:null,
+                    finished_ms:new Date().getTime(),render_ms:0,export_ms:0});
             }else{
                 var stamp=externalPdf?null:currentSourceStamp(),renderStarted=new Date().getTime();
                 if(inPlaceFixture||stamp)retainedHistory=renderInPlace(stamp);
-                else if(inlinePdf&&!externalPdf&&(prepared.kind==='new-text'||prepared.kind==='text'))
+                else if(inlinePdf&&!externalPdf)
                     combinedCreation=creationPlan(historyIds(),app.preferences.numberOfHistoryStates);
-                if(!retainedHistory&&!combinedCreation&&source.renderer!=='list-v1'&&!externalPdf){
-                    var canvas=source.canvas;if(canvas.mode!=='RGB'||canvas.depth!==8)throw Error('Vector text currently requires RGB8 source');
-                    work=app.documents.add(UnitValue(canvas.width,'px'),UnitValue(canvas.height,'px'),canvas.resolution,'Text object '+request.id,NewDocumentMode.RGB,DocumentFill.TRANSPARENT,1,BitsPerChannelType.EIGHT,canvas.profile);
-                    if(contains(documentsBefore,work.id))throw Error('Source workspace identity invalid');
-                    renderSource(false);
-                    work.close(SaveOptions.DONOTSAVECHANGES);work=null;app.activeDocument=doc;target();
-                    if(encode(documents())!==encode(documentsBefore))throw Error('Source document cleanup mismatch');
-                }
+                if(!retainedHistory&&!combinedCreation&&source.renderer!=='list-v1'&&!externalPdf)
+                    throw Error('当前画布无法安全原位排版，请重新读取');
                 if(!combinedCreation&&(preparingPdf||inlinePdf)){
                     if(!pdf.exists||pdf.length<100||pdf.length>16777216)throw Error('PDF 导出结果无效');
                     var rendered={schema:1,id:request.id,session:request.session,operation:request.operation,token:request.token,
@@ -1498,13 +1566,13 @@
                 initialSnapshot:initialSnapshot,
                 saved:doc.saved,channels:doc.channels.length,selection:canvasSelection()};
             var placementStarted=new Date().getTime();
-            grouped(combinedCreation?createInPlacement:(convert?placePlainText:(splitSources?placeSplit:withCanvasSelection)),placementTitle);
+            grouped(combinedCreation?createInPlacement:(convert?placePlainText:withCanvasSelection),placementTitle);
             if(combinedCreation){
                 result.retained_history_count=verifyCreationHistory(combinedCreation,historyIds(),placementBaseline);
                 result.source_workspace='in-place';
                 result.source_history='single-step';
             }
-            if(splitSources||convert){
+            if(convert){
                 var after=historyIds(),lastId=after.pop();
                 var retained=beforeHistory.slice();
                 if(placementBaseline.fullHistory)retained.splice(initialSnapshot?1:0,1);
@@ -1534,11 +1602,7 @@
     }catch(error){
         var unknown=identityConflict||proofUnknown,restore='';
         try{
-            if(work){
-                if(contains(documentsBefore,work.id))throw Error('Source workspace ownership unavailable');
-                app.activeDocument=work;work.close(SaveOptions.DONOTSAVECHANGES);work=null;
-                if(doc)app.activeDocument=doc;
-            }
+            if(work)throw Error('原位排版退出未确认');
             if(doc){
                 if(changed&&!proof)restorePlacement();
                 if(encode(documents())!==encode(documentsBefore))throw Error('Source document cleanup unknown');

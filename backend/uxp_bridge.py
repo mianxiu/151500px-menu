@@ -438,6 +438,9 @@ class UxpTransport:
                     raise RuntimeError('画布表格需要加载 UXP 0.3.161')
                 if (payload.get('new_text') or payload.get('text',{}).get('new_text')) and version(heartbeat.get('probe_version'))<(0,3,163):
                     raise RuntimeError('画布新建文字需要加载 UXP 0.3.163')
+                if (payload.get('command')=='text.object' and 'breaks' in payload.get('text',{}) and
+                        version(heartbeat.get('probe_version'))<(0,3,347)):
+                    raise RuntimeError('原位拆分文字对象需要更新并重新加载 UXP 0.3.347 或更新版本')
                 if (payload.get('command')=='layer.arrange' and
                         (payload.get('arrangement') or {}).get('params',{}).get('mode')=='repeat' and
                         version(heartbeat.get('probe_version'))<(0,3,316)):

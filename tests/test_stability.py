@@ -60,12 +60,13 @@ class StabilityTests(unittest.IsolatedAsyncioTestCase):
         paint.assert_awaited_once_with(live_preview=False)
 
     async def test_text_object_profile_reserves_existing_lock_without_external_scripts(self):
-        for profile in ('text-object','text-object-in-place','text-object-history'):
+        for profile in ('text-object','text-object-in-place','text-object-history','text-object-reuse'):
             gate=asyncio.Event()
             with patch.object(self.test,'run',gate.wait):
                 result=await self.test.start(profile)
                 self.assertEqual(result['profile'],profile)
-                self.assertEqual(result['rounds'],2);self.assertTrue(self.app.operation_lock.locked())
+                self.assertEqual(result['rounds'],3 if profile=='text-object-reuse' else 2)
+                self.assertTrue(self.app.operation_lock.locked())
                 self.assertFalse(self.test.report['scope']['native_menu_lifecycle'])
                 gate.set();await self.test.task
             self.test.active=False;self.app.operation_lock.release()
@@ -129,6 +130,19 @@ class StabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('app.activeDocument.id!==7',script)
         self.assertIn('151500px text acceptance '+'a'*32+' 72',script)
         self.assertNotIn('.execute()',script);self.assertNotIn('text_fixture',self.test.report)
+
+    async def test_canvas_fixture_cleanup_requires_the_reuse_profile(self):
+        from backend.text_object_acceptance import cleanup
+        self.test.report={'profile':'text-object-history','run_id':'b'*32,'round':3,
+                          'text_fixture':{'document_id':8,'documents':[7],'original':7,'tool':'moveTool'}}
+        with patch('backend.text_object_acceptance.native',AsyncMock()) as send:
+            with self.assertRaisesRegex(ValueError,'identity'):
+                await cleanup(self.test)
+            send.assert_not_awaited()
+            self.test.report['profile']='text-object-reuse'
+            await cleanup(self.test)
+            self.assertIn('151500px text acceptance '+'b'*32+' 150',send.call_args.args[1])
+            self.assertIn('app.activeDocument.id!==8',send.call_args.args[1])
 
     async def test_text_object_read_uses_normal_inspection_and_preserves_pending_guard(self):
         self.test.report={'profile':'text-object','run_id':'a'*32}

@@ -20,7 +20,7 @@ from .stability_failures import describe
 
 class Stopped(RuntimeError):pass
 
-TEXT_OBJECT_PROFILES=('text-object','text-object-in-place','text-object-history','text-object-list-v1-72','text-object-list-v1-300',
+TEXT_OBJECT_PROFILES=('text-object','text-object-in-place','text-object-history','text-object-reuse','text-object-list-v1-72','text-object-list-v1-300',
                       'text-object-list-v1-control-72','text-object-list-v1-control-300',
                       'text-object-list-v1-native-72','text-object-list-v1-native-300',
                       'text-object-list-v1-prerender-72','text-object-list-v1-prerender-300',
@@ -166,8 +166,12 @@ class StabilityTest:
         except Exception:
             app.operation_lock.release();raise
         self.active=True;self.finalizing=False;self.stop_requested=False
+        rounds={'quiet':1,'standard':3,'extended':10}.get(profile,2)
+        if profile=='text-object-reuse':
+            from .text_object_acceptance import fixture_densities
+            rounds=len(fixture_densities(profile))
         self.report={'schema':1,'run_id':uuid.uuid4().hex,'phase':'running','message':'正在准备隔离测试',
-            'profile':profile,'rounds':{'quiet':1,'standard':3,'extended':10}.get(profile,2),'round':0,'stage':'preflight',
+            'profile':profile,'rounds':rounds,'round':0,'stage':'preflight',
             'started_at':time.time(),'application_version':APP_VERSION,'steps':[],'system_samples':[],
             'cleanup':'not-created','scope':{'native_menu_lifecycle':profile in ('standard','extended'),'native_menu_read_only':True,'temporary_document_only':True,'changes_power_plan':False,
             'injects_input':False,'uploads':False,'original_documents_saved_or_closed':False},

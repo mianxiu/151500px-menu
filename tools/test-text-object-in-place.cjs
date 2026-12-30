@@ -9,6 +9,56 @@ const functions = source.slice(source.indexOf('    function axisScale('), source
 const documentFileStamp = source.slice(source.indexOf('    function documentFileStamp('), source.indexOf('    function proofStamp('));
 const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
 
+// The vector pipeline must neither allocate nor switch Photoshop documents.
+{
+    const uxp=fs.readFileSync(path.join(__dirname,'../uxp/offline-probe/src/text.js'),'utf8');
+    assert.doesNotMatch(source,/documents\.add\s*\(|app\.activeDocument\s*=[^=]/);
+    assert.doesNotMatch(uxp,/\.createDocument\s*\(/);
+    const styles=vm.runInNewContext(uxp.slice(uxp.indexOf('function createTextTools'),uxp.lastIndexOf('  return {read,canvas,replace,split,'))+
+        'return stylesMatch;} createTextTools({})',{createTableTools:()=>({})});
+    const dim=(_value,_unit='pixelsUnit')=>({_unit,_value});
+    const template={textKey:'A',textStyleRange:[{from:0,to:2,textStyle:{stroke:false,
+        lineWidth:dim(1),miterLimit:dim(4),diacXOffset:dim(0),markYDistFromBaseline:dim(100)}}],
+        paragraphStyleRange:[{from:0,to:2,paragraphStyle:{}}]};
+    const observed=structuredClone(template);
+    for(const [k,v] of Object.entries({lineWidth:1,miterLimit:4,diacXOffset:0,markYDistFromBaseline:48}))
+        observed.textStyleRange[0].textStyle[k]=dim(v,'pointsUnit');
+    const match=()=>styles(observed,template,150,undefined,undefined,false,true);
+    assert.equal(match(),true);
+    observed.textStyleRange[0].textStyle.markYDistFromBaseline._value++;
+    assert.equal(match(),false);
+    observed.textStyleRange[0].textStyle.markYDistFromBaseline._value--;
+    for(const source of [observed,template])source.textStyleRange[0].textStyle.stroke=true;
+    assert.equal(match(),false);
+    const fragment=uxp.slice(uxp.indexOf('  function measurementText('),uxp.indexOf('  async function prepareObject('));
+    const measure=vm.runInNewContext(fragment+';measurementText',{clone:structuredClone});
+    const canvas={width:1500,height:1200,resolution:300},doc={width:1100,height:950,resolution:150};
+    const raw={textClickPoint:{horizontal:{_unit:'percentUnit',_value:22},vertical:{_unit:'percentUnit',_value:38}},
+        textStyleRange:[false,true].map(stroke=>({stroke,size:{_unit:'pointsUnit',_value:12},
+            lineWidth:{_unit:'pointsUnit',_value:1},miterLimit:{_unit:'pointsUnit',_value:4}}))};
+    const original=structuredClone(raw);
+    const measured=measure(raw,canvas,doc),again=measure(measured,doc,canvas);
+    assert.equal(measured.textStyleRange[0].size._value,24);
+    assert.deepEqual(again.textStyleRange,raw.textStyleRange);
+    assert.equal(measured.textStyleRange[0].lineWidth._value,1);
+    assert.equal(measured.textStyleRange[0].miterLimit._value,4);
+    assert.equal(measured.textStyleRange[1].lineWidth._value,2);
+    for(const k of ['horizontal','vertical'])assert.ok(Math.abs(again.textClickPoint[k]._value-raw.textClickPoint[k]._value)<1e-8);
+    const context={Array};
+    const map=vm.runInNewContext(source.slice(source.indexOf('    function axisScale('),
+        source.indexOf('    function renderSource('))+';workspaceText',context);
+    const result=map(raw,canvas,doc.width,doc.height,doc.resolution);
+    assert.equal(result.transform.xx,.5);
+    assert.equal(result.transform.yy,.5);
+    assert.equal(result.textStyleRange[0].size._value,50);
+    assert.equal(result.textStyleRange[0].lineWidth._value,1);
+    assert.equal(result.textStyleRange[0].miterLimit._value,4);
+    assert.equal(result.textStyleRange[1].lineWidth._value,300/72);
+    assert.ok(Math.abs(result.textClickPoint.horizontal._value*doc.width/100-165)<.00001);
+    assert.deepEqual(raw,original);
+    assert.throws(()=>map({...raw,transform:{xx:1,xy:1,yx:0,yy:1}},canvas,200,300,150),/变换/);
+}
+
 // A new vector must not spend a separate history entry on rendering at
 // capacity or discard redo just to prepare the PDF.
 {

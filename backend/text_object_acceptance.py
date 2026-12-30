@@ -12,6 +12,10 @@ from .paths import ROOT
 from .text_plan import compute
 from .settings import atomic_json
 
+def fixture_densities(profile):
+    return (72,300,150) if profile=='text-object-reuse' else (72,300)
+
+
 FIXTURE_LAYER_STATE='''
 function fixtureLayers(root){
     var rows=[];
@@ -233,10 +237,14 @@ async def run(test):
                 latest['target']['active_layer_id']!=placed['layer_id'] or
                 saved['textKey']!=draft or saved['textShape'][0]['char']['_value']!=('box' if dpi==300 else 'paint')):
             raise RuntimeError('原位新建文字或随层文字源核验失败')
+        await undo_placement(owned,case,before,placed)
+
+    async def undo_placement(owned,case,before,placed,split=False):
+        title='拆成多个文字对象' if split else 'Vector text object'
         await test.step(case+'-undo',lambda:native(test,owned+FIXTURE_LAYER_STATE+f'''
             var before={json.dumps(before)},current=fixtureState(d);
             if(current.layer!=={placed['layer_id']}||current.history_count!=={placed['retained_history_count']}+1||
-               d.activeHistoryState.name!=='Vector text object')throw Error('Unexpected vector history');
+               d.activeHistoryState.name!=={json.dumps(title)})throw Error('Unexpected vector history');
             executeAction(stringIDToTypeID('undoEvent'),new ActionDescriptor(),DialogModes.NO);
             var restored=fixtureState(d),redo=false;
             before.history_count={placed['retained_history_count']};
@@ -251,6 +259,83 @@ async def run(test):
             if(encode(before)!==encode(restored))throw Error('Undo did not restore fixture: '+encode(restored));
             return {{one_undo:true,history:restored.history,own_redo:redo,original_selection_restored:true}};
         '''))
+
+    async def check_reuse(owned,dpi):
+        draft='Alpha Ω 中文\rSecond line'
+        if dpi==150:
+            # Reopen a vector made with the canvas template's pixel-based styles.
+            first=(await test.test_read(text_inspect=True,text_fast=True,new_text=True))['text']
+            plan=compute('',{'revision':first['revision'],'draft':draft,'operation':'edit'})
+            params={k:plan[k] for k in ('value','origins','count')}
+            params.update(new_text=True,position=[.15,.25],box_size=[900,640])
+            async def create():
+                _,receipt=await place(first,params)
+                return receipt
+            await test.step('text-reuse-fixture',create)
+        else:
+            first=await read()
+            await test.step('text-reuse-fixture',lambda:write(first,draft))
+        created=await read()
+        layer=created['target']['active_layer_id']
+        # Exercise a moved object whose current canvas has a different size
+        # and density. Only this named test document is ever resized.
+        setup=owned+FIXTURE_LAYER_STATE+f'''
+            if(d.activeLayer.id!=={layer}||d.activeLayer.kind!==LayerKind.SMARTOBJECT)throw Error('Fixture changed');
+            var limit=app.preferences.numberOfHistoryStates;
+            if(limit<15||limit>150)throw Error('Unexpected history capacity');
+        '''+('''
+            d.resizeCanvas(UnitValue(1100,'px'),UnitValue(950,'px'),AnchorPosition.TOPLEFT);
+            d.resizeImage(undefined,undefined,150,ResampleMethod.NONE);
+            for(var j=0;j<limit+1;j++)d.activeLayer.name='History '+j;
+            if(d.width.as('px')!==1100||d.historyStates.length<limit||d.resolution!==150)throw Error('Full history fixture');
+        ''' if dpi==300 else '''
+            d.activeLayer.name='Anchor';
+            var old=d.activeHistoryState;d.activeLayer.name='Redo';d.activeHistoryState=old;
+            if(d.activeLayer.name!=='Anchor')throw Error('Redo fixture');
+        ''')+'''return fixtureState(d);'''
+        baseline=await test.step('text-reuse-baseline',lambda:native(test,setup))
+        saved=await read()
+        if saved['target']!=created['target'] or saved['object_xmp']!=created['object_xmp']:
+            raise RuntimeError('隔离文档的原文字对象已改变')
+        for split in (False,True):
+            case='text-reuse-split' if split else 'text-reuse-update'
+            current=await read()
+            if current['target']!=saved['target'] or current['object_xmp']!=saved['object_xmp']:
+                raise RuntimeError('原文字对象未恢复')
+            before=await native(test,owned+FIXTURE_LAYER_STATE+'return fixtureState(d);')
+            if before['history']!=baseline['history']:raise RuntimeError('原历史位置未恢复')
+            changed=draft.replace('Alpha','AlphX')
+            async def perform():
+                if split:
+                    _,receipt=await place(current,{'breaks':[draft.index('\r')+1,len(draft)]})
+                    return receipt
+                return json.loads((await write(current,changed))['result'])
+            placed=await test.step(case,perform)
+            latest=await read()
+            ids=placed.get('layer_ids',[placed['layer_id']])
+            if (placed.get('source_workspace')!='in-place' or placed.get('source_history')!='single-step' or
+                    latest['target']['active_layer_id']!=ids[0] or len(set(ids))!=(2 if split else 1)):
+                raise RuntimeError('原位文字对象或分组身份未确认')
+            for i,value in enumerate(draft.split('\r') if split else [changed]):
+                if i:
+                    await native(test,owned+f'''
+                        if(d.activeLayer.id!=={ids[0]}||d.layers[1].id!=={ids[i]})throw Error('Split order');
+                        d.activeLayer=d.layers[1];return d.activeLayer.id;''')
+                    latest=await read()
+                model=text_object.read(latest['object_xmp'])
+                if (model['layer']['text']['textKey']!=value or model['canvas']['resolution']!=dpi or
+                        latest['target']['active_layer_id']!=ids[i]):
+                    raise RuntimeError('随层分组文字内容或分辨率不一致')
+                check_frame(source_frame(latest),source_frame(saved))
+            if split:
+                await native(test,owned+f'''
+                    if(d.activeLayer.id!=={ids[1]}||d.layers[0].id!=={ids[0]})throw Error('Split selection');
+                    d.activeLayer=d.layers[0];return d.activeLayer.id;''')
+            await undo_placement(owned,case,before,placed,split)
+            restored=await read()
+            if restored['target']!=saved['target'] or restored['object_xmp']!=saved['object_xmp']:
+                raise RuntimeError('原位操作撤销后文字源或选区未恢复')
+            check_frame(object_frame(restored),object_frame(saved))
 
     async def check_table(snapshot,baseline,owned,dpi):
         cells=[['中文','Alpha'],['Beta','第二行']]
@@ -327,7 +412,8 @@ async def run(test):
             return fixtureState(d);
         '''))
 
-    for index,dpi in enumerate((72,300),1):
+    densities=fixture_densities(test.report.get('profile'))
+    for index,dpi in enumerate(densities,1):
         test.report['round']=index
         name='151500px text acceptance '+test.report['run_id']+' '+str(dpi)
         test.report['text_fixture']={'creation_unconfirmed':True,'name':name}
@@ -349,9 +435,12 @@ async def run(test):
         await test.save()
         names=[name,name+'.psd']
         owned=owned_document(fixture['document_id'],names)
-        if test.report.get('profile')=='text-object-history':
-            await check_history(owned,False,dpi==72)
-            await check_history(owned,True,dpi==300)
+        if test.report.get('profile') in ('text-object-history','text-object-reuse'):
+            if test.report['profile']=='text-object-reuse':
+                await check_reuse(owned,dpi)
+            else:
+                await check_history(owned,False,dpi==72)
+                await check_history(owned,True,dpi==300)
             await test.step('text-object-history-close',lambda:cleanup(test))
             test.report['cleanup']='verified-closed-and-original-restored'
             await test.save()
@@ -539,12 +628,14 @@ async def cleanup(test):
     fixture=test.report['text_fixture'];run_id=test.report['run_id']
     if len(run_id)!=32 or any(c not in '0123456789abcdef' for c in run_id):raise ValueError('Invalid fixture owner')
     doc_id=fixture.get('document_id');round_number=test.report.get('round')
-    if type(doc_id) is not int or doc_id<=0 or round_number not in (1,2):raise ValueError('Unconfirmed fixture identity')
+    densities=fixture_densities(test.report.get('profile'))
+    if type(doc_id) is not int or doc_id<=0 or type(round_number) is not int or not 1<=round_number<=len(densities):
+        raise ValueError('Unconfirmed fixture identity')
     documents=fixture.get('documents');original=fixture.get('original');tool=fixture.get('tool')
     if (not isinstance(documents,list) or any(type(i) is not int or i<=0 for i in documents) or
             original is not None and (type(original) is not int or original not in documents) or not isinstance(tool,str)):
         raise ValueError('Original document identity missing')
-    name='151500px text acceptance '+run_id+' '+str((72,300)[round_number-1])
+    name='151500px text acceptance '+run_id+' '+str(densities[round_number-1])
     restore=("for(var i=0;i<app.documents.length;i++)if(app.documents[i].id==="+str(original)+"){app.activeDocument=app.documents[i];break;}" if original is not None else '')
     names=[name,name+'.psd']
     name_changed='&&'.join('app.activeDocument.name!=='+json.dumps(item) for item in names)

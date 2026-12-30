@@ -4,6 +4,7 @@ import hashlib
 import json
 from io import BytesIO
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -18,7 +19,7 @@ from .paths import ROOT, jsx_source
 from .settings import atomic_json
 
 
-def crop_pdf(source,bounds,canvas):
+def crop_pdf(source,bounds,canvas,workspace=None):
     reader=PdfReader(BytesIO(source),strict=True)
     if reader.is_encrypted or len(reader.pages)!=1:
         raise ValueError('需要单页未加密的 Photoshop PDF')
@@ -28,16 +29,30 @@ def crop_pdf(source,bounds,canvas):
     if page.rotation or float(page.user_unit)!=1:
         raise ValueError('Photoshop PDF 页面坐标无法核对')
     width,height=float(media.width),float(media.height)
-    scale=72/canvas['resolution']
-    if (abs(width-canvas['width']*scale)>.02 or abs(height-canvas['height']*scale)>.02 or
+    fit=1
+    if workspace is None:
+        w,h,dpi=canvas['width'],canvas['height'],canvas['resolution']
+    else:
+        if (not isinstance(workspace,list) or len(workspace)!=3 or
+                any(type(n) not in (int,float) or not math.isfinite(n) or not 0<n<=300000 for n in workspace)):
+            raise ValueError('文字排版工作区尺寸无效')
+        w,h,dpi=workspace
+        while canvas['width']*fit>w or canvas['height']*fit>h:
+            fit/=2
+            if fit<1/524288:raise ValueError('文字源与工作区比例超出范围')
+    scale=72/dpi
+    if (abs(width-w*scale)>.02 or abs(height-h*scale)>.02 or
             any(abs(a-b)>.02 for a,b in zip(map(float,page.cropbox),map(float,media)))):
         raise ValueError('Photoshop PDF 尺寸与排版画布不一致')
     left,top,right,bottom=bounds
-    horizontal,vertical=width/canvas['width'],height/canvas['height']
+    horizontal,vertical=width/w*fit,height/h*fit
     x=float(media.left)+left*horizontal
     y=float(media.top)-bottom*vertical
-    page.add_transformation((1,0,0,1,-x,-y))
-    rect=(0,0,(right-left)*horizontal,(bottom-top)*vertical)
+    # Undo the scratch layer's power-of-two scale in vector coordinates.
+    # Its top left is the source origin even on a larger destination canvas.
+    ratio=dpi/canvas['resolution']/fit
+    page.add_transformation((ratio,0,0,ratio,-x*ratio,-y*ratio))
+    rect=(0,0,(right-left)*horizontal*ratio,(bottom-top)*vertical*ratio)
     for box in ('/MediaBox','/CropBox','/ArtBox','/BleedBox','/TrimBox'):
         page[NameObject(box)]=RectangleObject(rect)
     output=BytesIO()
@@ -110,7 +125,7 @@ def _embedded_payload_digest(data):
     return hashlib.sha256(result).hexdigest()
 
 
-def _hash_placed_pdf(folder, identity, nonce, stop, suffix='render'):
+def _hash_placed_pdf(folder, identity, nonce, stop, suffix='render', canvas=None):
     # Photoshop exports the placed content inside its existing undo step.
     # The COM caller is blocked until that step returns, so hash on a separate
     # local thread and hold the read-only file lease until COM exits.
@@ -129,11 +144,17 @@ def _hash_placed_pdf(folder, identity, nonce, stop, suffix='render'):
                 value=json.loads(request.read_text('utf-8-sig'))
                 expected={**identity,'schema':1,'nonce':nonce}
                 size=value.get('size')
-                if (set(value)!=set(expected)|{'size'} or any(value[k]!=v for k,v in expected.items()) or
+                group=stage.startswith('group-') and canvas is not None
+                fields={'size','bounds','workspace'} if group else {'size'}
+                if (set(value)!=set(expected)|fields or any(value[k]!=v for k,v in expected.items()) or
                         type(size) is not int or not 100<=size<=16777216):
                     return
-                data=_locked_pdf_bytes(folder/(f'text-object-{stage}-{request_id}.pdf'),handles,size)
-                digest=hashlib.sha256(data).hexdigest()
+                path=folder/f'text-object-{stage}-{request_id}.pdf'
+                if group:
+                    final_size,digest=_crop_and_lease(path,canvas,value['bounds'],size,handles,value['workspace'])
+                else:
+                    data=_locked_pdf_bytes(path,handles,size)
+                    digest=hashlib.sha256(data).hexdigest()
                 if stage.startswith(('reference-','render-')):
                     kind,index=stage.split('-')
                     try:
@@ -144,8 +165,8 @@ def _hash_placed_pdf(folder, identity, nonce, stop, suffix='render'):
                         digest='unverifiable'
                 temporary=response.with_suffix('.tmp')
                 with temporary.open('x',encoding='ascii') as stream:
-                    stream.write(f'{request_id}|{nonce}|{size}|{digest}')
-                temporary.replace(response)
+                    stream.write(f'{request_id}|{nonce}|{size}|{digest}'+(f'|{final_size}' if group else ''))
+                temporary.rename(response)
             stop.wait()
     except Exception as error:
         logging.warning('Placed PDF digest worker request=%s stage=%s error=%s code=%s',
@@ -153,9 +174,9 @@ def _hash_placed_pdf(folder, identity, nonce, stop, suffix='render'):
 
 
 @contextmanager
-def hash_worker(folder, identity, nonce, suffix='render'):
+def hash_worker(folder, identity, nonce, suffix='render',canvas=None):
     stop=Event()
-    worker=Thread(target=_hash_placed_pdf,args=(folder,identity,nonce,stop,suffix),name='photoshop-pdf-digest',daemon=True)
+    worker=Thread(target=_hash_placed_pdf,args=(folder,identity,nonce,stop,suffix,canvas),name='photoshop-pdf-digest',daemon=True)
     worker.start()
     try:
         yield
@@ -164,12 +185,12 @@ def hash_worker(folder, identity, nonce, suffix='render'):
         worker.join()
 
 
-def _crop_and_lease(pdf, canvas, bounds, size, handles):
-    if bounds is not None:
-        crop=text_object.page_bounds(bounds,canvas)
+def _crop_and_lease(pdf, canvas, bounds, size, handles,workspace=None):
+    if bounds is not None or workspace is not None:
+        crop=text_object.page_bounds(bounds,canvas) if bounds is not None else [0,0,canvas['width'],canvas['height']]
         with ExitStack() as exported:
             data=_locked_pdf_bytes(pdf,exported,size)
-            compact=crop_pdf(data,crop,canvas)
+            compact=crop_pdf(data,crop,canvas,workspace)
         temporary=pdf.with_suffix('.crop.tmp')
         with temporary.open('xb') as stream:stream.write(compact)
         temporary.replace(pdf)
@@ -190,7 +211,7 @@ def _crop_inside_call(folder, identity, nonce, stop, canvas, original_digest):
         if stop.is_set() or response.exists() or staging.exists() or request.stat().st_size>4096:return
         value=json.loads(request.read_text('utf-8-sig'))
         size=value.get('size')
-        if (set(value)!=set(expected)|{'size','bounds'} or any(value[k]!=v for k,v in expected.items()) or
+        if (set(value) not in (set(expected)|{'size','bounds'},set(expected)|{'size','bounds','workspace'}) or any(value[k]!=v for k,v in expected.items()) or
                 type(size) is not int or not 100<=size<=16777216):
             return
     except (TypeError,ValueError,OSError,AttributeError):
@@ -204,7 +225,7 @@ def _crop_inside_call(folder, identity, nonce, stop, canvas, original_digest):
                 original=locked_pdf_digest(folder/f'text-object-before-{request_id}.pdf',handles)
                 if original!=original_digest:raise ValueError('嵌入 PDF 原稿校验不一致')
             pdf=folder/f'text-object-{request_id}.pdf'
-            final_size,digest=_crop_and_lease(pdf,canvas,value['bounds'],size,handles)
+            final_size,digest=_crop_and_lease(pdf,canvas,value['bounds'],size,handles,value.get('workspace'))
             payload=f'{final_size}|{digest}|{original}|{round((time.monotonic()-started)*1000)}'
         except FileExistsError:
             payload='collision'
@@ -262,7 +283,7 @@ def invoke(application,folder,request,prepared,model,xmp,progress=None):
         for i in range(count):stages.extend((f'group-{i}',f'reference-{i}'))
         stages.extend(['before-split',*(f'render-{i}' for i in range(count))])
         nonce=secrets.token_hex(16)
-        with hash_worker(folder,identity,nonce,stages),hash_worker(folder,identity,nonce,'rollback'):
+        with hash_worker(folder,identity,nonce,stages,model['canvas']),hash_worker(folder,identity,nonce,'rollback'):
             return run({**value,'native_hash_nonce':nonce})
     if prepared['prepared'].get('render_finished_ms') is not None or model['schema']==3 or prepared['prepared'].get('external_text_bounds'):
         label='表格' if model['schema']==3 else '文字'
@@ -318,9 +339,9 @@ def invoke(application,folder,request,prepared,model,xmp,progress=None):
                     raise ValueError('矢量内容已在外部改变，原对象未更新')
                 rendered['original_sha256']=digest
             size=rendered.get('pdf_size')
-            if type(size) is not int or not 100<=size<=16777216 or pdf.stat().st_size!=size:
-                raise ValueError('Photoshop PDF 导出大小不一致')
             if value['prepared'].get('legacy_vector_trial'):
+                if rendered.get('legacy_source_only') is not True or pdf.exists():
+                    raise ValueError('历史文字生成身份不一致')
                 from .legacy_list_pdf import local_outlines,render_verified
                 if not original_digest:raise ValueError('历史对象缺少可核对的原始 PDF')
                 original_model=text_object.read(value['prepared']['before_xmp'])
@@ -333,8 +354,10 @@ def invoke(application,folder,request,prepared,model,xmp,progress=None):
                 generated=render_verified(original.read_bytes(),original_model,model,original_digest,read_font,mixed_page)
                 replacement=pdf.with_suffix('.legacy.tmp')
                 with replacement.open('xb') as stream:stream.write(generated)
-                replacement.replace(pdf)
+                replacement.rename(pdf)
                 rendered.update(pdf_size=len(generated),bounds=None,font_fallbacks=[])
+            elif type(size) is not int or not 100<=size<=16777216 or pdf.stat().st_size!=size:
+                raise ValueError('Photoshop PDF 导出大小不一致')
             rendered['pdf_size'],rendered['pdf_sha256']=_crop_and_lease(
                 pdf,model['canvas'],rendered['bounds'],rendered['pdf_size'],handles)
         except FileExistsError:

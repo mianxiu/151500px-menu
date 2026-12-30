@@ -141,6 +141,28 @@ class TextObjectTests(unittest.TestCase):
         self.assertIn(([1,0,0,1,-32,-21],b'cm'),commands)
         self.assertIn(([40,30,10,14],b're'),commands)
 
+    def test_workspace_crop_restores_source_coordinates_and_rejects_wrong_page(self):
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import DecodedStreamObject, NameObject
+        from backend.text_object_native import crop_pdf
+        writer=PdfWriter()
+        page=writer.add_blank_page(width=600,height=400)
+        stream=DecodedStreamObject()
+        stream.set_data(b'q 0 0 0 rg 40 30 10 14 re f Q')
+        page[NameObject('/Contents')]=stream
+        original=BytesIO()
+        writer.write(original)
+        canvas={'width':1000,'height':800,'resolution':300}
+        # Half-scale scratch text in a 600 x 400 px, 72 ppi working document.
+        bounds=[20,500,120,750]
+        result=PdfReader(BytesIO(crop_pdf(original.getvalue(),bounds,canvas,[600,400,72]))).pages[0]
+        self.assertEqual(list(result.mediabox),[0,0,24,60])
+        commands=result.get_contents().operations
+        self.assertIn(([.48,0,0,.48,-4.8,-12],b'cm'),commands)
+        self.assertIn(([40,30,10,14],b're'),commands)
+        for workspace in ([1,2],[601,400,72],[600,400,0],[600,400,True],[600,400,float('nan')]):
+            with self.assertRaises(ValueError):crop_pdf(original.getvalue(),bounds,canvas,workspace)
+
     def test_translated_double_size_point_and_paragraph_frames(self):
         from backend.text_tools import object_text_geometry
         canvas={'width':600,'height':400,'resolution':300}
