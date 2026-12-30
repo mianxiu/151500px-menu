@@ -9,7 +9,7 @@
     var externalPdf=externalTable||externalText;
     var nativeTimes={},splitSources=request.split_sources,splitIndex=-1,splitFinal=[],splitInventory=null;
     var isolated=proof&&request.proof_isolated===true;
-    var inPlaceFixture=request.in_place_fixture,inPlaceStamp=null,anchorVisible;
+    var inPlaceFixture=request.in_place_fixture,inPlaceStamp=null,anchorVisible,combinedCreation=null;
     var convert=prepared&&prepared.plain_conversion;
     var placementTitle=convert?'转为普通文字层':(splitSources?'拆成多个文字对象':'Vector text object'),placementBaseline=null,updatedOriginal=false,pdfBounds=null;
     var folder=new Folder(request.folder),pdf=new File(folder+'/text-object-'+request.id+'.pdf'),receipt=new File(folder+'/legacy-result-'+request.id+'.json');
@@ -334,6 +334,15 @@
             preferredKinsokuOrder:{_enum:'preferredKinsokuOrder',_value:'pushIn'},textEveryLineComposer:true
         };
         function dimensionLabel(value){return value===undefined?'missing':encode(value);}
+        function inactiveStrokeDefault(key,actual,wanted){
+            // With stroke disabled Photoshop can report its own 1 pt / 4 pt
+            // defaults instead of converting the new-text template's 1 px / 4 px.
+            if(key!=='lineWidth'&&key!=='miterLimit')return false;
+            var value=key==='lineWidth'?1:4;
+            return actual.fields.stroke===false&&wanted.fields.stroke===false&&
+                dimensionLabel(actual.dimensions[key])===encode({_unit:'pointsUnit',_value:value})&&
+                dimensionLabel(wanted.dimensions[key])===encode({_unit:'pixelsUnit',_value:value});
+        }
         function sameDimension(a,b){
             if(a===undefined||b===undefined||typeof a==='number'||typeof b==='number')return a===b;
             function supported(v){
@@ -443,8 +452,17 @@
                 }
                 if(k===1)for(var key in o)if(o.hasOwnProperty(key)&&/^justification(?:Word|Letter|Glyph)(?:Minimum|Desired|Maximum)$/.test(key)&&typeof o[key]==='number')
                     o[key]=Math.round(o[key]*100000)/100000;
-                var dimensions={size:o.size,leading:o.leading};
-                if(k===0){delete o.size;delete o.leading;}
+                var dimensions={};
+                if(k===0){
+                    // New text supplies pixel measurements. Photoshop reports
+                    // these in points, including offsets that are exactly zero.
+                    var measures=['size','leading','diacXOffset','diacYOffset','lineWidth',
+                        'markYDistFromBaseline','miterLimit','underlineOffset'];
+                    for(var m=0;m<measures.length;m++){
+                        dimensions[measures[m]]=o[measures[m]];
+                        delete o[measures[m]];
+                    }
+                }
                 var complete=encode(o),kern=o.autoKern,font=o.fontPostScriptName,fields={};
                 for(var key in o)if(o.hasOwnProperty(key))fields[key]=o[key];
                 var available=false;
@@ -475,7 +493,7 @@
                     dimensionAi=ai;dimensionBi=bi;
                     for(var dimension in spanA.dimensions)if(spanA.dimensions.hasOwnProperty(dimension)){
                         var actualDimension=spanA.dimensions[dimension],wantedDimension=spanB.dimensions[dimension];
-                        if(!sameDimension(actualDimension,wantedDimension))
+                        if(!sameDimension(actualDimension,wantedDimension)&&!inactiveStrokeDefault(dimension,spanA,spanB))
                             throw Error('Text source style readback mismatch: '+field+' at '+offset+' '+dimension+
                                 ' actual='+dimensionLabel(actualDimension)+' expected='+dimensionLabel(wantedDimension));
                     }
@@ -523,13 +541,20 @@
     }
     function layout(value){var shape=value.textShape&&value.textShape[0];return {orientation:value.orientation,transform:value.transform,warp:value.warp&&value.warp.warpStyle&&value.warp.warpStyle._value==='warpNone'?value.warp.warpStyle:value.warp,shape:{'char':shape['char'],orientation:shape.orientation,transform:shape.transform,bounds:shape['char']._value==='box'?shape.bounds:null}};}
     function near(a,b){if(typeof a==='number'&&typeof b==='number')return Math.abs(a-b)<.00001;if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;var k,keys=0;for(k in a)if(a.hasOwnProperty(k)){keys++;if(!b.hasOwnProperty(k)||!near(a[k],b[k]))return false;}for(k in b)if(b.hasOwnProperty(k))keys--;return keys===0;}
-    function checkSourceLayout(actual,wanted){
+    function checkSourceLayout(actual,wanted,measuredBox){
         function label(value){return value===undefined?'missing':typeof value==='number'?String(value):encode(value);}
         function changed(path,left,right){return path+' actual='+label(left)+' expected='+label(right);}
         function compare(left,right,path){
             if(near(left,right))return '';
             // Photoshop stores boxed text edges as single-precision pixel coordinates.
             if(/^shape\.bounds\.(left|top|right|bottom)$/.test(path)&&matchesSingleReadback(left,right))return '';
+            // For a new box only, require an independent Photoshop DOM setter
+            // to yield the same edge and at most one float32 step of rounding.
+            if(measuredBox&&(path==='shape.bounds.right'||path==='shape.bounds.bottom')&&
+               typeof right==='number'&&isFinite(right)&&right>=1&&left===measuredBox[path.slice(13)]){
+                var unit=Math.pow(2,Math.floor(Math.log(right)/Math.LN2)-23);
+                if(unit<=.001&&(matchesSingleReadback(left,right+unit)||matchesSingleReadback(left,right-unit)))return '';
+            }
             if(!left||!right||typeof left!=='object'||typeof right!=='object')return changed(path,left,right);
             var key,field,mismatch,prefix=path?path+'.':'';
             for(key in left)if(left.hasOwnProperty(key)){
@@ -1040,6 +1065,12 @@
         if(inPlace&&copy.parent.typename!=='Document')copy.move(work.layers[0],ElementPlacement.PLACEBEFORE);
         if(inPlace&&copy.parent.typename!=='Document')throw Error('无法隔离草稿文字层');
         copy.visible=true;copy.textItem.kind=shape['char']._value==='box'?TextType.PARAGRAPHTEXT:TextType.POINTTEXT;
+        var measuredBox=null;
+        if(prepared.kind==='new-text'&&shape['char']._value==='box'&&shape.bounds.left===0&&shape.bounds.top===0){
+            copy.textItem.width=UnitValue(shape.bounds.right,'px');
+            copy.textItem.height=UnitValue(shape.bounds.bottom,'px');
+            measuredBox=rawText().textShape[0].bounds;
+        }
         var click=source.layer.text.textClickPoint;
         if(!click||!click.horizontal||!click.vertical||click.horizontal._unit!=='percentUnit'||click.vertical._unit!=='percentUnit')throw Error('Unsupported native text anchor units');
         var position=[UnitValue(click.horizontal._value*canvas.width/100,'px'),UnitValue(click.vertical._value*canvas.height/100,'px')];
@@ -1062,13 +1093,14 @@
         var edit=request.edit;
         var original=prepared.before_text||(edit&&typeof edit.original_text==='string'&&{textKey:edit.original_text});
         var actualText=rawText();fontFallbacks=checkText(actualText,raw,original,edit,scaled);
-        checkSourceLayout(actualText,raw);
+        checkSourceLayout(actualText,raw,measuredBox);
         var point=actualText.textClickPoint;
         if(!point||!point.horizontal||!point.vertical||point.horizontal._unit!=='percentUnit'||point.vertical._unit!=='percentUnit'||
            !isFinite(point.horizontal._value)||!isFinite(point.vertical._value)||
            Math.abs(point.horizontal._value-click.horizontal._value)>.00001||Math.abs(point.vertical._value-click.vertical._value)>.00001)throw Error('Text anchor readback mismatch');
         pdfBounds=compactBounds(copy);
         saveSourcePdf(layers,copy,(preparingPdf||inlinePdf)?null:pdfBounds);
+        return copy;
     }
     function historyAt(index){
         var r=new ActionReference();r.putIndex(s('historyState'),index);return executeActionGet(r).getInteger(s('ID'));
@@ -1136,7 +1168,7 @@
         if(!states.length||parents.length!==1)throw Error('文字源图层组不完整');
         return states;
     }
-    function proofStamp(verifyDocument,ownRedo){
+    function proofStamp(verifyDocument,ownRedo,insidePlacement,knownLayers){
         var layers=[],paths=[];
         function visibility(parent){
             for(var j=0;j<parent.layers.length;j++){
@@ -1144,7 +1176,7 @@
                 if(isolated&&l.typename==='LayerSet')visibility(l);
             }
         }
-        if(verifyDocument)layers=sourceLayerState();
+        if(verifyDocument)layers=knownLayers||sourceLayerState();
         else visibility(doc);
         for(var k=0;k<doc.pathItems.length;k++){var p=doc.pathItems[k];paths.push([p.name,String(p.kind)]);}
         function docProperty(name){
@@ -1152,11 +1184,13 @@
             r.putEnumerated(s('document'),s('ordinal'),s('targetEnum'));
             return item(executeActionGet(r),s(name));
         }
-        var ages=historyIds();
+        var ages=insidePlacement?[]:historyIds();
         // Inside one synchronous render-and-place call only, Photoshop can
         // keep our undone export at the very end. Verify the entire prefix.
         if(ownRedo!==undefined&&ages[ages.length-1]===ownRedo)ages.pop();
-        var state=[doc.saved,currentHistoryId(),ages,layers,paths,doc.activeLayer.id,documents(),metadata(),
+        // Photoshop can mark the file dirty while suspendHistory is open.
+        // The outer placement verifies the actual history IDs after commit.
+        var state=[insidePlacement?null:doc.saved,insidePlacement?null:currentHistoryId(),ages,layers,paths,doc.activeLayer.id,documents(),metadata(),
             doc.width.as('px'),doc.height.as('px'),doc.resolution,docProperty('zoom'),docProperty('center')];
         if(verifyDocument){
             var r=new ActionReference(),selection=s('targetLayersIDs'),ids=[];
@@ -1166,6 +1200,66 @@
             state.push(doc.name,documentFileStamp(),ids);
         }
         return encode(state);
+    }
+    function creationPlan(ages,limit){
+        if(!inlinePdf||proof||inPlaceFixture||source.schema!==1||externalPdf||splitSources||convert||
+           (prepared.kind!=='new-text'&&prepared.kind!=='text'))return null;
+        var canvas=source.canvas,at=-1;
+        for(var i=0;i<ages.length;i++)if(ages[i]===historyId){
+            if(at!==-1)throw Error('文字置入历史身份重复');
+            at=i;
+        }
+        if(at<0||!limit||canvas.mode!=='RGB'||canvas.depth!==8||
+           doc.mode!==DocumentMode.RGB||doc.bitsPerChannel!==BitsPerChannelType.EIGHT||
+           Math.abs(canvas.width-doc.width.as('px'))>.00001||Math.abs(canvas.height-doc.height.as('px'))>.00001||
+           canvas.profile!==String(doc.colorProfileName)||Math.abs(canvas.resolution-doc.resolution)>.001)
+            throw Error('新建文字的画布或历史已改变，请重新读取');
+        checkSourceFonts(source.layer.text);
+        var layers=sourceLayerState();
+        return {prefix:ages.slice(0,at+1),stamp:proofStamp(true,undefined,true,layers),layers:layers};
+    }
+    function createInPlacement(){
+        target();
+        var plan=combinedCreation;
+        if(!plan||currentHistoryId()!==historyId||proofStamp(true,undefined,true)!==plan.stamp)
+            throw Error('生成前原文档已改变');
+        var started=new Date().getTime(),copy;
+        // No intermediate undo. The scratch type, its removal and the placed
+        // vector all belong to the same native history step.
+        work=doc;changed=true;
+        try{copy=renderSource(true);}finally{work=null;}
+        if(app.activeDocument.id!==doc.id||doc.activeLayer.id!==copy.id||copy.parent.typename!=='Document'||
+           copy.kind!==LayerKind.TEXT||doc.activeLayer.id===request.target.active_layer_id)
+            throw Error('原位文字草稿身份改变');
+        var id=copy.id;
+        for(var i=0;i<plan.layers.length;i++)if(plan.layers[i][0]===id)throw Error('不能移除原有图层');
+        copy.remove();
+        var ref=new ActionReference(),cmd=new ActionDescriptor();
+        ref.putIdentifier(s('layer'),request.target.active_layer_id);
+        cmd.putReference(s('null'),ref);cmd.putBoolean(s('makeVisible'),false);
+        executeAction(s('select'),cmd,DialogModes.NO);
+        target();
+        if(!pdf.exists||pdf.length<100||pdf.length>16777216)throw Error('PDF 导出结果无效');
+        var rendered=cropReceipt({pdf_size:pdf.length,bounds:pdfBounds,finished_ms:new Date().getTime()});
+        nativeTimes.compact_ms=rendered.compact_ms;
+        nativeTimes.render_ms=rendered.finished_ms-started;
+        nativeTimes.com_round_trips=1;
+        target();
+        if(proofStamp(true,undefined,true)!==plan.stamp||doc.channels.length!==placementBaseline.channels||
+           canvasSelection()!==placementBaseline.selection||prepared.before_text&&!sameTextSource(rawText(),prepared.before_text))
+            throw Error('移除排版草稿后原图层或选区已改变');
+        withCanvasSelection();
+    }
+    function verifyCreationHistory(plan,after,baseline){
+        var last=after.pop(),prefix=plan.prefix;
+        if(last!==currentHistoryId()||contains(baseline.histories,last)||!after.length||after[after.length-1]!==historyId)
+            throw Error('新建文字没有形成可撤销的单次写入');
+        if(encode(after)!==encode(prefix)){
+            var retained=baseline.initialSnapshot?prefix.slice(0,1).concat(prefix.slice(2)):prefix.slice(1);
+            if(!baseline.fullHistory||prefix.length!==baseline.histories.length||encode(after)!==encode(retained))
+                throw Error('新建文字后原有撤销记录发生意外变化');
+        }
+        return after.length;
     }
     function grouped(operation,name){
         var key='__psMenuTextObject_'+request.id;if($.global[key])throw Error('Text object already running');$.global[key]=operation;
@@ -1367,7 +1461,9 @@
             }else{
                 var stamp=externalPdf?null:currentSourceStamp(),renderStarted=new Date().getTime();
                 if(inPlaceFixture||stamp)retainedHistory=renderInPlace(stamp);
-                else if(source.renderer!=='list-v1'&&!externalPdf){
+                else if(inlinePdf&&!externalPdf&&(prepared.kind==='new-text'||prepared.kind==='text'))
+                    combinedCreation=creationPlan(historyIds(),app.preferences.numberOfHistoryStates);
+                if(!retainedHistory&&!combinedCreation&&source.renderer!=='list-v1'&&!externalPdf){
                     var canvas=source.canvas;if(canvas.mode!=='RGB'||canvas.depth!==8)throw Error('Vector text currently requires RGB8 source');
                     work=app.documents.add(UnitValue(canvas.width,'px'),UnitValue(canvas.height,'px'),canvas.resolution,'Text object '+request.id,NewDocumentMode.RGB,DocumentFill.TRANSPARENT,1,BitsPerChannelType.EIGHT,canvas.profile);
                     if(contains(documentsBefore,work.id))throw Error('Source workspace identity invalid');
@@ -1375,7 +1471,7 @@
                     work.close(SaveOptions.DONOTSAVECHANGES);work=null;app.activeDocument=doc;target();
                     if(encode(documents())!==encode(documentsBefore))throw Error('Source document cleanup mismatch');
                 }
-                if(preparingPdf||inlinePdf){
+                if(!combinedCreation&&(preparingPdf||inlinePdf)){
                     if(!pdf.exists||pdf.length<100||pdf.length>16777216)throw Error('PDF 导出结果无效');
                     var rendered={schema:1,id:request.id,session:request.session,operation:request.operation,token:request.token,
                         phase:'rendered',bounds:pdfBounds,retained_history:retainedHistory,stamp:proofStamp(!!retainedHistory),
@@ -1402,7 +1498,12 @@
                 initialSnapshot:initialSnapshot,
                 saved:doc.saved,channels:doc.channels.length,selection:canvasSelection()};
             var placementStarted=new Date().getTime();
-            grouped(convert?placePlainText:(splitSources?placeSplit:withCanvasSelection),placementTitle);
+            grouped(combinedCreation?createInPlacement:(convert?placePlainText:(splitSources?placeSplit:withCanvasSelection)),placementTitle);
+            if(combinedCreation){
+                result.retained_history_count=verifyCreationHistory(combinedCreation,historyIds(),placementBaseline);
+                result.source_workspace='in-place';
+                result.source_history='single-step';
+            }
             if(splitSources||convert){
                 var after=historyIds(),lastId=after.pop();
                 var retained=beforeHistory.slice();
@@ -1411,6 +1512,7 @@
                     !(near(beforeHistory,after)||near(retained,after)))throw Error('分组操作的撤销记录不一致');
             }
             nativeTimes.placement_ms=new Date().getTime()-placementStarted;
+            if(combinedCreation)nativeTimes.placement_ms=Math.max(0,nativeTimes.placement_ms-nativeTimes.render_ms-nativeTimes.compact_ms);
             result.native_timing=nativeTimes;
             var legacyRoute=prepared.legacy_list_route;
             if(result.verified===true&&(legacyRoute==='native-list-v1'||legacyRoute==='edge-list-v1'))

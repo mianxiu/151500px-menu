@@ -60,7 +60,7 @@ class StabilityTests(unittest.IsolatedAsyncioTestCase):
         paint.assert_awaited_once_with(live_preview=False)
 
     async def test_text_object_profile_reserves_existing_lock_without_external_scripts(self):
-        for profile in ('text-object','text-object-in-place'):
+        for profile in ('text-object','text-object-in-place','text-object-history'):
             gate=asyncio.Event()
             with patch.object(self.test,'run',gate.wait):
                 result=await self.test.start(profile)
@@ -159,6 +159,24 @@ class StabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.test.report['text_fixture'],fixture)
         self.assertEqual([entry['stage'] for entry in self.test.report['steps']],
                          ['text-object-fixture','text-object-saved-baseline'])
+
+    async def test_history_profile_checks_its_anchor_before_vector_creation(self):
+        from backend.text_object_acceptance import run
+        self.test.report={'profile':'text-object-history','run_id':'b'*32,'steps':[],'skipped':[]}
+        self.test.check=lambda:None
+        fixture={'document_id':71,'layer_id':8,'original':59,'documents':[59],'tool':'moveTool'}
+        self.test.test_read=AsyncMock(return_value={'text':{'new_text':True,'target':{'active_layer_id':91}}})
+        native=AsyncMock(side_effect=[fixture,{'layer':7}])
+        with patch('backend.text_object_acceptance.native',native), patch.object(self.bridge,'execute_text_object') as write:
+            with self.assertRaisesRegex(RuntimeError,'文字历史验收目标不一致'):
+                await run(self.test)
+            write.assert_not_called()
+        self.addCleanup(Path(self.test.report['native_test_files']).rmdir)
+        guard=native.call_args.args[1]
+        self.assertIn('app.activeDocument.id!==71',guard)
+        self.assertIn('151500px text acceptance '+'b'*32+' 72',guard)
+        self.assertNotIn('numberOfHistoryStates=',guard)
+        self.assertEqual(self.test.report['text_fixture'],fixture)
 
     def test_nonfixture_json_result_does_not_break_status_or_become_cleanup_owner(self):
         self.test.report={'cleanup':'retained-text-object-fixture','steps':[

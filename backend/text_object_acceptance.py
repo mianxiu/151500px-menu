@@ -189,6 +189,69 @@ async def run(test):
             raise RuntimeError('原位导出或历史凭据缺失')
         return value
 
+    async def check_history(owned,full,from_canvas):
+        # Build actual redo / full histories only inside the owned document.
+        # Never change the user's history preference to force a boundary.
+        setup=owned+FIXTURE_LAYER_STATE+'''
+            var limit=app.preferences.numberOfHistoryStates;
+            if(limit<12||limit>150)throw Error('Fixture requires 12 to 150 history states');
+            var layer=d.artLayers['''+('d.artLayers.length-1' if from_canvas else '0')+'''];
+            d.activeLayer=layer;
+            if(layer.kind!==LayerKind.'''+('NORMAL' if from_canvas else 'TEXT')+''')throw Error('Wrong fixture anchor');
+            layer.name='History anchor';
+        '''+('''
+            for(var i=0;i<limit+1;i++)layer.name='Full '+i;
+            if(d.historyStates.length<limit)throw Error('History not full');
+        ''' if full else '''
+            var previous=d.activeHistoryState;
+            layer.name='Future step';
+            d.activeHistoryState=previous;
+            if(d.activeHistoryState.name!==previous.name||d.activeLayer.name!=='History anchor'||
+               d.historyStates.length>=limit)throw Error('Redo setup failed');
+        ''')+'''
+            return fixtureState(d);
+        '''
+        case='text-object-'+('full' if full else 'redo')
+        before=await test.step(case+'-baseline',lambda:native(test,setup))
+        snap=(await test.test_read(text_inspect=True,text_fast=True,new_text=True))['text'] if from_canvas else await read()
+        if snap['target']['active_layer_id']!=before['layer'] or bool(snap.get('new_text'))!=from_canvas:
+            raise RuntimeError('文字历史验收目标不一致')
+        # Omega requires the Photoshop renderer. Exercise normal routing.
+        draft='Vector Ω 中文'
+        plan=compute('' if from_canvas else snap['text'],{'revision':snap['revision'],'draft':draft,'operation':'edit'})
+        params={k:plan[k] for k in ('value','origins','count')}
+        if from_canvas:
+            params.update(new_text=True,position=[.15,.3])
+            if full:params['box_size']=[1000,600]
+        async def create():
+            _,receipt=await place(snap,params)
+            return receipt
+        placed=await test.step(case+'-create',create)
+        latest=await read()
+        saved=text_object.read(latest['object_xmp'])['layer']['text']
+        if (placed.get('source_workspace')!='in-place' or placed.get('source_history')!='single-step' or
+                latest['target']['active_layer_id']!=placed['layer_id'] or
+                saved['textKey']!=draft or saved['textShape'][0]['char']['_value']!=('box' if dpi==300 else 'paint')):
+            raise RuntimeError('原位新建文字或随层文字源核验失败')
+        await test.step(case+'-undo',lambda:native(test,owned+FIXTURE_LAYER_STATE+f'''
+            var before={json.dumps(before)},current=fixtureState(d);
+            if(current.layer!=={placed['layer_id']}||current.history_count!=={placed['retained_history_count']}+1||
+               d.activeHistoryState.name!=='Vector text object')throw Error('Unexpected vector history');
+            executeAction(stringIDToTypeID('undoEvent'),new ActionDescriptor(),DialogModes.NO);
+            var restored=fixtureState(d),redo=false;
+            before.history_count={placed['retained_history_count']};
+            if(restored.history_count===current.history_count){{
+                // Some hosts keep the just-undone placement as the last redo.
+                var s=stringIDToTypeID,ref=new ActionReference();
+                ref.putIndex(s('historyState'),restored.history_count);
+                if(executeActionGet(ref).getInteger(s('ID'))!==current.history)
+                    throw Error('Unexpected redo after vector undo');
+                redo=true;before.history_count++;
+            }}
+            if(encode(before)!==encode(restored))throw Error('Undo did not restore fixture: '+encode(restored));
+            return {{one_undo:true,history:restored.history,own_redo:redo,original_selection_restored:true}};
+        '''))
+
     async def check_table(snapshot,baseline,owned,dpi):
         cells=[['中文','Alpha'],['Beta','第二行']]
         first={'cells':cells,'layout':{'width':401,'height':186,'align':'center'},'position':[.23,.64],
@@ -286,6 +349,13 @@ async def run(test):
         await test.save()
         names=[name,name+'.psd']
         owned=owned_document(fixture['document_id'],names)
+        if test.report.get('profile')=='text-object-history':
+            await check_history(owned,False,dpi==72)
+            await check_history(owned,True,dpi==300)
+            await test.step('text-object-history-close',lambda:cleanup(test))
+            test.report['cleanup']='verified-closed-and-original-restored'
+            await test.save()
+            continue
         if not in_place:
             unsaved=await native(test,owned+FIXTURE_LAYER_STATE+'''
                 if(d.saved)throw Error('Expected a never-saved text fixture');

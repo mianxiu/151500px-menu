@@ -9,6 +9,63 @@ const functions = source.slice(source.indexOf('    function axisScale('), source
 const documentFileStamp = source.slice(source.indexOf('    function documentFileStamp('), source.indexOf('    function proofStamp('));
 const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
 
+// A new vector must not spend a separate history entry on rendering at
+// capacity or discard redo just to prepare the PDF.
+{
+    const code=source.slice(source.indexOf('    function creationPlan('),source.indexOf('    function grouped('));
+    assert.doesNotMatch(code,/documents\.add|undoEvent|\.close\(/);
+    function creationFixture(kind,override={}){
+        const anchor={id:11},doc={id:5,mode:'RGB',bitsPerChannel:8,colorProfileName:'sRGB',
+            width:{as:()=>800},height:{as:()=>400},resolution:72,activeLayer:anchor,channels:[1,2,3]};
+        const calls=[];
+        const ctx={inlinePdf:true,proof:false,inPlaceFixture:null,externalPdf:false,splitSources:null,convert:false,
+            prepared:{kind},historyId:3,source:{schema:1,layer:{text:{}},canvas:{profile:'sRGB',width:800,height:400,resolution:72,mode:'RGB',depth:8}},
+            doc,app:{activeDocument:doc},DocumentMode:{RGB:'RGB'},BitsPerChannelType:{EIGHT:8},LayerKind:{TEXT:'type'},
+            request:{target:{active_layer_id:11}},checkSourceFonts(){},proofStamp:()=>'clean',sourceLayerState:()=>[[10],[11]],
+            encode:JSON.stringify,contains:(ids,id)=>ids.includes(id),currentHistoryId:()=>3,
+            target:()=>assert.equal(doc.activeLayer.id,11),placementBaseline:{channels:3,selection:'mask'},canvasSelection:()=>'mask',
+            pdf:{exists:true,length:1024},pdfBounds:[],nativeTimes:{},cropReceipt:r=>({...r,compact_ms:2}),
+            ActionDescriptor:class{putReference(){}putBoolean(){}},ActionReference:class{putIdentifier(){}},
+            DialogModes:{NO:0},s:x=>x,executeAction:()=>{doc.activeLayer=anchor;},
+            renderSource(inPlace){
+                assert.equal(inPlace,true);assert.equal(ctx.work,doc);calls.push('render');
+                return doc.activeLayer={id:ctx.copyId||12,kind:'type',parent:{typename:'Document'},remove(){calls.push('remove');}};
+            },
+            withCanvasSelection(){calls.push('place');},...override};
+        const api=vm.runInNewContext(code+'({creationPlan,createInPlacement,verifyCreationHistory})',ctx);
+        return {...api,ctx,calls};
+    }
+    for(const kind of ['new-text','text']){
+        for(const [ages,limit,initialSnapshot,after] of [
+            [[1,2,3,4],10,false,[1,2,3,5]],[[1,2,3],3,false,[2,3,5]],[[1,2,3],2,true,[1,3,5]]
+        ]){
+            const f=creationFixture(kind),plan=f.ctx.combinedCreation=f.creationPlan(ages,limit);
+            const baseline={histories:ages,fullHistory:ages.length>=limit,initialSnapshot};
+            f.createInPlacement();
+            assert.deepEqual(f.calls,['render','remove','place']);
+            assert.equal(f.ctx.work,null);
+            f.ctx.currentHistoryId=()=>5;
+            assert.equal(f.verifyCreationHistory(plan,[...after],baseline),after.length-1);
+            for(const bad of [[3,5],[2,1,3,5],[1,2,5],[1,2,3,4],[1,2,3,4,5]])
+                assert.throws(()=>f.verifyCreationHistory(plan,bad,baseline),/新建文字/);
+        }
+    }
+    for(const guard of [{proof:true},{inlinePdf:false},{externalPdf:true},{splitSources:[{}]},{convert:true},{prepared:{kind:'smart-object'}}])
+        assert.equal(creationFixture('text',guard).creationPlan([1,2,3],3),null);
+    for(const change of [{copyId:10},{copyId:11},{renderSource(){throw Error('export failed');}},{canvasSelection:()=>null}]){
+        const f=creationFixture('new-text',change);
+        f.ctx.combinedCreation=f.creationPlan([1,2,3],3);
+        assert.throws(f.createInPlacement);
+        assert.equal(f.ctx.work,null);
+        assert.ok(!f.calls.includes('place'));
+        if(change.copyId)assert.ok(!f.calls.includes('remove'));
+    }
+    const f=creationFixture('text');
+    for(const ages of [[1,2],[1,3,3]])assert.throws(()=>f.creationPlan(ages,3),/历史/);
+    f.ctx.doc.resolution=300;
+    assert.throws(()=>f.creationPlan([1,2,3],3),/画布/);
+}
+
 // PS 25.5.1, 72 ppi, 9.37 pt. One ULP straddled the last decimal
 // digit of the right text bound. This guard also runs after source export.
 {
@@ -169,6 +226,27 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
     for(const dpi of [72,96,150,300,350,600,Math.fround(299.999)]){
         const compare=vm.runInNewContext(encoder+near+check+
             ';(function(a,b){return checkText(JSON.parse(a),JSON.parse(b))})',{source:{canvas:{resolution:dpi}}});
+        for(const [field,value] of Object.entries({diacXOffset:0,diacYOffset:0,lineWidth:1,
+            markYDistFromBaseline:100,miterLimit:4,underlineOffset:0})){
+            const wanted=structuredClone(template),got=structuredClone(template);
+            const actual=got.textStyleRange[0].textStyle;
+            wanted.textStyleRange[0].textStyle[field]={_unit:'pixelsUnit',_value:value};
+            actual[field]={_unit:'pointsUnit',_value:value*72/dpi};
+            compare(JSON.stringify(got),JSON.stringify(wanted));
+            actual[field]._value+=.002;
+            assert.throws(()=>compare(JSON.stringify(got),JSON.stringify(wanted)),new RegExp(field));
+            delete actual[field];
+            if(!actual.baseParentStyle?.[field])
+                assert.throws(()=>compare(JSON.stringify(got),JSON.stringify(wanted)),new RegExp(field));
+        }
+        if(dpi===300)for(const [field,value] of Object.entries({lineWidth:1,miterLimit:4})){
+            const wanted=structuredClone(template),got=structuredClone(template);
+            for(const row of wanted.textStyleRange)Object.assign(row.textStyle,{stroke:false,[field]:{_unit:'pixelsUnit',_value:value}});
+            for(const row of got.textStyleRange)Object.assign(row.textStyle,{stroke:false,[field]:{_unit:'pointsUnit',_value:value}});
+            compare(JSON.stringify(got),JSON.stringify(wanted));
+            for(const doc of [got,wanted])doc.textStyleRange[0].textStyle.stroke=true;
+            assert.throws(()=>compare(JSON.stringify(got),JSON.stringify(wanted)),new RegExp(field));
+        }
         for(const unit of ['pointsUnit','pixelsUnit'])for(const value of dimensions){
             const wanted=structuredClone(template),got=structuredClone(template);
             const px=Math.fround(unit==='pointsUnit'?value*dpi/72:value);
@@ -367,9 +445,18 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
     const actual = structuredClone(expected);
     const bottom = expected.textShape[0].bounds.bottom;
     const rounded = Math.fround(bottom);
-    function verify(wanted = expected) {
-        return vm.runInNewContext(encoder + single + layout + ';checkSourceLayout(actual,wanted)', {actual,wanted});
+    function verify(wanted = expected, measured) {
+        return vm.runInNewContext(encoder + single + layout + ';checkSourceLayout(actual,wanted,measured)', {actual,wanted,measured});
     }
+    const box=structuredClone(expected);
+    box.textShape[0].bounds.right=1000;
+    actual.textShape[0].bounds.right=1000.00006103516;
+    assert.throws(()=>verify(box),/shape\.bounds\.right/);
+    assert.throws(()=>verify(box,{right:1000}),/shape\.bounds\.right/);
+    assert.doesNotThrow(()=>verify(box,{right:1000.00006103516}));
+    actual.textShape[0].bounds.right=1000.00012207031;
+    assert.throws(()=>verify(box,{right:1000.00012207031}),/shape\.bounds\.right/);
+    actual.textShape[0].bounds.right=expected.textShape[0].bounds.right;
     assert.ok(Math.abs(rounded-bottom) > .00001);
     for (const allowed of [bottom, rounded, Number(rounded.toPrecision(15))]) {
         actual.textShape[0].bounds.bottom = allowed;
@@ -676,7 +763,7 @@ for (const options of [{restoreLayer: false}, {restoreSaved: false}, {history: [
     assert.throws(() => vm.runInContext(restorePlacement + 'restorePlacement()', partial), /rollback state mismatch/);
     assert.equal(partial.undos, 1);
 }
-console.log('In-place vector prototype: single export; full history or foreign fixture rejected; unknown restore stops.');
+console.log('In-place vector creation, full history, redo, typography and ownership checks passed.');
 
 {
     const inline = source.slice(source.indexOf('    function openWorkerReceipt('), source.indexOf('    function finalMetadata('));
