@@ -296,6 +296,27 @@ class LayerContextTests(unittest.TestCase):
         self.assertEqual(d.status_changed.call_count,2)
         self.assertFalse(d.photoshop_foreground)
 
+    def test_precise_wall_clock_prevents_coarse_tick_false_future_rejection(self):
+        from backend import wall_clock
+        precise_ms = 1_798_560_796_455.2
+        # Simulate Windows GetSystemTimeAsFileTime lagging GetSystemTimePreciseAsFileTime
+        # by 12 ms while UXP Date.now() produced plugin_time_ms=1798560796451.
+        snapshot = {**self.value, 'plugin_time_ms': 1_798_560_796_451}
+        future = {**self.value, 'plugin_time_ms': 1_798_560_796_456}
+        with patch.object(wall_clock, '_PRECISE_FILETIME', object()), \
+             patch.object(wall_clock, '_precise_filetime_100ns', return_value=int(precise_ms * 10000)):
+            checked = validate(snapshot, 'one')
+            self.assertEqual(checked['mask'], 15)
+            self.assertEqual(checked['layer_ids'], [2])
+            # Truly future timestamps remain strictly rejected.
+            self.assertEqual(validate(future, 'one'), unavailable())
+        # Respects patched time.time in unit tests even when precise clock is available.
+        with patch.object(wall_clock, '_PRECISE_FILETIME', object()), \
+             patch.object(wall_clock, '_precise_filetime_100ns', side_effect=AssertionError('should use patched clock')), \
+             patch('backend.layer_context.time.time', return_value=1_798_560_796.452):
+            self.assertEqual(validate(snapshot, 'one')['mask'], 15)
+            self.assertEqual(validate(future, 'one'), unavailable())
+
 if __name__=='__main__':unittest.main()
 
 class DocumentSortTargetTests(unittest.TestCase):

@@ -4,6 +4,7 @@ import os
 import time
 from .input_language import InputLanguage
 from .input_accessibility import FocusAccessibility,control_state,CONTAINERS,type_tool
+from .wall_clock import wall_time_ms
 
 
 def blocks_input_recovery(report,*,require_observation=False):
@@ -207,7 +208,7 @@ class InputFocus(InputLanguage):
     def read_tool(self,identity):
         reader=getattr(self.desktop,'input_tool_state',None)
         value=reader() if reader else None
-        if value and 0<=time.time()*1000-value['created_at_ms']<=2500:return value
+        if value and 0<=wall_time_ms(time.time)-value['created_at_ms']<=2500:return value
         return self.desktop.input_language_tool(identity=identity)
 
     def verify(self,request,reply):
@@ -419,7 +420,7 @@ class InputFocus(InputLanguage):
                     row=sample.get('accessibility',{})
                     tool_fresh=isinstance(tool,dict) and time.monotonic()-tool_observed_at<=2.5
                     if tool_fresh and 'created_at_ms' in tool:
-                        tool_fresh=0<=time.time()*1000-tool['created_at_ms']<=2500
+                        tool_fresh=0<=wall_time_ms(time.time)-tool['created_at_ms']<=2500
                     # Do not publish state='input' with transform_tab=False from an expired
                     # distort sample while waiting to re-read tool state (e.g. UXP busy).
                     effective_tool=None if (isinstance(tool,dict) and tool.get('classID')=='distort' and not tool_fresh) else tool

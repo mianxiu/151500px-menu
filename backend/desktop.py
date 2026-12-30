@@ -21,6 +21,7 @@ from .paths import ROOT, runtime_dir, overlay_command, hotkey_host_command, hotk
 from .plugin_data_watcher import PluginDataSignal
 from .panel_context import PanelContext, panel_flags
 from .layer_context import fresh
+from .wall_clock import wall_time_ms, wall_time_ns
 from .gradient_map import menu_target as gradient_map_menu_target, trial_enabled as gradient_map_trial
 from .shared_gradient_map import SharedMapHost, SharedMapIpc, SharedMapNotSent, trial_enabled as shared_map_trial
 
@@ -1927,7 +1928,7 @@ class Desktop:
         renew=bool(observed and observed[0]==selection and observed[1])
         stamp=self._text_thumbnail_source_stamp(selection,now,refresh=bool(panel==hovered) or renew)
         if not panel:return {'config':[0,0,0,0]}
-        age=time.time()*1000-stamp
+        age=wall_time_ms(time.time)-stamp
         if not 0<=age<=1500:return {'config':[owner,panel,0,0]}
         config=previous['config'] if previous else []
         if previous and config[:2]==[owner,panel] and previous.get('selection')==selection:
@@ -2591,7 +2592,7 @@ class Desktop:
             key=version(source.stat())
             observed_ns=None
             if poll_started is not None:
-                try:observed_ns=time.time_ns()
+                try:observed_ns=wall_time_ns(time.time_ns)
                 except OSError:pass
             cached=getattr(self,'_menu_context_file_cache',None)
             if cached and cached[0] is pending and cached[1]==key:
@@ -2808,7 +2809,7 @@ class Desktop:
             if not pending.get('applied_phase'):pending['read_stage']='accepted' if accepted else 'rejected'
             self.menu_context_delivery={'phase':'applied' if accepted else 'native-rejected','epoch':pending['epoch'],
                 'menu_phase':phase,'kind':value['kind'],'selection_count':len(value['layer_ids']),
-                'packet_bytes':len(payload)+1,'selection_age_ms':max(0,round(time.time()*1000-value['plugin_time_ms'])),
+                'packet_bytes':len(payload)+1,'selection_age_ms':max(0,round(wall_time_ms(time.time)-value['plugin_time_ms'])),
                 'accepted':accepted,'editor_omitted':editor_omitted,'request_id':pending['id']}
             if accepted:
                 timing=self._menu_data_timing(pending,phase,snapshot,poll_started)

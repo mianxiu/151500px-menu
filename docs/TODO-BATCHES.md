@@ -13,6 +13,29 @@
 | 跨版本、安装和启动 | 24 | 离线环境、版本边界、原故障环境 |
 | 菜单、交互和其他功能 | 74 | 视觉与命中、长按松键及边缘场景 |
 
+## 高精度系统时钟修复菜单读层误重试
+
+0.4.863，UXP 0.3.346。断网 PS-QA-22，Photoshop 2024 25.5.1，1920×1080，96 DPI，四进程（Photoshop、后台、MenuHost、HotkeyHost）均为 Session 1、Medium 8192。
+
+### 故障复现与根因
+
+0.4.862 发布后的四轮 72 ppi 连续读层复测（`.runtime/862-read24f{,2,3,4}.log`）均在双核低优先级下提前失败：插件 `menu-context-result.json` 已返回合法的 `menu_phase=completed` 文字层快照，但后台 `menu_context_delivery` 落入 `phase="error", reason="invalid-result"`，缺失对应轮次的 `menu.data_ready` 记录，随后 `menu.tools.open` 被拒绝；其余多轮也触发 `attempt=1` 误重试，使 `data_ready_ms` 从 31–47 ms 膨胀到 172–219 ms。
+
+排查确认 Python 3.11 在 Windows 上 `time.time()`/`time.time_ns()` 调用粗粒度的 `GetSystemTimeAsFileTime()`（默认系统计时周期 15.625 ms），而 UXP/V8 `Date.now()` 使用高精度 UTC 时间。读层在 15.625 ms 刻度内完成时，`time.time()*1000 - plugin_time_ms` 为负值，触发 `fresh()` 误判为未来时间并进入 `_invalid_menu_result` 重试，连续两次命中刻度窗口即失败。
+
+### 修复与双档实测
+
+新增 [wall_clock.py](../backend/wall_clock.py) 在 Windows 上调用 `GetSystemTimePreciseAsFileTime`（保留单元测试对 `time.time`/`time.time_ns` 的 mock 兼容），接入 `layer_context`、`desktop`、`uxp_bridge`、`uxp_recovery`、`input_focus` 与 `diagnostics` 的时间差校验，并继续严格拒绝真实未来时间戳（`plugin_time_ms > now`）。同时在运行时诊断的 `menu_context_delivery` 中导出安全的 `reason` 与 `attempt` 字段。
+
+使用同一 72 ppi 三文字层隔离夹具，在 0.4.863 冻结包上分别执行双核低于正常优先级 12 轮与四核正常优先级 12 轮连续 Tab 打开菜单、核对 `menu.data_ready`、打开排版并完成 `text.read` 回读（证据见 `.runtime/863-read24-verify.log`）：
+
+| 资源档位 | 通过轮次 | 误重试（`attempt>0`） | 缺失 `menu.data_ready` | `data_ready_ms`（中位数 / 最大值） | `selection_age_ms` 范围 | `plugin_selection_ms` 范围 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 双核低优先级 | 12/12 | 0 | 0 | 47 / 62 ms | 6–12 ms | 12–34 ms |
+| 四核正常 | 12/12 | 0 | 0 | 31.5 / 47 ms | 2–8 ms | 10–23 ms |
+
+受影响 Python 单测 307 项、打包校验 9 项、UI 契约 10 项及 `node tools/test-menu-context-slow.cjs` 全部通过。原文档（ID 59、图层 106、历史 3）、备份校验、标注草稿与 CPU 资源均核验恢复。本次仅验证 PS 25.5.1，PS 23.3.1 / 24.0.1 / 26.0.0 与实体中文输入未在本轮重跑。
+
 ## 文字对象原位生成与形状切换渐变
 
 0.4.862，UXP 0.3.346。断网 PS-QA-22，Photoshop 2024 25.5.1，1920×1080，96 DPI。启动前和测试收尾核对同一 PS 进程、会话、原有文档、分层副本和标注草稿。形状菜单使用来宾的 Tab 绑定，文字编辑由实际菜单接口提交。

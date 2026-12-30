@@ -2,6 +2,7 @@
 import time
 from .tasks import TaskCancelled
 from .commands import QUICK_ACTIONS, CAPS_ACTIONS, SHAPE_TOOLS, DOCUMENT_CREATIONS
+from .wall_clock import wall_time_ms
 
 DOCUMENT_CREATION_MASK=sum(1<<i for i,name in enumerate(QUICK_ACTIONS) if name in DOCUMENT_CREATIONS)
 
@@ -15,7 +16,7 @@ def unavailable():
     return {'kind':'unknown','mask':0,'label':LABELS['unknown'],'layer_ids':[], 'plugin_time_ms':0}
 
 def fresh(value,now_ms=None):
-    age=(time.time()*1000 if now_ms is None else now_ms)-value.get('plugin_time_ms',0)
+    age=(wall_time_ms(time.time) if now_ms is None else now_ms)-value.get('plugin_time_ms',0)
     return 0<=age<=2000
 
 def validate(value,session,now_ms=None):

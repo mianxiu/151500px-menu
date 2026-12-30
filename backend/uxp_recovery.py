@@ -9,6 +9,7 @@ import threading
 from .commands import DOCUMENT_CREATIONS, PAINT_CLIPBOARD, SHAPE_TOOLS, validate_command
 from .operation_target import validate_target
 from .tasks import STATES
+from .wall_clock import wall_time_ms
 from . import gradient_map, gradient_map_diagnostic
 
 
@@ -461,7 +462,7 @@ class PendingUxp:
             if not isinstance(heartbeat,dict):raise ValueError('Invalid heartbeat')
             if heartbeat.get('session') != value['session']:
                 message = 'UXP 会话已改变，原任务结果尚未确认；保留记录，不自动重发'
-            elif time.time()*1000-heartbeat.get('plugin_time_ms', 0)>15000:
+            elif wall_time_ms(time.time)-heartbeat.get('plugin_time_ms', 0)>15000:
                 message = 'UXP 通讯中断，等待原任务最终记录；不自动重发'
             else:
                 session_current = True

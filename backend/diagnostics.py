@@ -1,6 +1,7 @@
 """Opt-in, bounded read-only diagnostics. No Photoshop requests or input."""
 import asyncio,json,os,uuid,time,math
 from pathlib import Path
+from .wall_clock import wall_time_ms
 
 SCOPES={'all','menu','uxp','runtime'}
 
@@ -91,14 +92,14 @@ def runtime_report(value):
     updates=value.get('application_update',{})
     context=pick(layer,('kind','mask','quick_mask','plugin_time_ms','locked','background','same_parent'))
     context['selection_count']=len(layer.get('layer_ids',[]))
-    context['age_ms']=max(0,round(time.time()*1000-layer['plugin_time_ms'])) if layer.get('plugin_time_ms') else None
+    context['age_ms']=max(0,round(wall_time_ms(time.time)-layer['plugin_time_ms'])) if layer.get('plugin_time_ms') else None
     return {'schema':1,'read_only':True,'source':'cached-state-no-photoshop-request',
         'application':pick(value.get('application',{}),('version','pid','frozen')),
         'photoshop':pick(ps,('connected','busy','uxp_ready','uxp_version','photoshop_version','status_fresh','status_age_ms','status_wait_reason')),
         'layer_context':context,'layer_observation':observed,'tasks':tasks,
         'application_update':{**pick(updates,('phase','current','available','last_checked','last_attempt')),'error_present':bool(updates.get('error'))},
         'graphics':pick(value.get('graphics',{}),('requested','active','actual','adapter','requested_mode','actual_mode','adapter_name','backend','software')),
-        'menu_context_delivery':pick(value.get('menu_context_delivery',{}),('phase','epoch','menu_phase','kind','selection_count','packet_bytes','selection_age_ms','accepted','editor_omitted','data_ready_ms','after_publish_ms','plugin_selection_ms','packet_apply_ms'))}
+        'menu_context_delivery':pick(value.get('menu_context_delivery',{}),('phase','epoch','menu_phase','reason','attempt','kind','selection_count','packet_bytes','selection_age_ms','accepted','editor_omitted','data_ready_ms','after_publish_ms','plugin_selection_ms','packet_apply_ms'))}
 
 def uxp_findings(report):
     backend=report.get('backend',{})

@@ -22,6 +22,7 @@ from .paths import file_stamp
 from .process_integrity import photoshop_identity
 from .plugin_data_watcher import PluginDataWatcher, group_receipt_thread
 from .layer_context import unavailable,validate,fresh
+from .wall_clock import wall_time_ms
 from .uxp_recovery import CLIPBOARD_ACTIONS,PendingUxp,captured_target,checked_clipboard_reply
 from . import gradient_map_diagnostic
 
@@ -245,7 +246,7 @@ def single_photoshop_identity():
 
 def live_plugin(heartbeat):
     if not isinstance(heartbeat,dict):return False
-    if not compatible(heartbeat.get('probe_version')) or not 0<=time.time()*1000-heartbeat.get('plugin_time_ms',0)<15000:
+    if not compatible(heartbeat.get('probe_version')) or not 0<=wall_time_ms(time.time)-heartbeat.get('plugin_time_ms',0)<15000:
         return False
     return True
 
@@ -320,7 +321,7 @@ class UxpTransport:
                 folder=self._observation_binding
                 try:
                     heartbeat=read_heartbeat(folder)
-                    age=time.time()*1000-heartbeat.get('plugin_time_ms',0)
+                    age=wall_time_ms(time.time)-heartbeat.get('plugin_time_ms',0)
                     if not compatible(heartbeat.get('probe_version')) or not 0<=age<15000:
                         raise ValueError('Observation lease expired')
                     return folder,heartbeat
@@ -1287,7 +1288,7 @@ class UxpBridge(PhotoshopBridge):
         value['uxp_recovery']=recovery
         try:
             _,heartbeat=self._observe_transport()
-            value['uxp_ready']=compatible(heartbeat.get('probe_version')) and time.time()*1000-heartbeat.get('plugin_time_ms',0)<15000
+            value['uxp_ready']=compatible(heartbeat.get('probe_version')) and wall_time_ms(time.time)-heartbeat.get('plugin_time_ms',0)<15000
             value['uxp_version']=heartbeat.get('probe_version')
             value['layer_preview_available']=heartbeat.get('layer_preview_available') is True
             value['gradient_map_commit_available']=heartbeat.get('gradient_map_commit_available') is True
