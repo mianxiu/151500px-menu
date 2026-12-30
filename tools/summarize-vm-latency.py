@@ -69,13 +69,33 @@ def summarize(report):
         pid = run["pids"]["hotkey"]
         require(type(pid) is int and pid > 0, "invalid hotkey PID")
         requests = set()
+        menu_ticks = set()
         for profile in run["profiles"]:
             result = {k: run[k] for k in ("backend", "uxp", "ps_version", "layer_count")}
             result.update(mode=profile["mode"], cases={})
             if report["measure_menu"]:
-                tab = profile["tab"]["samples"]
+                probe = profile["tab"]
+                tab = probe["samples"]
                 require(len(tab) >= repeats, "incomplete Tab samples")
-                result["tab_frame_ms"] = stats(duration(t) for t in tab)
+                if "timing" not in probe and "pairs" not in probe:
+                    # Older reports measured observed changes on the desktop.
+                    result["tab_frame_ms"] = stats(duration(t) for t in tab)
+                else:
+                    require(probe.get("timing") == "hook_to_present" and len(probe["pairs"]) == len(tab),
+                            "incomplete Tab pairs")
+                    ready = []
+                    for elapsed, pair in zip(tab, probe["pairs"]):
+                        frame, data = pair["frame"], pair["data"]
+                        tick = frame["hook_tick_ms"]
+                        require(frame["type"] == "menu.e2e" and data["type"] == "menu.data_ready"
+                                and type(tick) is int and tick > 0 and tick not in menu_ticks
+                                and tick == data["hook_tick_ms"] and type(frame["epoch"]) is int
+                                and frame["epoch"] > 0 and frame["epoch"] == data["epoch"]
+                                and duration(frame["e2e_ms"]) == duration(elapsed), "invalid Tab pair")
+                        menu_ticks.add(tick)
+                        ready.append(duration(data["data_ready_ms"]))
+                    result["tab_present_ms"] = stats(tab)
+                    result["tab_data_ready_ms"] = stats(ready)
             cases = profile["cases"]
             require(set(cases) == (BASIC if fixture == "basic-3" else FULL), "incomplete cases")
             trace = []

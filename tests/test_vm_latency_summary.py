@@ -27,6 +27,27 @@ def report():
 
 
 class LatencySummaryTests(unittest.TestCase):
+    def test_present_and_data_are_paired_and_distinct_from_legacy_screen_timing(self):
+        doc = report()
+        for i, profile in enumerate(doc["results"][0]["profiles"]):
+            tab = profile["tab"]
+            tab.update(timing="hook_to_present", pairs=[])
+            for j, ms in enumerate(tab["samples"]):
+                identity = dict(epoch=j+1, hook_tick_ms=100*i+j+1)
+                tab["pairs"].append(dict(frame=dict(type="menu.e2e", e2e_ms=ms, **identity),
+                                         data=dict(type="menu.data_ready", data_ready_ms=ms+10, **identity)))
+        low = summary["summarize"](doc)["profiles"][0]
+        self.assertNotIn("tab_frame_ms", low)
+        self.assertEqual(low["tab_present_ms"]["median"], 72.5)
+        self.assertEqual(low["tab_data_ready_ms"]["median"], 82.5)
+        for field, wrong in (("hook_tick_ms", 1), ("epoch", 7), ("data_ready_ms", None)):
+            data = tab["pairs"][0]["data"]
+            before = data[field]
+            data[field] = wrong
+            with self.assertRaises(ValueError):
+                summary["summarize"](doc)
+            data[field] = before
+
     def test_cumulative_timestamps_and_real_slowest_trace(self):
         low, normal = summary["summarize"](report())["profiles"]
         self.assertEqual(low["tab_frame_ms"], dict(n=2, median=72.5, p95=80, max=80))

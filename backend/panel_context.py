@@ -6,7 +6,9 @@ import time
 import logging
 import re
 import unicodedata
+from functools import cached_property
 from .photoshop_windows import workspace_root
+from .win32_types import GuiThreadInfo, read_gui_thread
 
 LABELS = {'generic': '通用操作', 'canvas': '画布', 'layers': '图层', 'home': 'Photoshop 首页',
           'text': '输入控件'}
@@ -157,20 +159,20 @@ class PanelContext:
                     controls.append((name,gui.GetDlgCtrlID(child)))
         return classify_chain(chain, labels, controls)
 
+    @cached_property
+    def _user(self):
+        user = ctypes.WinDLL('user32', use_last_error=True)
+        user.GetGUIThreadInfo.argtypes = [W.DWORD, ctypes.POINTER(GuiThreadInfo)]
+        user.GetGUIThreadInfo.restype = W.BOOL
+        user.SetThreadDpiAwarenessContext.argtypes = [W.HANDLE]
+        user.SetThreadDpiAwarenessContext.restype = W.HANDLE
+        return user
+
     def focus_window(self, root):
         import win32process
-        class Info(ctypes.Structure):
-            _fields_ = [('cbSize', W.DWORD), ('flags', W.DWORD),
-                        ('hwndActive', W.HWND), ('hwndFocus', W.HWND),
-                        ('hwndCapture', W.HWND), ('hwndMenuOwner', W.HWND),
-                        ('hwndMoveSize', W.HWND), ('hwndCaret', W.HWND),
-                        ('rcCaret', W.RECT)]
-        info = Info(cbSize=ctypes.sizeof(Info))
-        user = ctypes.WinDLL('user32', use_last_error=True)
-        user.GetGUIThreadInfo.argtypes = [W.DWORD, ctypes.POINTER(Info)]
-        user.GetGUIThreadInfo.restype = W.BOOL
         thread = win32process.GetWindowThreadProcessId(root)[0]
-        return info.hwndFocus if user.GetGUIThreadInfo(thread, ctypes.byref(info)) else 0
+        info = read_gui_thread(self._user, thread)
+        return info.focus if info is not None else 0
 
     def layer_list_window(self, hwnd, root):
         """Freeze only the verified Layers list, outside any input callback."""
@@ -261,9 +263,7 @@ class PanelContext:
     def hover_window(self, root):
         import pywintypes
         import win32api
-        user = ctypes.WinDLL('user32', use_last_error=True)
-        user.SetThreadDpiAwarenessContext.argtypes = [W.HANDLE]
-        user.SetThreadDpiAwarenessContext.restype = W.HANDLE
+        user = self._user
         previous = user.SetThreadDpiAwarenessContext(W.HANDLE(-4))
         try:
             hwnd = self.gui.WindowFromPoint(win32api.GetCursorPos())

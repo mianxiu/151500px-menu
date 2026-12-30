@@ -1,6 +1,7 @@
 """Temporarily close the PS IME context; never select another keyboard layout."""
 import ctypes
 from ctypes import wintypes as W
+from .win32_types import read_gui_thread
 import hashlib
 import json
 import logging
@@ -91,11 +92,8 @@ class ImeContext:
         try:
             if str(win32process.GetProcessTimes(handle)['CreationTime'])!=created:return {'state':'outside'}
         finally:handle.Close()
-        class Info(ctypes.Structure):
-            _fields_=[('cbSize',W.DWORD),('flags',W.DWORD),('active',W.HWND),('focus',W.HWND),
-                      ('capture',W.HWND),('menu',W.HWND),('move',W.HWND),('caret',W.HWND),('rect',W.RECT)]
-        info=Info(cbSize=ctypes.sizeof(Info))
-        if not self.user.GetGUIThreadInfo(thread,ctypes.byref(info)):return {'state':'outside'}
+        info = read_gui_thread(self.user, thread)
+        if info is None: return {'state':'outside'}
         focus=info.focus or (owned['focus'] if win32gui.IsWindow(owned['focus']) else root)
         # Attached menu input queues can expose another process's focused HWND.
         if list(win32process.GetWindowThreadProcessId(focus))!=[thread,pid]:

@@ -4,6 +4,8 @@
     [ValidateSet('2022','2023','2024','2025')][string]$PsYear = '2022',
     [switch]$MeasureMenu,
     [switch]$TextFlow,
+    [ValidateRange(0,2147483647)][int]$PreserveDocumentId = 0,
+    [ValidateRange(0,2147483647)][int]$ExpectedPhotoshopPid = 0,
     [ValidateRange(0,30)][int]$SoakMinutes = 0,
     [ValidateRange(1,10)][int]$Repeats = 3
 )
@@ -58,6 +60,8 @@ public static class RealPsdWin32 {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out int pid);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -180,7 +184,10 @@ if ($sc.Bounds.Width -ne 1920 -or $sc.Bounds.Height -ne 1080 -or $dpiX -ne 96 -o
     [System.Windows.Forms.SystemInformation]::TerminalServerSession -or
     [RealPsdWin32]::IntegrityLevel($PID) -ne 8192) { throw 'Expected 1080p, 100%, Medium, basic desktop.' }
 if (-not $synthetic -and (Get-FileHash -LiteralPath $PsdPath).Hash -ne $PsdHash) { throw 'Guest PSD mismatch.' }
-if (Get-Process Photoshop, '151500px-menu' -ErrorAction SilentlyContinue) { throw 'Guest is already in use.' }
+if ($PreserveDocumentId) {
+    if (!$basic -or !$MeasureMenu -or $TextFlow -or !$ExpectedPhotoshopPid) { throw 'Invalid attached run' }
+    $live = Get-Content -Raw -LiteralPath "$PSScriptRoot\identity.json" -Encoding UTF8 | ConvertFrom-Json
+} elseif (Get-Process Photoshop, '151500px-menu' -ErrorAction SilentlyContinue) { throw 'Guest is already in use.' }
 if ([RealPsdWin32]::IsCapsLocked()) { throw 'CapsLock was already on.' }
 $baseUrl = 'http://127.0.0.1:15151'
 $exe = 'C:\PS-QA\app\151500px-menu\151500px-menu.exe'
@@ -205,7 +212,8 @@ function Wait-Idle([int]$ms = 10000) {
         if ($st.service.pid -ne $health.pid -or $st.menu.pid -ne $components.menu -or
             $st.menu.hotkey_pid -ne $components.hotkey -or -not $st.photoshop.uxp_ready -or
             $st.photoshop.label_session -cne $uxpSession -or $psProc.HasExited) { throw 'Session changed' }
-        if ($st.photoshop.busy -eq $false -and -not $st.photoshop.uxp_recovery.active) { return $st }
+        if ($st.photoshop.busy -eq $false -and !$st.active_task -and !$st.photoshop.queue_count -and
+            !$st.photoshop.uxp_recovery.active -and !$st.input_language.pending -and !$st.input_language.legacy_pending) { return $st }
         Start-Sleep -Milliseconds 100
     }
     throw 'Idle timeout'
@@ -218,17 +226,6 @@ function Read-LogFrom([string]$path, [long]$offset) {
         return ([IO.StreamReader]::new($fs, [Text.Encoding]::UTF8)).ReadToEnd()
     } finally { $fs.Dispose() }
 }
-function Save-DesktopPng([string]$path) {
-    $b = $sc.Bounds
-    $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
-    try {
-        $g = [System.Drawing.Graphics]::FromImage($bmp)
-        try { $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size) }
-        finally { $g.Dispose() }
-        $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
-    } finally { $bmp.Dispose() }
-}
-
 function Set-ResourceMode([string]$mode) {
     $failures = @()
     foreach ($entry in $resources) {
@@ -249,7 +246,14 @@ function Set-ResourceMode([string]$mode) {
 }
 
 
-$backend = Start-Process -PassThru -WindowStyle Hidden -FilePath $exe -ArgumentList '--headless' -WorkingDirectory (Split-Path $exe -Parent)
+if ($PreserveDocumentId) {
+    $backend = Get-Process -Id $live.service
+    $psProc = Get-Process -Id $ExpectedPhotoshopPid
+    if ($psProc.Path -ne $psExe -or $psProc.SessionId -ne 1 -or $backend.Path -ne $exe -or
+        @(Get-Process Photoshop).Count -ne 1) { throw 'Existing desktop changed' }
+} else {
+    $backend = Start-Process -PassThru -WindowStyle Hidden -FilePath $exe -ArgumentList '--headless' -WorkingDirectory (Split-Path $exe -Parent)
+}
 $health = $null
 for ($i = 0; $i -lt 35; $i++) {
     Start-Sleep -Seconds 1
@@ -260,12 +264,12 @@ if (-not $health -or -not $health.ready) { throw 'Backend not ready' }
 if ($health.version -ne $Build -or $health.pid -ne $backend.Id -or $health.executable -ne $exe) {
     throw 'Backend identity mismatch'
 }
-$psProc = Start-Process -FilePath $psExe -PassThru
+if (!$PreserveDocumentId) { $psProc = Start-Process -FilePath $psExe -PassThru }
 WLog "Photoshop $PsYear PID=$($psProc.Id) COM=$progId"
 $com = $null; $st = $null; $gpuDialogSeen = $false
 for ($i = 0; $i -lt 55; $i++) {
     Start-Sleep -Seconds 1
-    $dlg = [RealPsdWin32]::FindGpuWarningDialog($psProc.Id)
+    $dlg = if ($PreserveDocumentId) { [IntPtr]::Zero } else { [RealPsdWin32]::FindGpuWarningDialog($psProc.Id) }
     if ($dlg -ne [IntPtr]::Zero) {
         $gpuDialogSeen = $true
         WLog "GPU notice appeared (dismissing)..."
@@ -291,7 +295,7 @@ for ($i = 0; $i -lt 55; $i++) {
     if ($i -in 15,35,50) {
         WLog "Waiting for PS $($com.Version), UXP=$($st.photoshop.uxp_ready), session=$($st.photoshop.label_session), windows=$([RealPsdWin32]::DescribeVisibleWindows($psProc.Id)), COM=$lastComError"
     }
-    if (-not $com -and $progId -and $i -eq 25 -and $st.photoshop.uxp_ready -and -not $psProc.HasExited) {
+    if (!$PreserveDocumentId -and -not $com -and $progId -and $i -eq 25 -and $st.photoshop.uxp_ready -and -not $psProc.HasExited) {
         $clsid = [Microsoft.Win32.Registry]::GetValue("HKEY_CLASSES_ROOT\$progId\CLSID", "", "")
         $srv = [Microsoft.Win32.Registry]::GetValue("HKEY_CLASSES_ROOT\CLSID\$clsid\LocalServer32", "", "")
         if ($srv -and $srv.IndexOf($psExe,[StringComparison]::OrdinalIgnoreCase) -ge 0) {
@@ -303,15 +307,15 @@ for ($i = 0; $i -lt 55; $i++) {
 }
 if (-not $com -or -not $st.photoshop.uxp_ready) {
     WLog "PS windows: $([RealPsdWin32]::DescribeVisibleWindows($psProc.Id))"
-    Save-DesktopPng (Join-Path $PSScriptRoot "$PsYear.png")
     throw "Startup failed: COM=$($com.Version) UXP=$($st.photoshop.uxp_ready) $lastComError $lastApiError"
 }
 WLog "PS $($com.Version) ready | Backend $($health.version) | UXP $($st.uxp.version) | gpu_dialog_seen=$gpuDialogSeen"
 
 $psMain = [RealPsdWin32]::FindPsMainWindow($psProc.Id)
 $uxpSession = $st.photoshop.label_session
+$originalCount = [int][bool]$PreserveDocumentId
 if (-not $psMain.ToInt64() -or $psProc.Path -ne $psExe -or
-    ([string]$com.Path).TrimEnd('\') -ne (Split-Path $psExe) -or $com.Documents.Count -ne 0 -or
+    ([string]$com.Path).TrimEnd('\') -ne (Split-Path $psExe) -or $com.Documents.Count -ne $originalCount -or
     -not $uxpSession -or $st.photoshop.photoshop_version -ne $com.Version -or
     $st.photoshop.uxp_version -ne $expectedUxp -or $st.uxp.version -ne $expectedUxp -or -not $st.menu.ready) {
     throw "Photoshop/COM/UXP mismatch. COM=$($com.Path), loaded=$($st.photoshop.uxp_version), host=$($st.photoshop.photoshop_version)"
@@ -325,13 +329,40 @@ $resources = foreach ($role in $components.Keys) {
     if ($integrity[$role] -ne 8192 -or $p.SessionId -ne 1 -or $p.Path -ne $expectedPath) {
         throw "Unexpected $role PID, session, executable or integrity: $($p.Id) $($p.Path) $($integrity[$role])"
     }
-    @{process=$p; mask=$p.ProcessorAffinity.ToInt64(); priority=$p.PriorityClass}
+    @{role=$role; process=$p; mask=$p.ProcessorAffinity.ToInt64(); priority=$p.PriorityClass}
+}
+function Get-BenchmarkMemory {
+    # Measure the same process objects throughout. Never trim their working sets.
+    $sample = [ordered]@{tick=[RealPsdWin32]::GetTickCount64()}
+    foreach ($entry in $resources) {
+        $p = $entry.process
+        $p.Refresh()
+        if ($p.HasExited) { throw "Benchmark process exited: $($entry.role)" }
+        $sample[$entry.role] = [ordered]@{
+            pid=$p.Id; private_bytes=$p.PrivateMemorySize64; working_set_bytes=$p.WorkingSet64
+            handles=$p.HandleCount; threads=$p.Threads.Count
+        }
+    }
+    return $sample
 }
 $serviceLog = Join-Path $st.data_dir 'service.log'
-$null = Wait-Idle
+$st = Wait-Idle
+if ($PreserveDocumentId) {
+    if ($live.session -cne $uxpSession -or $st.menu.visible -or !$st.uxp.matches_builtin -or
+        (Get-ChildItem -LiteralPath $st.data_dir -Filter '*pending*.json')) { throw 'Live session unavailable' }
+    $inspectBase = "(function(){if(app.documents.length!==1 || app.activeDocument.id!==$PreserveDocumentId) throw 'Base changed';" +
+        "var b=app.activeDocument,s=stringIDToTypeID,r=new ActionReference();" +
+        "r.putEnumerated(s('historyState'),s('ordinal'),s('targetEnum'));" +
+        "return [b.id,b.activeLayer.id,b.historyStates.length,executeActionGet(r).getInteger(s('ID')),b.saved].join('|');})()"
+    $baseState = $com.DoJavaScript($inspectBase)
+}
 if ($synthetic) {
     WLog "Creating $PsdHash..."
-    $fixture = & (Join-Path $PSScriptRoot 'fixture.ps1') -Photoshop $com
+    if ($PreserveDocumentId) {
+        $fixture = & (Join-Path $PSScriptRoot 'fixture.ps1') -Photoshop $com -PreserveDocumentId $PreserveDocumentId
+    } else {
+        $fixture = & (Join-Path $PSScriptRoot 'fixture.ps1') -Photoshop $com
+    }
 } else {
 $escapedPath = $PsdPath.Replace('\', '\\')
 $openInfo = $com.DoJavaScript(@"
@@ -354,14 +385,14 @@ if ($openInfo -notmatch '^([1-9]\d*)\|6240\|4160\|311$') { throw 'Unexpected PSD
         single=519; anchor=650; above=649; below=651; layers=311}
 }
 $docId = $fixture.doc
+if (!$docId -or $docId -eq $PreserveDocumentId) { throw 'Invalid test document' }
 $sourceId = $fixture.source
 [RealPsdWin32]::ShowWindow($psMain, 3) | Out-Null
 [RealPsdWin32]::SetForegroundWindow($psMain) | Out-Null
 Start-Sleep -Seconds 1
-Save-DesktopPng (Join-Path $PSScriptRoot "$PsYear.png")
 
 function Invoke-PsdScript([string]$body) {
-    $guard = "if(app.documents.length!==1 || app.activeDocument.id!==$docId) throw 'Document changed';"
+    $guard = "if(app.documents.length!==$($originalCount+1) || app.activeDocument.id!==$docId) throw 'Document changed';"
     return $com.DoJavaScript($guard + $body)
 }
 
@@ -572,7 +603,7 @@ $report = [ordered]@{
 try {
     foreach ($mode in 'LowCpu','Normal') {
         Set-ResourceMode $mode
-        $profile = [ordered]@{mode=$mode; cases=[ordered]@{}}
+        $profile = [ordered]@{mode=$mode; cases=[ordered]@{}; memory_before=Get-BenchmarkMemory}
         $report.profiles += $profile
         if ($MeasureMenu) {
             $duration = if ($mode -eq 'LowCpu') { $SoakMinutes } else { 0 }
@@ -607,6 +638,7 @@ try {
             $profile.pinyin = Test-PinyinFocus
             WLog "$mode Pinyin: $($profile.pinyin | ConvertTo-Json -Compress -Depth 4)"
         }
+        $profile.memory_after = Get-BenchmarkMemory
     }
 } catch {
     $report.failure = @{message=$_.Exception.Message; stack=$_.ScriptStackTrace}
@@ -624,7 +656,16 @@ try {
 }
 $null = Wait-Idle
 $null = Invoke-PsdScript 'app.activeDocument.close(SaveOptions.DONOTSAVECHANGES);'
-if ($com.Documents.Count -ne 0) { throw 'Document close was not confirmed' }
+if ($com.Documents.Count -ne $originalCount) { throw 'Document close was not confirmed' }
+if ($PreserveDocumentId) {
+    $null = Wait-Idle
+    if ($com.DoJavaScript($inspectBase) -cne $baseState) { throw 'Original document changed' }
+    $report.preserved_document = $PreserveDocumentId
+    $report.closed = $true
+    $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath "$PSScriptRoot\$PsYear.json" -Encoding UTF8
+    WLog "Closed only the isolated test document. Original document, session and resources verified."
+    return
+}
 if ($TextFlow) {
     . (Join-Path $PSScriptRoot 'vm-guest-flow.ps1')
     $report.text_flow = Test-FlowEdit

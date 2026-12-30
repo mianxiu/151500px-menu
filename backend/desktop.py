@@ -20,6 +20,7 @@ from .settings import DEFAULTS, KEYS, chord, ALIASES, MODIFIERS
 from .paths import ROOT, runtime_dir, overlay_command, hotkey_host_command, hotkey_host_present, menu_host_present
 from .plugin_data_watcher import PluginDataSignal
 from .panel_context import PanelContext, panel_flags
+from .win32_types import process_api
 from .layer_context import fresh
 from .wall_clock import wall_time_ms, wall_time_ns
 from .gradient_map import menu_target as gradient_map_menu_target, trial_enabled as gradient_map_trial
@@ -28,6 +29,10 @@ from .shared_gradient_map import SharedMapHost, SharedMapIpc, SharedMapNotSent, 
 TITLE = "151500px-menu - Actions"
 MAX_CONTEXT_PACKET_BYTES = 256 * 1024
 TAB_QUEUE_DEADLINE_MS = 1000  # tabQueueDeadlineMs in FrameKeyProtocol.h
+
+
+class CopyData(ctypes.Structure):
+    _fields_ = [('tag', ctypes.c_size_t), ('size', W.DWORD), ('data', ctypes.c_void_p)]
 
 
 def window_transition(method):
@@ -60,15 +65,7 @@ def shape_editor_allowed(panel, shape, hold, context=None):
 
 def process_parent(pid):
     """Windows venv python.exe can launch a second Python process."""
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    class Entry(ctypes.Structure):
-        _fields_ = [("size", W.DWORD), ("usage", W.DWORD), ("pid", W.DWORD),
-                    ("heap", ctypes.c_size_t), ("module", W.DWORD), ("threads", W.DWORD),
-                    ("parent", W.DWORD), ("priority", W.LONG), ("flags", W.DWORD), ("name", W.WCHAR*260)]
-    kernel.CreateToolhelp32Snapshot.argtypes, kernel.CreateToolhelp32Snapshot.restype = [W.DWORD,W.DWORD], W.HANDLE
-    kernel.Process32FirstW.argtypes, kernel.Process32FirstW.restype = [W.HANDLE,ctypes.POINTER(Entry)], W.BOOL
-    kernel.Process32NextW.argtypes, kernel.Process32NextW.restype = [W.HANDLE,ctypes.POINTER(Entry)], W.BOOL
-    kernel.CloseHandle.argtypes, kernel.CloseHandle.restype = [W.HANDLE], W.BOOL
+    kernel, Entry = process_api()
     snapshot = kernel.CreateToolhelp32Snapshot(2,0)
     if snapshot == ctypes.c_void_p(-1).value:
         return None
@@ -1539,8 +1536,6 @@ class Desktop:
             raise
 
     def _menu_packet(self, tag, payload):
-        class CopyData(ctypes.Structure):
-            _fields_=[('tag',ctypes.c_size_t),('size',W.DWORD),('data',ctypes.c_void_p)]
         buffer=ctypes.create_string_buffer(payload)
         packet=CopyData(tag,len(payload)+1,ctypes.cast(buffer,ctypes.c_void_p))
         return self._menu_message(self.hwnd,0x4a,0,ctypes.addressof(packet))

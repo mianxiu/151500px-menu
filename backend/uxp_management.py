@@ -16,6 +16,7 @@ from .plugins import version, MAX_PACKAGE
 from .language import read_language, localized_manifest, plugin_name
 from .uxp_files import FILES, LEGACY_FILES, MODULES, OWNED, module_extras, prune_module_directory, script_files, source_files
 from .uxp_registration import UxpRegistration
+from .win32_types import process_api as _process_api
 
 PLUGIN_ID = 'com.15100px.menu.offline-probe'
 
@@ -70,20 +71,6 @@ def validate(folder, *, allow_previous_floor=False):
         if not content: raise ValueError('插件文件为空：'+name)
         content.decode('utf-8-sig')
     return data
-
-@lru_cache(maxsize=1)
-def _process_api():
-    import ctypes
-    from ctypes import wintypes as W
-    class Entry(ctypes.Structure):
-        _fields_ = [('size',W.DWORD),('usage',W.DWORD),('pid',W.DWORD),('heap',ctypes.c_size_t),
-                    ('module',W.DWORD),('threads',W.DWORD),('parent',W.DWORD),('priority',W.LONG),
-                    ('flags',W.DWORD),('name',W.WCHAR*260)]
-    api = ctypes.WinDLL('kernel32',use_last_error=True)
-    api.CreateToolhelp32Snapshot.restype=W.HANDLE
-    api.Process32FirstW.argtypes=api.Process32NextW.argtypes=[W.HANDLE,ctypes.POINTER(Entry)]
-    api.CloseHandle.argtypes=[W.HANDLE]
-    return api,Entry
 
 def photoshop_process_ids():
     import ctypes

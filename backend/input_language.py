@@ -1,6 +1,7 @@
 """PS-only input language transitions; no work runs in keyboard callbacks."""
 import ctypes
 from ctypes import wintypes as W
+from .win32_types import read_gui_thread
 import threading
 import time
 import math
@@ -198,11 +199,8 @@ class InputLanguage:
         workspace=workspace_root(gui,foreground)
         root=workspace or gui.GetAncestor(foreground,3) or foreground
         if win32process.GetWindowThreadProcessId(root)[1]!=pid:return {'state':'unknown'}
-        class Info(ctypes.Structure):
-            _fields_=[('cbSize',W.DWORD),('flags',W.DWORD),('active',W.HWND),('focus',W.HWND),
-                      ('capture',W.HWND),('menu',W.HWND),('move',W.HWND),('caret',W.HWND),('rect',W.RECT)]
-        info=Info(cbSize=ctypes.sizeof(Info))
-        if not self.user.GetGUIThreadInfo(thread,ctypes.byref(info)):return {'state':'unknown'}
+        info = read_gui_thread(self.user, thread)
+        if info is None: return {'state':'unknown'}
         focus=info.focus or 0;layout=self.user.GetKeyboardLayout(thread)
         if not focus or not layout:return {'state':'unknown'}
         focus_thread,focus_pid=win32process.GetWindowThreadProcessId(focus)

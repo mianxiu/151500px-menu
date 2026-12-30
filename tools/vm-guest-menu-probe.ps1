@@ -11,10 +11,12 @@ public static class QaMenuProbe {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flag);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT rect);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc cb, IntPtr arg);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr arg);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder b,int size);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point pt);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
@@ -26,7 +28,7 @@ public static class QaMenuProbe {
         var sb = new StringBuilder(128); GetClassName(h, sb, 128); return sb.ToString();
     }
     static int Owner(IntPtr h) { int pid; GetWindowThreadProcessId(h,out pid); return pid; }
-    public static IntPtr FindLayersList(IntPtr root) {
+    static IntPtr ChildLayersList(IntPtr root) {
         IntPtr list = IntPtr.Zero;
         EnumChildWindows(root, (child, lp) => {
             if (IsWindowVisible(child) && ClassName(child) == "PSViewC" && GetDlgCtrlID(child) == 0 && ClassName(GetParent(child)) == "OWL.Palette") {
@@ -40,6 +42,23 @@ public static class QaMenuProbe {
             }
             return list == IntPtr.Zero;
         }, IntPtr.Zero);
+        return list;
+    }
+    public static IntPtr FindLayersList(IntPtr root) {
+        int pid=Owner(root);
+        if (pid==0) return IntPtr.Zero;
+        var list=ChildLayersList(root);
+        if (list!=IntPtr.Zero) return list;
+        // A detached palette has its own top-level window. Never choose
+        // between ambiguous candidates, even in the same process.
+        EnumWindows((h,unused)=>{
+            if (h==root || Owner(h)!=pid || !IsWindowVisible(h)) return true;
+            var candidate=ChildLayersList(h);
+            if (candidate==IntPtr.Zero) return true;
+            if (list!=IntPtr.Zero && list!=candidate) { list=IntPtr.Zero; return false; }
+            list=candidate;
+            return true;
+        },IntPtr.Zero);
         return list;
     }
 
@@ -62,6 +81,15 @@ public static class QaMenuProbe {
         var state=new GuiThread();
         state.size=(uint)Marshal.SizeOf(state);
         return GetGUIThreadInfo(GetWindowThreadProcessId(main,out pid),ref state)?state.focus:IntPtr.Zero;
+    }
+    public static IntPtr VerifiedEditorRoot(IntPtr main, int pid, IntPtr control) {
+        var front=GetForegroundWindow();
+        if (control==IntPtr.Zero || Owner(main)!=pid || Owner(control)!=pid ||
+            Owner(front)!=pid || GetAncestor(control,2)!=front ||
+            (front!=main && ClassName(front)!="OWL.Dock") ||
+            ClassName(control)!="Edit" || !IsWindowVisible(control) ||
+            !IsWindowEnabled(control) || Focus(front)!=control) return IntPtr.Zero;
+        return front;
     }
     public static IntPtr ClickLayerNumber(IntPtr main, int pid) {
         var list=FindLayersList(main);
@@ -88,14 +116,8 @@ public static class QaMenuProbe {
         try { Thread.Sleep(45); } finally { mouse_event(4,0,0,0,UIntPtr.Zero); }
         return field;
     }
-    static Bitmap Capture(Rectangle box) {
-        var b = new Bitmap(box.Width,box.Height);
-        using(var g=Graphics.FromImage(b)) g.CopyFromScreen(box.Location,Point.Empty,box.Size);
-        return b;
-    }
-    // A visible HWND alone can precede the first painted menu frame. Observe the
-    // actual composed desktop in the verified menu bounds. Never infer click targets.
-    public static double MeasureTab(IntPtr main,int psPid,IntPtr menu,int menuPid) {
+    // Pair the actual hook and Present in the service log. No screen capture.
+    public static void OpenTab(IntPtr main,int psPid,IntPtr menu,int menuPid) {
         RECT rect;
         var list = FindLayersList(main);
         if (list==IntPtr.Zero || !GetWindowRect(list,out rect) || Owner(list)!=psPid ||
@@ -105,31 +127,20 @@ public static class QaMenuProbe {
         if (!SetCursorPos(x,y)) throw new InvalidOperationException("Guest cursor unavailable");
         Thread.Sleep(180);
         var screen = new Rectangle(0,0,1920,1080);
-        using(var before=Capture(screen)) {
-            if (Owner(WindowFromPoint(new Point(x,y)))!=psPid || GetForegroundWindow()!=main)
-                throw new InvalidOperationException("Layers panel obscured");
-            var watch=Stopwatch.StartNew();
-            keybd_event(9,15,0,UIntPtr.Zero);
-            try {Thread.Sleep(24);} finally {keybd_event(9,15,2,UIntPtr.Zero);}
-            while(watch.ElapsedMilliseconds<4000) {
-                if (!IsWindowVisible(menu) || !GetWindowRect(menu,out rect)) {Thread.Sleep(2); continue;}
-                if (Owner(menu)!=menuPid) throw new InvalidOperationException("Menu owner changed");
-                var box=Rectangle.Intersect(Rectangle.FromLTRB(rect.Left,rect.Top,rect.Right,rect.Bottom),screen);
-                if (box.Width<32 || box.Height<32) { Thread.Sleep(5);continue; }
-                if (DwmFlush()!=0) throw new InvalidOperationException("No composited desktop");
-                using(var after=Capture(box)) {
-                    double ms=watch.Elapsed.TotalMilliseconds;
-                    int changed=0;
-                    for(int j=0;j<box.Height;j+=5)
-                        for(int i=0;i<box.Width;i+=5) {
-                            var a=before.GetPixel(box.Left+i,box.Top+j); var b=after.GetPixel(i,j);
-                            if(Math.Abs(a.R-b.R)+Math.Abs(a.G-b.G)+Math.Abs(a.B-b.B)>64 && ++changed>=48)
-                                return Math.Round(ms,1);
-                        }
-                }
-            }
+        if (WindowFromPoint(new Point(x,y))!=list || Owner(list)!=psPid || GetForegroundWindow()!=main)
+            throw new InvalidOperationException("Layers panel obscured");
+        var watch=Stopwatch.StartNew();
+        keybd_event(9,15,0,UIntPtr.Zero);
+        try {Thread.Sleep(24);} finally {keybd_event(9,15,2,UIntPtr.Zero);}
+        while(watch.ElapsedMilliseconds<4000) {
+            if (!IsWindowVisible(menu) || !GetWindowRect(menu,out rect)) {Thread.Sleep(2); continue;}
+            if (Owner(menu)!=menuPid) throw new InvalidOperationException("Menu owner changed");
+            var box=Rectangle.Intersect(Rectangle.FromLTRB(rect.Left,rect.Top,rect.Right,rect.Bottom),screen);
+            if (box.Width<32 || box.Height<32) { Thread.Sleep(5);continue; }
+            if (DwmFlush()!=0) throw new InvalidOperationException("No composited desktop");
+            return;
         }
-        throw new TimeoutException("Tab did not produce a visible menu frame");
+        throw new TimeoutException("Tab did not show the menu window");
     }
     static volatile bool stop;
     static Thread load;
@@ -150,24 +161,57 @@ function Invoke-MenuProbe([int]$minutes, [int]$minimum) {
     $menu = [IntPtr][long]$st.menu.hwnd
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $times = [Collections.Generic.List[double]]::new()
+    $pairs = [Collections.Generic.List[object]]::new()
+    $eventPath = Join-Path $st.data_dir 'hook-events.jsonl'
     $focus = [Windows.Forms.Form]::new()
     $focus.Text = 'PS-QA focus check'
-    $focus.ShowInTaskbar = $false
+    $focus.TopMost = $true
     try {
         if ($minutes) { [QaMenuProbe]::BeginLoad() }
         do {
             $null = Wait-Idle
             Select-Layers @($fixture.anchor)
+            # COM selection can reactivate Photoshop after the call returns.
+            Start-Sleep -Milliseconds 600
+            Confirm-Foreground @($fixture.anchor)
             $focus.Show()
             $focus.Activate()
             [Windows.Forms.Application]::DoEvents()
-            Start-Sleep -Milliseconds 100
-            if ([RealPsdWin32]::GetForegroundWindow() -ne $focus.Handle) { throw 'Guest focus switch was not confirmed' }
+            [void][RealPsdWin32]::SetForegroundWindow($focus.Handle)
+            for ($n = 0; $n -lt 10; $n++) {
+                [Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 70
+                if ([RealPsdWin32]::GetForegroundWindow() -eq $focus.Handle) { break }
+            }
+            # In a reused desktop Windows can keep PS foreground. Only minimize
+            # the verified PS main window and restore it before any key press.
+            if ([RealPsdWin32]::GetForegroundWindow() -eq $psMain -and
+                [RealPsdWin32]::WindowPid($psMain) -eq $psProc.Id -and !$psProc.HasExited) {
+                try {
+                    [void][RealPsdWin32]::ShowWindowAsync($psMain, 6)
+                    for ($n = 0; $n -lt 12; $n++) {
+                        [Windows.Forms.Application]::DoEvents()
+                        Start-Sleep -Milliseconds 80
+                        if ([RealPsdWin32]::IsIconic($psMain) -and [RealPsdWin32]::GetForegroundWindow() -eq $focus.Handle) { break }
+                        $focus.Activate()
+                    }
+                    if ($n -eq 12) { throw "No guest focus transition, expected=$($focus.Handle) observed=$([RealPsdWin32]::GetForegroundWindow())" }
+                    Write-ProbeLog "Tab $mode switched via minimized Photoshop"
+                } finally {
+                    if (!$psProc.HasExited -and [RealPsdWin32]::WindowPid($psMain) -eq $psProc.Id) {
+                        [void][RealPsdWin32]::ShowWindowAsync($psMain, 9)
+                        Start-Sleep -Milliseconds 420
+                    }
+                }
+            } elseif ([RealPsdWin32]::GetForegroundWindow() -ne $focus.Handle) {
+                throw 'Guest focus switch was not confirmed'
+            }
             $focus.Hide()
             [RealPsdWin32]::SetForegroundWindow($psMain) | Out-Null
-            Start-Sleep -Milliseconds 200
+            Start-Sleep -Milliseconds 420
             Confirm-Foreground @($fixture.anchor)
-            $ms = [QaMenuProbe]::MeasureTab($psMain,$psProc.Id,$menu,$components.menu)
+            $startTick = [RealPsdWin32]::GetTickCount64()
+            [QaMenuProbe]::OpenTab($psMain,$psProc.Id,$menu,$components.menu)
             $ready = $false
             $sw = [Diagnostics.Stopwatch]::StartNew()
             do {
@@ -178,14 +222,40 @@ function Invoke-MenuProbe([int]$minutes, [int]$minimum) {
                 Start-Sleep -Milliseconds 40
             } while ($sw.ElapsedMilliseconds -lt 4200)
             if (-not $ready) { throw 'Menu did not match the expected document and layer' }
-            if ($times.Count -eq 0) { Save-DesktopPng "$PSScriptRoot\$PsYear.$mode.menu.png" }
+            # A visible window or a stale layer cache does not establish delivery.
+            # Accept exactly one new hook, its first successful Present and its own data.
+            do {
+                $rows = @(Get-Content -LiteralPath $eventPath -Encoding UTF8 -Tail 40 |
+                    ForEach-Object { $_ | ConvertFrom-Json } |
+                    Where-Object { $_.hook_tick_ms -ge $startTick })
+                $frames = @($rows | Where-Object type -eq 'menu.e2e')
+                $data = @($rows | Where-Object type -eq 'menu.data_ready')
+                if ($frames.Count -and $data.Count) { break }
+                Start-Sleep -Milliseconds 40
+            } while ($sw.ElapsedMilliseconds -lt 4200)
+            $frame = $frames[0]
+            $packet = $data[0]
+            if ($frames.Count -ne 1 -or $data.Count -ne 1 -or !$frame.epoch -or
+                $frame.epoch -ne $packet.epoch -or $frame.hook_tick_ms -ne $packet.hook_tick_ms -or
+                $frame.hook_tick_ms -gt [RealPsdWin32]::GetTickCount64() -or
+                $null -eq $frame.e2e_ms -or $null -eq $packet.data_ready_ms) {
+                throw 'Missing or ambiguous menu frame/data pair. Preserve the original observations.'
+            }
+            $ms = [double]$frame.e2e_ms
+            $s = Wait-Idle
+            if (!$s.menu.visible -or $s.menu.hwnd -ne $menu.ToInt64() -or
+                $s.photoshop.layer_context.document_id -ne $docId -or
+                ($s.photoshop.layer_context.layer_ids -join ',') -ne [string]$fixture.anchor) {
+                throw 'Target changed before dismissal'
+            }
             $front = [RealPsdWin32]::GetForegroundWindow()
             if ($front -ne $menu -and $front -ne $psMain) { throw 'Menu lost focus before Esc' }
             [RealPsdWin32]::TapKey($front,27)
             Start-Sleep -Milliseconds 350
             if ([RealPsdWin32]::IsWindowVisible($menu) -or (Wait-Idle).menu.visible) { throw 'Esc did not close menu' }
+            $pairs.Add(@{frame=$frame; data=$packet; memory_closed=Get-BenchmarkMemory})
             $times.Add($ms)
-            Write-ProbeLog "Tab $mode #$($times.Count) first observed frame $ms ms, matched and dismissed"
+            Write-ProbeLog "Tab $mode #$($times.Count) hook to Present $ms ms, data $($packet.data_ready_ms) ms, matched and dismissed"
             if ($minutes) {
                 $direction = if ($times.Count % 2) { 'selectAbove' } else { 'selectBelow' }
                 $select = $cases | Where-Object { $_.command -eq $direction }
@@ -199,19 +269,26 @@ function Invoke-MenuProbe([int]$minutes, [int]$minimum) {
         [QaMenuProbe]::EndLoad()
         $focus.Dispose()
     }
-    return [ordered]@{samples=$times.ToArray(); frame_ms=Get-Stats $times.ToArray()
+    return [ordered]@{timing='hook_to_present'; samples=$times.ToArray(); pairs=$pairs.ToArray()
+        present_ms=Get-Stats $times.ToArray(); data_ms=Get-Stats @($pairs | ForEach-Object { $_.data.data_ready_ms })
         seconds=[math]::Round($timer.Elapsed.TotalSeconds,1); loaded=($minutes -gt 0)}
 }
 
 # Record the product's own TSF observations without altering the selected
 # language. Use only an identified Edit in Photoshop's Layers palette.
-function Get-InputSample([string]$expected) {
+function Get-InputSample([string]$expected, [IntPtr]$editor = [IntPtr]::Zero) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         $ime = (Wait-Idle).input_language
-        $layout = [QaMenuProbe]::Layout($psMain)
-        $focus = [QaMenuProbe]::Focus($psMain)
-        if ([RealPsdWin32]::GetForegroundWindow() -ne $psMain -or
+        $root = $psMain
+        if ($editor -ne [IntPtr]::Zero) {
+            $root = [QaMenuProbe]::VerifiedEditorRoot($psMain,$psProc.Id,$editor)
+            if ($root -eq [IntPtr]::Zero) { throw 'Numeric editor focus not confirmed' }
+        }
+        $layout = [QaMenuProbe]::Layout($root)
+        $focus = [QaMenuProbe]::Focus($root)
+        if ([RealPsdWin32]::GetForegroundWindow() -ne $root -or
+            ($editor -ne [IntPtr]::Zero -and $focus -ne $editor) -or
             [RealPsdWin32]::WindowPid($focus) -ne $psProc.Id) { throw 'Photoshop lost focus during input check' }
         $state = [ordered]@{layout=$layout; reported_layout=$ime.keyboard_layout; focus=$focus.ToInt64()
             class=[RealPsdWin32]::ClassName($focus); state=$ime.state; tsf=$ime.tsf_state; disabled=$ime.tsf_disabled
@@ -240,12 +317,17 @@ function Test-PinyinFocus {
     $control = [QaMenuProbe]::ClickLayerNumber($psMain,$psProc.Id)
     if ($control -eq [IntPtr]::Zero) { $result.reason='No unobstructed numeric Edit'; return $result }
     try {
-        $edit = Get-InputSample 'input'
+        $edit = Get-InputSample 'input' $control
         $result.edit = $edit
     } finally {
-        if ([RealPsdWin32]::GetForegroundWindow() -eq $psMain -and [QaMenuProbe]::Focus($psMain) -eq $control) {
-            [RealPsdWin32]::TapKey($psMain,27)
+        $editorRoot = [QaMenuProbe]::VerifiedEditorRoot($psMain,$psProc.Id,$control)
+        if ($editorRoot -ne [IntPtr]::Zero) {
+            [RealPsdWin32]::TapKey($editorRoot,27)
             Start-Sleep -Milliseconds 300
+            if ($editorRoot -ne $psMain -and [RealPsdWin32]::GetForegroundWindow() -eq $editorRoot) {
+                [void][RealPsdWin32]::SetForegroundWindow($psMain)
+                Start-Sleep -Milliseconds 300
+            }
         }
     }
     $after = Get-InputSample 'non-input'

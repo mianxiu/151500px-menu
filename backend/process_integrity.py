@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import threading
 import time
+from .win32_types import process_api
 
 INTEGRITY_NAMES = (
     (0x0000, 'untrusted'),
@@ -126,42 +127,20 @@ def parent_process_info(pid=None):
     if os.name != 'nt' or not isinstance(target_pid, int) or target_pid <= 0:
         return {'pid': None, 'name': ''}
 
-    class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ('dwSize', W.DWORD),
-            ('cntUsage', W.DWORD),
-            ('th32ProcessID', W.DWORD),
-            ('th32DefaultHeapID', ctypes.c_size_t),
-            ('th32ModuleID', W.DWORD),
-            ('cntThreads', W.DWORD),
-            ('th32ParentProcessID', W.DWORD),
-            ('pcPriClassBase', ctypes.c_long),
-            ('dwFlags', W.DWORD),
-            ('szExeFile', W.WCHAR * 260),
-        ]
-
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel.CreateToolhelp32Snapshot.argtypes = (W.DWORD, W.DWORD)
-    kernel.CreateToolhelp32Snapshot.restype = W.HANDLE
-    kernel.Process32FirstW.argtypes = (W.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
-    kernel.Process32FirstW.restype = W.BOOL
-    kernel.Process32NextW.argtypes = (W.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
-    kernel.Process32NextW.restype = W.BOOL
-    kernel.CloseHandle.argtypes = (W.HANDLE,)
-
+    kernel, Entry = process_api()
     snap = kernel.CreateToolhelp32Snapshot(0x00000002, 0)
     if not snap or snap == W.HANDLE(-1).value:
         return {'pid': None, 'name': ''}
     try:
         names = {}
         parent_pid = None
-        entry = PROCESSENTRY32W()
-        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        entry = Entry()
+        entry.size = ctypes.sizeof(Entry)
         ok = kernel.Process32FirstW(snap, ctypes.byref(entry))
         while ok:
-            names[int(entry.th32ProcessID)] = str(entry.szExeFile)
-            if int(entry.th32ProcessID) == target_pid:
-                parent_pid = int(entry.th32ParentProcessID)
+            names[int(entry.pid)] = str(entry.name)
+            if int(entry.pid) == target_pid:
+                parent_pid = int(entry.parent)
             ok = kernel.Process32NextW(snap, ctypes.byref(entry))
         return {'pid': parent_pid, 'name': names.get(parent_pid, '') if parent_pid else ''}
     finally:

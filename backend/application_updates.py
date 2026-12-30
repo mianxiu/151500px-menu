@@ -5,6 +5,8 @@ installs. Installation is explicitly requested and uses a separate process;
 Photoshop operations are neither cancelled nor replayed.
 """
 import asyncio
+import ctypes
+from ctypes import wintypes
 from collections import deque
 import copy
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -165,41 +167,39 @@ def _parse_winhttp_proxy(raw_proxy):
     return {'http': fallback, 'https': fallback} if fallback else None
 
 
+# Use c_void_p for WinHTTP-allocated LPWSTR pointers so GlobalFree receives
+# the original native pointer without ctypes converting it to Python str.
+class _IEProxyConfig(ctypes.Structure):
+    _fields_ = [
+        ('fAutoDetect', wintypes.BOOL),
+        ('lpszAutoConfigUrl', ctypes.c_void_p),
+        ('lpszProxy', ctypes.c_void_p),
+        ('lpszProxyBypass', ctypes.c_void_p),
+    ]
+
+class _AutoProxyOptions(ctypes.Structure):
+    _fields_ = [
+        ('dwFlags', wintypes.DWORD),
+        ('dwAutoDetectFlags', wintypes.DWORD),
+        ('lpszAutoConfigUrl', wintypes.LPCWSTR),
+        ('lpvReserved', ctypes.c_void_p),
+        ('dwReserved', wintypes.DWORD),
+        ('fAutoLogonIfChallenged', wintypes.BOOL),
+    ]
+
+class _ProxyInfo(ctypes.Structure):
+    _fields_ = [
+        ('dwAccessType', wintypes.DWORD),
+        ('lpszProxy', ctypes.c_void_p),
+        ('lpszProxyBypass', ctypes.c_void_p),
+    ]
+
+
 def _resolve_windows_pac_proxy(url):
     """Resolve Windows PAC (AutoConfigURL) proxy via WinHTTP when static proxies are unset."""
     if os.name != 'nt':
         return None
     try:
-        import ctypes
-        from ctypes import wintypes
-
-        # Use c_void_p for WinHTTP-allocated LPWSTR pointers so GlobalFree receives
-        # the original native pointer without ctypes converting it to Python str.
-        class _IEProxyConfig(ctypes.Structure):
-            _fields_ = [
-                ('fAutoDetect', wintypes.BOOL),
-                ('lpszAutoConfigUrl', ctypes.c_void_p),
-                ('lpszProxy', ctypes.c_void_p),
-                ('lpszProxyBypass', ctypes.c_void_p),
-            ]
-
-        class _AutoProxyOptions(ctypes.Structure):
-            _fields_ = [
-                ('dwFlags', wintypes.DWORD),
-                ('dwAutoDetectFlags', wintypes.DWORD),
-                ('lpszAutoConfigUrl', wintypes.LPCWSTR),
-                ('lpvReserved', ctypes.c_void_p),
-                ('dwReserved', wintypes.DWORD),
-                ('fAutoLogonIfChallenged', wintypes.BOOL),
-            ]
-
-        class _ProxyInfo(ctypes.Structure):
-            _fields_ = [
-                ('dwAccessType', wintypes.DWORD),
-                ('lpszProxy', ctypes.c_void_p),
-                ('lpszProxyBypass', ctypes.c_void_p),
-            ]
-
         winhttp = ctypes.windll.winhttp
         kernel32 = ctypes.windll.kernel32
         kernel32.GlobalFree.argtypes = [ctypes.c_void_p]

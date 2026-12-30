@@ -16,6 +16,8 @@ param(
     [switch]$SkipDeploy,
     [switch]$NoWatch,
     [switch]$LeaveRunning,
+    [ValidateRange(0,2147483647)][int]$PreserveDocumentId = 0,
+    [ValidateRange(0,2147483647)][int]$ExpectedPhotoshopPid = 0,
     [string]$ReportPath = (Join-Path (Split-Path -Parent $PSScriptRoot) '.runtime\vm-real-psd-report.json')
 )
 $ErrorActionPreference = 'Stop'
@@ -28,6 +30,12 @@ $vmName = 'PS-QA-22'
 $cred = [pscredential]::new('.\PSQA', (ConvertTo-SecureString 'PSQA-Test-2026!' -AsPlainText -Force))
 if ($TextFlow) { $Basic = $true }
 if ($Basic -and $Synthetic) { throw 'Choose one fixture.' }
+if ($PreserveDocumentId -or $ExpectedPhotoshopPid) {
+    if (!$PreserveDocumentId -or !$ExpectedPhotoshopPid -or !$Basic -or !$MeasureMenu -or
+        $TextFlow -or $Versions.Count -ne 1 -or !$LeaveRunning -or !$SkipDeploy) {
+        throw 'An existing session requires both IDs, one version, -Basic -MeasureMenu -LeaveRunning -SkipDeploy.'
+    }
+}
 $prefix = if ($Basic) { 'accept-' } elseif ($Synthetic) { 'synthetic-' } else { 'real-' }
 $run = $prefix + [guid]::NewGuid().ToString('N')
 $remote = "C:\PS-QA\runs\$run"
@@ -82,7 +90,15 @@ if ($TextFlow) {
 }
 $sha = if ($Basic) { 'basic-3' } elseif ($Synthetic) { 'synthetic-256' } else { (Get-FileHash -LiteralPath $source).Hash }
 $copy = "C:\PS-QA\work\$sha.psd"
-$zip = Get-ChildItem (Join-Path $repo 'dist') -File -Filter '151500px-menu-Backend-*.zip' |
+$packageFilter = '151500px-menu-Backend-*.zip'
+if ($PreserveDocumentId) {
+    $runningVersion = Invoke-Command -VMId $vm.Id -Credential $cred -ScriptBlock {
+        (Invoke-RestMethod 'http://127.0.0.1:15151/api/health' -TimeoutSec 4).version
+    }
+    if ($runningVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Missing running version' }
+    $packageFilter = "151500px-menu-Backend-$runningVersion.zip"
+}
+$zip = Get-ChildItem (Join-Path $repo 'dist') -File -Filter $packageFilter |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $zip -or $zip.BaseName -notmatch '^151500px-menu-Backend-(\d+\.\d+\.\d+)$') { throw 'Build the backend ZIP first.' }
 $build = $Matches[1]
@@ -108,25 +124,67 @@ $canStop = $false
 try {
     & $testVm -Action Start -Watch:(-not $NoWatch)
     $session = New-PSSession -VMId $vm.Id -Credential $cred
-    Invoke-Command -Session $session -ArgumentList $remote -ScriptBlock {
-        param($dir)
-        if ($env:COMPUTERNAME -ne 'PS-QA-22' -or (Get-Process Photoshop, Illustrator -ErrorAction SilentlyContinue)) {
+    $live = Invoke-Command -Session $session -ArgumentList $remote,$ExpectedPhotoshopPid,$build -ScriptBlock {
+        param($dir,$expected,$version)
+        $hosts = @(Get-Process Photoshop, Illustrator -ErrorAction SilentlyContinue)
+        if ($env:COMPUTERNAME -ne 'PS-QA-22' -or (!$expected -and $hosts.Count)) {
             throw 'Expected an idle PS-QA-22 desktop.'
+        }
+        if ($expected) {
+            $s = Invoke-RestMethod 'http://127.0.0.1:15151/api/status' -TimeoutSec 4
+            if ($hosts.Count -ne 1 -or $hosts[0].Id -ne $expected -or $hosts[0].ProcessName -ne 'Photoshop' -or
+                $s.version -ne $version -or !$s.photoshop.uxp_ready -or !$s.uxp.matches_builtin -or
+                $s.photoshop.busy -or $s.active_task -or $s.menu.visible -or $s.photoshop.uxp_recovery.active -or
+                $s.input_language.pending -or $s.input_language.legacy_pending -or
+                (Get-ChildItem -LiteralPath $s.data_dir -Filter '*pending*.json')) { throw 'Existing session is not idle' }
+            [pscustomobject]@{service=$s.service.pid; session=$s.photoshop.label_session}
         }
         $null = New-Item -ItemType Directory -Path 'C:\PS-QA\work', $dir -Force
     }
     $canStop = $true
     if (-not $SkipDeploy) {
         & $testVm -Action Deploy -NoLaunch -PackageSha256 $zipHash
-    } else {
+    } elseif (!$PreserveDocumentId) {
         Invoke-Command -Session $session -FilePath (Join-Path $PSScriptRoot 'vm-guest-quit.ps1') -ErrorAction Stop | Out-Host
     }
     $canStop = $false
-    Invoke-Command -Session $session -FilePath (Join-Path $PSScriptRoot 'vm-guest-components.ps1') -ArgumentList $build,$zipHash -ErrorAction Stop |
-        ForEach-Object { Write-Host $_ }
+    if (!$PreserveDocumentId) {
+        Invoke-Command -Session $session -FilePath (Join-Path $PSScriptRoot 'vm-guest-components.ps1') -ArgumentList $build,$zipHash -ErrorAction Stop |
+            ForEach-Object { Write-Host $_ }
+    } else {
+        if (!$live.service -or !$live.session) { throw 'Missing live session identity' }
+        $live | ConvertTo-Json | Set-Content -LiteralPath "$artifacts\identity.json" -Encoding UTF8
+        Copy-Item -ToSession $session -LiteralPath "$artifacts\identity.json" -Destination "$remote\identity.json"
+    }
     $canStop = $true
-    $cached = Invoke-Command -Session $session -ArgumentList $copy, $sha, $zipHash -ScriptBlock {
-        param($path, $hash, $zipDigest)
+    $installed = @{}
+    if ($PreserveDocumentId) {
+        # A running build may have been deployed from the dist directory.
+        # Verify its installed files against the checked ZIP, without installing over it.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+        try {
+            foreach ($item in $archive.Entries) {
+                if (!$item.Name -or !$item.FullName.StartsWith('151500px-menu/')) { continue }
+                $stream = $item.Open()
+                try { $installed[$item.FullName] = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+                finally { $stream.Dispose() }
+            }
+        } finally { $archive.Dispose() }
+        if (!$installed['151500px-menu/151500px-menu.exe'] -or !$installed['151500px-menu/_internal/PYZ.pyz']) {
+            throw 'Missing live package files'
+        }
+    }
+    $cached = Invoke-Command -Session $session -ArgumentList $copy, $sha, $zipHash, $installed -ScriptBlock {
+        param($path, $hash, $zipDigest, $files)
+        if ($files.Count) {
+            foreach ($name in $files.Keys) {
+                $target = [IO.Path]::GetFullPath((Join-Path 'C:\PS-QA\app' $name))
+                if (!$target.StartsWith('C:\PS-QA\app\151500px-menu\') -or
+                    (Get-FileHash -LiteralPath $target).Hash -ne $files[$name]) { throw "Installed file mismatch: $name" }
+            }
+            return $false
+        }
         if ((Get-FileHash 'C:\PS-QA\staging\backend.zip').Hash -ne $zipDigest) { throw 'Package changed during deployment.' }
         if ($hash -in 'synthetic-256','basic-3') { return $false }
         if (-not (Test-Path -LiteralPath $path)) { return $false }
@@ -156,6 +214,9 @@ try {
     foreach ($year in $Versions) {
         Write-Host "Photoshop $year, $Repeats samples per case and profile..."
         $command = "& '$remote\bench.ps1' -PsYear '$year' -Repeats $Repeats -PsdHash '$sha' -Build '$build'"
+        if ($PreserveDocumentId) {
+            $command += " -PreserveDocumentId $PreserveDocumentId -ExpectedPhotoshopPid $ExpectedPhotoshopPid"
+        }
         if ($report.measure_menu) { $command += " -MeasureMenu -SoakMinutes $SoakMinutes" }
         if ($TextFlow) { $command += ' -TextFlow' }
         # From submission until verified cleanup, a disconnect or timeout must leave the VM intact.
@@ -163,7 +224,7 @@ try {
         $res = & $testVm -Action Exec -Interactive -Command $command -TimeoutSeconds (260 + 45 * $Repeats + 60 * $SoakMinutes) -PassThru
         $res.Output | Set-Content -LiteralPath "$artifacts\$year.log" -Encoding UTF8
         Write-Host $res.Output
-        foreach ($suffix in 'json','png','live.log','Normal.menu.png','LowCpu.menu.png') {
+        foreach ($suffix in 'json','live.log') {
             $file = "$remote\$year.$suffix"
             if (Invoke-Command -Session $session -ArgumentList $file -ScriptBlock { param($f) Test-Path -LiteralPath $f }) {
                 Copy-Item -FromSession $session -LiteralPath $file -Destination "$artifacts\$year.$suffix"
@@ -172,10 +233,15 @@ try {
         if ($res.Status -ne 'OK') { throw "Guest $year task $($res.Task) reported $($res.Status). Check $artifacts and $remote." }
         $result = Get-Content -LiteralPath "$artifacts\$year.json" -Raw -Encoding UTF8 | ConvertFrom-Json
         Assert-BenchmarkResult $result $year $build $sha $Repeats
+        if ($PreserveDocumentId -and ($result.preserved_document -ne $PreserveDocumentId -or
+            $result.pids.ps -ne $ExpectedPhotoshopPid -or $result.uxp_session -cne $live.session)) {
+            throw 'Missing preserved session proof'
+        }
         if ($TextFlow -and $result.text_flow.undo_verified -ne $true) { throw "No text flow proof for $year." }
         if ($report.measure_menu) {
             foreach ($profile in $result.profiles) {
-                if ($profile.tab.frame_ms.n -lt $Repeats -or
+                if ($profile.tab.timing -ne 'hook_to_present' -or $profile.tab.present_ms.n -lt $Repeats -or
+                    $profile.tab.data_ms.n -ne $profile.tab.present_ms.n -or $profile.tab.pairs.Count -ne $profile.tab.present_ms.n -or
                     ($profile.mode -eq 'LowCpu' -and $profile.tab.seconds -lt 60*$SoakMinutes)) {
                     throw "Unconfirmed Tab or load samples in $year $($profile.mode)"
                 }

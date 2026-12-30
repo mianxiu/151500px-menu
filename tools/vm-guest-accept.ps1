@@ -1,5 +1,5 @@
 ﻿# Invoked by the verified desktop runner in an empty Photoshop session.
-param([Parameter(Mandatory)]$Photoshop)
+param([Parameter(Mandatory)]$Photoshop, [ValidateRange(0,2147483647)][int]$PreserveDocumentId = 0)
 # A second build can reuse the same version. Check the installed script
 # digests against the backend bundle before creating any test document.
 $ready = Invoke-RestMethod 'http://127.0.0.1:15151/api/status' -TimeoutSec 5
@@ -8,7 +8,7 @@ if ($ready.uxp.matches_builtin -ne $true -or $ready.uxp.error -or
     throw 'The active Photoshop UXP installation does not match the bundled scripts. Reload after updating UXP.'
 }
 $setupJsx = @'
-if (app.documents.length !== 0) throw 'Unexpected document';
+if (app.documents.length !== (baseId ? 1 : 0) || (baseId && app.activeDocument.id !== baseId)) throw 'Unexpected document';
 var doc = app.documents.add(UnitValue(1200,"px"), UnitValue(800,"px"), 72, "PSQA-Accept", NewDocumentMode.RGB, DocumentFill.WHITE);
 function makeColoredLayer(name, r, g, b, x1, y1, x2, y2) {
     var lyr = doc.artLayers.add();
@@ -64,7 +64,7 @@ var docId = executeActionGet(dref).getInteger(charIDToTypeID("DocI"));
 docId + "|" + id1 + "|" + id2 + "|" + id3;
 '@
 
-$info = $Photoshop.DoJavaScript($setupJsx).Trim().Split('|')
+$info = $Photoshop.DoJavaScript("var baseId=$PreserveDocumentId;" + $setupJsx).Trim().Split('|')
 if ($info.Count -ne 4 -or $info[0] -notmatch '^[1-9]\d*$') { throw 'Invalid basic fixture' }
 [pscustomobject]@{
     doc=[int]$info[0]; source=[int]$info[3]; single=[int]$info[2]
