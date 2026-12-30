@@ -911,7 +911,7 @@
            more.nonAffineTransform&&!near(more.nonAffineTransform,frame)||
            more.warp&&more.warp.warpStyle&&more.warp.warpStyle._value!=='warpNone'||
            Math.abs(doc.resolution-canvas.resolution)>.001||doc.width.as('px')!==canvas.width||
-           doc.height.as('px')!==canvas.height||doc.colorProfileName!==canvas.profile)
+           doc.height.as('px')!==canvas.height||documentProfile()!==canvas.profile)
             throw Error('请先确认画布大小、色彩配置和文字对象变换');
         if(!click||click.horizontal._unit!=='percentUnit'||click.vertical._unit!=='percentUnit'||
            !shape||raw.textShape.length!==1||raw.orientation._value!=='horizontal'||anchor.grouped)
@@ -1247,6 +1247,11 @@
         }
         return encode(state);
     }
+    function documentProfile(){
+        // UXP reports "None" for untagged documents. ExtendScript throws
+        // 1302 on colorProfileName in that case. Keep other read errors fatal.
+        return doc.colorProfileType===ColorProfile.NONE?'None':String(doc.colorProfileName);
+    }
     function creationPlan(ages,limit){
         var update=prepared.kind==='smart-object'&&!!prepared.before_render;
         if(!(inlinePdf||splitSources)||proof||inPlaceFixture||source.schema!==1||externalPdf||convert||
@@ -1259,7 +1264,7 @@
         if(at<0||!limit||canvas.mode!=='RGB'||canvas.depth!==8||
            doc.mode!==DocumentMode.RGB||doc.bitsPerChannel!==BitsPerChannelType.EIGHT||
            !update&&(Math.abs(canvas.width-doc.width.as('px'))>.00001||Math.abs(canvas.height-doc.height.as('px'))>.00001||
-           canvas.profile!==String(doc.colorProfileName)||Math.abs(canvas.resolution-doc.resolution)>.001))
+           canvas.profile!==documentProfile()||Math.abs(canvas.resolution-doc.resolution)>.001))
             throw Error('文字的画布或历史已改变，请重新读取');
         if(!splitSources)checkSourceFonts(source.layer.text);
         var layers=sourceLayerState();
@@ -1389,7 +1394,7 @@
             if(!count||!limit||count>=limit||historyAt(count)!==historyId||
                canvas.mode!=='RGB'||canvas.depth!==8||doc.mode!==DocumentMode.RGB||doc.bitsPerChannel!==BitsPerChannelType.EIGHT||
                Math.abs(canvas.width-doc.width.as('px'))>.00001||
-               Math.abs(canvas.height-doc.height.as('px'))>.00001||canvas.profile!==String(doc.colorProfileName)||
+               Math.abs(canvas.height-doc.height.as('px'))>.00001||canvas.profile!==documentProfile()||
                Math.abs(canvas.resolution-doc.resolution)>.001)return null;
             return proofStamp(true);
         }catch(_){return null;}
@@ -1411,7 +1416,7 @@
         // History at capacity would evict an older user step even if our own step is undone.
         var count=doc.historyStates.length,limit=app.preferences.numberOfHistoryStates;
         if(!count||!limit||count>=limit||historyAt(count)!==historyId)throw Error('当前撤销历史无法安全生成矢量草稿');
-        if(canvas.profile!==String(doc.colorProfileName)||Math.abs(canvas.resolution-doc.resolution)>.001||
+        if(canvas.profile!==documentProfile()||Math.abs(canvas.resolution-doc.resolution)>.001||
            source.schema===1&&(canvas.width!==width||canvas.height!==height))throw Error('矢量源和当前文档的画布规格不同');
         if(source.schema===3&&!externalTable)
             throw Error('缺少外部表格 PDF');

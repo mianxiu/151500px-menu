@@ -1657,7 +1657,7 @@ class Panel {
             }
         }
         const bool hasAvailable=flag({"application_update","available"});
-        const bool daily=flag({"application_update","auto_check"});
+        const bool autoCheck=flag({"application_update","auto_check"});
 
         extensionCard("##card-update",{"应用版本与更新","Application Updates"},status,phase=="error" || hasAvailable,
             {"检查并安装 GitHub 正式版本更新，更新期间保持 Photoshop 运行","Check and install official GitHub releases while Photoshop stays open."},
@@ -1695,8 +1695,8 @@ class Panel {
                 else
                     action({"重新检查","Recheck"},"application.update.check",!updating);
                 ImGui::SameLine();
-                action(daily?Label{"每日检查：开","Daily check: On"}:Label{"每日检查：关","Daily check: Off"},
-                    "application.update.auto",phase!="installing",{{"enabled",!daily}});
+                action(autoCheck?Label{"自动检查：开","Auto-check: On"}:Label{"自动检查：关","Auto-check: Off"},
+                    "application.update.auto",phase!="installing",{{"enabled",!autoCheck}});
             });
 
         const auto& notes=value({"application_update","release","notes"});

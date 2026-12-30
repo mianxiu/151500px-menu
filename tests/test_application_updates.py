@@ -28,7 +28,7 @@ def release(v='0.4.120'):
 
 
 class UpdateValidationTests(unittest.TestCase):
-    def test_daily_check_uses_running_version_and_retries_failed_checks(self):
+    def test_five_minute_check_uses_running_version_and_retries_failed_checks(self):
         with tempfile.TemporaryDirectory() as directory:
             updater=ApplicationUpdates(directory,'0.4.120')
             record=select_release(release(),updater.current)
@@ -36,10 +36,11 @@ class UpdateValidationTests(unittest.TestCase):
             self.assertTrue(updater.check_due(1010))
             updater.change(checked_for=updater.current)
             self.assertFalse(updater.check_due(1010))
-            self.assertTrue(updater.check_due(1001+86400))
+            self.assertFalse(updater.check_due(1001+299))
+            self.assertTrue(updater.check_due(1001+300))
             updater.change(last_attempt=1200,phase='error')
-            self.assertFalse(updater.check_due(1201))
-            self.assertTrue(updater.check_due(2100))
+            self.assertFalse(updater.check_due(1200+299))
+            self.assertTrue(updater.check_due(1200+300))
             updater.change(phase='installing')
             self.assertFalse(updater.check_due(2100))
             updater.change(phase='current',auto_check=False)
@@ -50,7 +51,8 @@ class UpdateValidationTests(unittest.TestCase):
             self.assertTrue(upgraded.check_due(1202))
             upgraded.change(checked_for=upgraded.current)
             self.assertFalse(upgraded.check_due(1202))
-            self.assertTrue(upgraded.check_due(2101))
+            self.assertTrue(upgraded.check_due(1201+300))
+            self.assertTrue(upgraded.check_due(1199))
 
     def test_retired_zip_refreshes_once_without_reusing_checksum_or_etag(self):
         from urllib.error import HTTPError
@@ -647,6 +649,56 @@ class UpdateValidationTests(unittest.TestCase):
 
 
 class UpdateAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_resident_check_discovers_new_release_without_restart(self):
+        from urllib.error import HTTPError
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory,'0.4.120')
+            updater.on_checked=Mock()
+            clock=SimpleNamespace(now=1000)
+            clock.time=lambda:clock.now
+            requests=[]
+            def fetch(url,headers):
+                requests.append((clock.now,headers.get('If-None-Match')))
+                clock.now+=2
+                if len(requests)==3:
+                    raise HTTPError(url,304,'Not modified',{},None)
+                v='0.4.120' if len(requests)==1 else '0.4.121'
+                return select_release(release(v),updater.current),v
+            async def sleep(seconds):
+                self.assertGreater(seconds,0)
+                self.assertLessEqual(seconds,60)
+                if updater.worker:
+                    await updater.worker
+                if len(requests)==3:
+                    updater.closing.set()
+                clock.now+=seconds
+                self.assertLess(clock.now,1800)
+            with patch('backend.application_updates.time',clock), \
+                 patch('backend.application_updates.asyncio.sleep',sleep), \
+                 patch.object(updater,'_fetch_official_api_release',side_effect=fetch), \
+                 patch.object(updater,'download') as download:
+                await updater.periodic()
+                download.assert_not_called()
+            self.assertEqual(requests,[(1000,None),(1302,'0.4.120'),(1604,'0.4.121')])
+            self.assertEqual([c.args[0] for c in updater.on_checked.call_args_list],['','0.4.121','0.4.121'])
+            self.assertEqual(updater.snapshot()['available_version'],'0.4.121')
+
+    async def test_periodic_check_survives_temporary_state_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            updater=ApplicationUpdates(directory,'0.4.119')
+            sleeps=[]
+            async def sleep(seconds):
+                sleeps.append(seconds)
+                if len(sleeps)==2:
+                    updater.closing.set()
+            with patch('backend.application_updates.asyncio.sleep',sleep), \
+                 patch.object(updater,'start',side_effect=[OSError('state file busy'),{}]) as start, \
+                 self.assertLogs(level='ERROR'):
+                await updater.periodic()
+            self.assertEqual(sleeps,[60,60])
+            self.assertEqual(start.call_count,2)
+            start.assert_called_with('check',automatic=True)
+
     async def test_shutdown_abandons_only_read_only_metadata_and_discards_late_result(self):
         for fail in (False,True):
             with self.subTest(fail=fail),tempfile.TemporaryDirectory() as directory:

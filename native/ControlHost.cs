@@ -232,7 +232,7 @@ sealed partial class ControlHost : Form
                 Flag("application_update","supported") && edited.Count==0 && Idle && !Flag("menu","visible") &&
                 !Flag("photoshop","uxp_recovery","active"));
             updateInstall=(Button)actions.Controls[2];
-            Toggle("切换每日检查","application.update.auto","application_update","auto_check");
+            Toggle("自动检查更新","application.update.auto","application_update","auto_check");
             Page("diagnostics","诊断");
             diagnosticScope=Select("检测范围","综合检测（推荐）","菜单与快捷键","UXP安装与加载","运行与图层读取");
             Command("开始只读诊断","diagnostics.start",()=>!Flag("stability","active"),()=>new {scope=new[]{"all","menu","uxp","runtime"}[diagnosticScope.SelectedIndex]});

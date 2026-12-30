@@ -4,7 +4,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../jsx/text_object.jsx'), 'utf8');
-const functions = source.slice(source.indexOf('    function axisScale('), source.indexOf('    function renderSource(')) +
+const profile = source.slice(source.indexOf('    function documentProfile('), source.indexOf('    function creationPlan('));
+const functions = profile + source.slice(source.indexOf('    function axisScale('), source.indexOf('    function renderSource(')) +
     source.slice(source.indexOf('    function proofStep('), source.indexOf('    function renderProof('));
 const documentFileStamp = source.slice(source.indexOf('    function documentFileStamp('), source.indexOf('    function proofStamp('));
 const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
@@ -68,7 +69,7 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
         const anchor={id:11},doc={id:5,mode:'RGB',bitsPerChannel:8,colorProfileName:'sRGB',
             width:{as:()=>800},height:{as:()=>400},resolution:72,activeLayer:anchor,channels:[1,2,3]};
         const calls=[];
-        const ctx={inlinePdf:true,proof:false,inPlaceFixture:null,externalPdf:false,splitSources:null,convert:false,
+        const ctx={ColorProfile:{NONE:'untagged'},inlinePdf:true,proof:false,inPlaceFixture:null,externalPdf:false,splitSources:null,convert:false,
             prepared:{kind},historyId:3,source:{schema:1,layer:{text:{}},canvas:{profile:'sRGB',width:800,height:400,resolution:72,mode:'RGB',depth:8}},
             doc,app:{activeDocument:doc},DocumentMode:{RGB:'RGB'},BitsPerChannelType:{EIGHT:8},LayerKind:{TEXT:'type'},
             request:{target:{active_layer_id:11}},checkSourceFonts(){},proofStamp:()=>'clean',sourceLayerState:()=>[[10],[11]],
@@ -82,7 +83,7 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
                 return doc.activeLayer={id:ctx.copyId||12,kind:'type',parent:{typename:'Document'},remove(){calls.push('remove');}};
             },
             withCanvasSelection(){calls.push('place');},...override};
-        const api=vm.runInNewContext(code+'({creationPlan,createInPlacement,verifyCreationHistory})',ctx);
+        const api=vm.runInNewContext(profile+code+'({creationPlan,createInPlacement,verifyCreationHistory})',ctx);
         return {...api,ctx,calls};
     }
     for(const kind of ['new-text','text']){
@@ -99,6 +100,17 @@ const name = '151500px text acceptance ' + 'a'.repeat(32) + ' 72';
             for(const bad of [[3,5],[2,1,3,5],[1,2,5],[1,2,3,4],[1,2,3,4,5]])
                 assert.throws(()=>f.verifyCreationHistory(plan,bad,baseline),/新建文字/);
         }
+    }
+    for(const kind of ['new-text','text']){
+        const f=creationFixture(kind);
+        untagged(f.ctx);
+        assert.throws(()=>f.creationPlan([1,2,3],3),/画布/);
+        f.ctx.source.canvas.profile='None';
+        f.ctx.combinedCreation=f.creationPlan([1,2,3],3);
+        f.createInPlacement();
+        assert.deepEqual(f.calls,['render','remove','place']);
+        f.ctx.doc.colorProfileType='custom';
+        assert.throws(()=>f.creationPlan([1,2,3],3),/1302/);
     }
     for(const guard of [{proof:true},{inlinePdf:false},{externalPdf:true},{splitSources:[{}]},{convert:true},{prepared:{kind:'smart-object'}}])
         assert.equal(creationFixture('text',guard).creationPlan([1,2,3],3),null);
@@ -542,6 +554,11 @@ for (const failSave of [false, true]) {
     assert.ok(layers.every(layer => layer.visible));
 }
 
+function untagged(ctx) {
+    ctx.doc.colorProfileType=ctx.ColorProfile.NONE;
+    Object.defineProperty(ctx.doc,'colorProfileName',{get(){throw Error('1302: No such element');}});
+}
+
 function fixture({limit = 20, documentName = name + '.psd', undoRestores = true, width = 600,
     fileExists = true, fileReference = true, unsaved = false} = {}) {
     const doc = {id: 7, name: documentName, historyStates: [41, 42], activeHistoryState: {name: 'before'},
@@ -565,7 +582,7 @@ function fixture({limit = 20, documentName = name + '.psd', undoRestores = true,
         ActionReference: class {putIdentifier(type, id) { assert.equal(type, 'document'); assert.equal(id, doc.id); }},
         DescValueType: {ALIASTYPE: 'alias'},
         executeActionGet: () => ({hasKey: () => fileReference, getType: () => 'alias', getPath: () => ({fsName: 'document.psd'})}),
-        DocumentMode: {RGB: 'rgb'}, BitsPerChannelType: {EIGHT: 8},
+        DocumentMode: {RGB: 'rgb'}, BitsPerChannelType: {EIGHT: 8}, ColorProfile: {NONE:'untagged'},
         DialogModes: {NO: 0},
         ActionDescriptor: class {},
         renders: 0,
@@ -592,6 +609,20 @@ function fixture({limit = 20, documentName = name + '.psd', undoRestores = true,
 
 const restored = fixture({width: 600.0000000000001});
 const renderOwned = functions + 'renderInPlace(currentSourceStamp())';
+{
+    const ctx=fixture({documentName:'backup.psb'});
+    ctx.inPlaceFixture=null;
+    ctx.inlinePdf=true;
+    ctx.doc.resolution=ctx.source.canvas.resolution=300;
+    untagged(ctx);
+    assert.equal(vm.runInContext(functions+'currentSourceStamp()',ctx),null);
+    ctx.source.canvas.profile='None';
+    assert.deepEqual([...vm.runInContext(renderOwned,ctx)],[41,42]);
+    assert.equal(ctx.renders,1);
+    const tagged=fixture();
+    tagged.source.canvas.profile='None';
+    assert.equal(vm.runInContext(functions+'currentSourceStamp()',tagged),null);
+}
 assert.deepEqual([...vm.runInContext(renderOwned, restored)], [41, 42]);
 assert.equal(restored.renders, 1);
 assert.equal(restored.work, null);

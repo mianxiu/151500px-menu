@@ -14,6 +14,7 @@ from contextlib import nullcontext
 from http.client import IncompleteRead
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -48,8 +49,7 @@ OFFICIAL_HEAD_START = 1.0
 STALL_CHECK_SECONDS = 5.0
 STALL_MIN_BPS = 150 * 1024
 MAX_DOWNLOAD = 128 * 1024 * 1024
-CHECK_INTERVAL = 24 * 60 * 60
-CHECK_RETRY_INTERVAL = 15 * 60
+CHECK_INTERVAL = 5 * 60
 HASH = re.compile(r'[0-9a-f]{64}')
 
 
@@ -1033,34 +1033,42 @@ class ApplicationUpdates:
         return {'message':'自动检查设置已保存'}
 
     def check_due(self, now):
+        return self._check_delay(now) == 0
+
+    def _check_delay(self, now):
+        # None means automatic checks are paused. Keep manual work and a
+        # verified package waiting for installation out of the polling loop.
         if (not self.data.get('auto_check') or self.install_preparing or self.closing.is_set()
                 or self.worker and not self.worker.done()):
-            return False
+            return None
         state = self.snapshot()
         if state['phase']=='installing' or state.get('staged'):
-            return False
+            return None
         last = state.get('last_attempt',0)
         checked = state.get('last_checked',0)
         if not last or last>now or checked>now:
-            return True
-        if last>checked:
-            return now-last >= CHECK_RETRY_INTERVAL
-        if state.get('checked_for') != self.current:
-            return True
-        # The installed build may have started just before its public release.
-        cached = state.get('release') or {}
-        try:
-            older = version(cached.get('version')) < version(self.current)
-        except (ValueError,AttributeError):
-            older = True
-        return now-checked >= (CHECK_RETRY_INTERVAL if older else CHECK_INTERVAL)
+            return 0
+        if last<=checked and state.get('checked_for') != self.current:
+            return 0
+        # Time successful checks from completion and failures from the last
+        # attempt, including when the installed build predates publication.
+        return max(0, max(last, checked) + CHECK_INTERVAL - now)
 
     async def periodic(self):
-        while True:
-            # No automatic retries for failed downloads or installations.
-            if self.check_due(time.time()):
-                self.start('check',automatic=True)
-            await asyncio.sleep(60)
+        while not self.closing.is_set():
+            delay = 60
+            try:
+                remaining = self._check_delay(time.time())
+                if remaining == 0:
+                    self.start('check',automatic=True)
+                elif remaining is not None:
+                    # Don't round a check that took a few seconds up to the
+                    # next full minute. Revisit sleep/resume within a minute.
+                    delay = min(delay, remaining)
+            except Exception:
+                # A transient state-file error must not end all future checks.
+                logging.exception('Could not schedule automatic release check')
+            await asyncio.sleep(delay)
 
     async def close(self):
         self.closing.set()
