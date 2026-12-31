@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 from ctypes import wintypes
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -79,6 +80,49 @@ def _rmtree_retry(path, attempts=10, delay=0.15):
     return not path.exists()
 
 
+def _running_service(port):
+    # Never follow a redirect or send a loopback health request through a proxy.
+    connection = HTTPConnection('127.0.0.1', port, timeout=3)
+    try:
+        connection.request('GET', '/api/health')
+        response = connection.getresponse()
+        body = response.read(16385)
+        if response.status != 200 or len(body) > 16384:
+            raise ValueError('无效的后台状态响应')
+        return json.loads(body)
+    finally:
+        connection.close()
+
+
+def _runtime_digest(target):
+    pyz = target.parent / '_internal' / 'PYZ.pyz'
+    if pyz.resolve() != pyz:
+        raise ValueError('原后台运行目录指向其他位置，未安装更新')
+    return sha256(pyz) if pyz.is_file() else None
+
+
+def _verify_entry_version(data, target):
+    # Schema 1 records APP_VERSION (in PYZ), not the launcher's PE version.
+    # A partial directory upgrade can leave two legitimate versions on disk.
+    entry = executable_version(target)
+    if entry == data['old_version']:
+        return
+    if (data.get('layout') != 'onedir' or version(entry) > version(data['new_version']) or
+            entry == data['new_version'] and data['old_sha256'] != data['new_sha256']):
+        raise ValueError('启动器版本与后台不一致，无法安全更新，请使用完整目录包')
+    internal = target.parent / '_internal'
+    pyz = internal / 'PYZ.pyz'
+    if not pyz.is_file() or pyz.resolve() != pyz:
+        raise ValueError('无法核对原后台运行目录，请使用完整目录包')
+    try:
+        health = _running_service(data['port'])
+        if (not isinstance(health, dict) or not health_matches(health, target, data['old_version']) or
+                health['pid'] != data['pids'][0] or Path(health.get('resource_root', '')).resolve() != internal):
+            raise ValueError('服务身份不匹配')
+    except (OSError, HTTPException, ValueError, TypeError, RuntimeError) as error:
+        raise ValueError('启动器版本与后台不一致，无法确认原服务，请重新启动后台后再更新') from error
+
+
 def validate_job(path, executable):
     path=Path(path).resolve();folder=path.parent
     if path.name!='job.json' or folder.parent.name!='application-updates':raise ValueError('更新任务路径无效')
@@ -101,8 +145,8 @@ def validate_job(path, executable):
     source=folder/'151500px-menu.exe'
     if sha256(source)!=data['new_sha256'] or executable_version(source)!=data['new_version']:
         raise ValueError('新应用文件校验失败')
-    if sha256(target)!=data['old_sha256'] or executable_version(target)!=data['old_version']:
-        raise ValueError('实际运行入口已改变')
+    if sha256(target)!=data['old_sha256']:
+        raise ValueError('运行入口文件摘要已改变，未安装更新，请重新启动后台后再更新')
     if sha256(executable)!=data['new_sha256']:raise ValueError('更新助手文件校验失败')
     layout=data.get('layout','onefile')
     if layout not in ('onefile','onedir'):raise ValueError('更新布局类型无效')
@@ -112,6 +156,7 @@ def validate_job(path, executable):
             raise ValueError('内部运行目录摘要无效')
         if directory_sha256(folder/'_internal')!=internal_sha:
             raise ValueError('新应用内部运行目录校验失败')
+    _verify_entry_version(data, target)
     return data,folder,target,source
 
 
@@ -249,6 +294,7 @@ def apply(path):
     try:
         data,folder,target,source=validate_job(path,sys.executable)
         kernel,handles=open_processes(data['pids'],target)
+        old_runtime = _runtime_digest(target) if data.get('layout') == 'onedir' else None
         report('waiting','等待后台正常退出；Photoshop 保持运行')
         atomic_json(folder/'helper-ready.json',{'id':data['id'],'ready':True})
         wait_processes(kernel,handles)
@@ -263,6 +309,8 @@ def apply(path):
                                                    include_exe_names=(target.name.lower(),))
             log_note(f'cleaned lingering target processes remaining={remaining} killed={killed}')
         if sha256(target)!=data['old_sha256']:raise ValueError('运行入口在等待期间已改变，未安装更新')
+        if data.get('layout') == 'onedir' and _runtime_digest(target) != old_runtime:
+            raise ValueError('原后台运行文件在等待期间已改变，未安装更新')
         if sha256(source)!=data['new_sha256'] or executable_version(source)!=data['new_version']:
             raise ValueError('暂存应用在等待期间已改变，未安装更新')
         is_onedir=data.get('layout')=='onedir'
@@ -320,7 +368,8 @@ def apply(path):
                 report('error',str(error)[:400]+'；恢复失败：'+str(rollback_error)[:200],manual_recovery=str(folder/'previous-151500px-menu.exe'));return
         if old_exited:
             try:
-                if sha256(target)==data['old_sha256']:
+                if sha256(target)==data['old_sha256'] and (
+                        data.get('layout') != 'onedir' or _runtime_digest(target) == old_runtime):
                     launch(target,data)
                     report('rolled-back','安装未完成，已重新启动原后台；没有修改 Photoshop 文档',error=str(error)[:600]);return
             except Exception:pass

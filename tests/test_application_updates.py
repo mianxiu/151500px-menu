@@ -637,6 +637,97 @@ class UpdateValidationTests(unittest.TestCase):
             self.assertEqual(json.loads((job_dir / 'result.json').read_text('utf-8'))['phase'], 'rolled-back')
             self.assertEqual(launch_mock.call_count, 2)
 
+    def test_mixed_launcher_requires_live_service_and_unchanged_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory).resolve()
+            folder = runtime / 'application-updates' / uuid.uuid4().hex
+            (folder / '_internal').mkdir(parents=True)
+            (folder / '_internal/PYZ.pyz').write_bytes(b'new runtime')
+            internal = runtime / 'app/_internal'
+            internal.mkdir(parents=True)
+            pyz = internal / 'PYZ.pyz'
+            pyz.write_bytes(b'old runtime')
+            target = internal.parent / '151500px-menu.exe'
+            target.write_bytes(b'old launcher')
+            source, helper = folder / target.name, folder / 'update-host.exe'
+            source.write_bytes(b'new launcher')
+            helper.write_bytes(source.read_bytes())
+            job = dict(schema=1, id=folder.name, runtime=str(runtime), target=str(target),
+                       old_version='0.4.873', new_version='0.4.875', old_sha256=sha256(target),
+                       new_sha256=sha256(source), layout='onedir', internal_sha256=directory_sha256(folder / '_internal'),
+                       pids=[123], port=15163, headless=True, no_desktop=True)
+            path = folder / 'job.json'
+            atomic_json(path, job)
+            health = dict(app='photoshop-menu', ready=True, pid=123, version='0.4.873',
+                          executable=str(target), resource_root=str(internal))
+            launcher = '0.4.872'
+            with patch('backend.update_helper.executable_version', side_effect=lambda p: launcher if p == target else '0.4.875'), \
+                 patch('backend.update_helper._running_service', return_value=health) as query:
+                self.assertEqual(validate_job(path, helper)[2], target)
+                query.assert_called_once_with(15163)
+                for key, value in [('pid', 999), ('ready', False), ('version', launcher),
+                                   ('executable', str(helper)), ('resource_root', str(folder / '_internal'))]:
+                    with self.subTest(key=key), self.assertRaisesRegex(ValueError, '无法确认原服务'):
+                        query.return_value = {**health, key: value}
+                        validate_job(path, helper)
+                query.side_effect = TimeoutError()
+                with self.assertRaisesRegex(ValueError, '无法确认原服务'):
+                    validate_job(path, helper)
+                query.reset_mock()
+                for launcher in ('0.4.876', '0.4.875'):
+                    with self.assertRaisesRegex(ValueError, '无法安全更新'):
+                        validate_job(path, helper)
+                launcher = '0.4.872'
+                atomic_json(path, {**job, 'layout': 'onefile'})
+                with self.assertRaisesRegex(ValueError, '无法安全更新'):
+                    validate_job(path, helper)
+                atomic_json(path, job)
+                pyz.unlink()
+                with self.assertRaisesRegex(ValueError, '运行目录'):
+                    validate_job(path, helper)
+                target.write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, '摘要已改变'):
+                    validate_job(path, helper)
+                query.assert_not_called()
+
+    def test_runtime_changed_while_waiting_is_not_replaced_or_relaunched(self):
+        from backend.update_helper import apply
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            target = folder / 'app/151500px-menu.exe'
+            pyz = target.parent / '_internal/PYZ.pyz'
+            pyz.parent.mkdir(parents=True)
+            pyz.write_bytes(b'old')
+            target.write_bytes(b'launcher')
+            job = dict(layout='onedir', id='test', pids=[123], old_sha256=sha256(target))
+            with patch('backend.update_helper.validate_job', return_value=(job, folder, target, folder / target.name)), \
+                 patch('backend.update_helper.open_processes', return_value=(SimpleNamespace(), [])), \
+                 patch('backend.update_helper.wait_processes', side_effect=lambda *_: pyz.write_bytes(b'unexpected')), \
+                 patch('backend.update_helper.wait_for_app_processes', return_value=[]), \
+                 patch('backend.update_helper.launch') as launch:
+                apply(folder / 'job.json')
+            result = json.loads((folder / 'result.json').read_text('utf8'))
+            self.assertEqual(result['phase'], 'error')
+            self.assertIn('等待期间已改变', result['message'])
+            self.assertEqual(pyz.read_bytes(), b'unexpected')
+            self.assertEqual(target.read_bytes(), b'launcher')
+            launch.assert_not_called()
+
+    def test_recheck_offers_repair_release_instead_of_stale_installer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            updater = ApplicationUpdates(directory, '0.4.873')
+            folder = updater.root / uuid.uuid4().hex
+            folder.mkdir(parents=True)
+            stage = dict(folder=str(folder), version='0.4.874', sha256='a'*64)
+            updater.change(phase='ready', staged=stage)
+            updater._record_release(select_release(release('0.4.874'), updater.current), 'a')
+            self.assertEqual(updater.snapshot()['staged'], stage)
+            updater._record_release(select_release(release('0.4.875'), updater.current), 'b')
+            state = ApplicationUpdates(directory, updater.current).snapshot()
+            self.assertNotIn('staged', state)
+            self.assertEqual(state['available_version'], '0.4.875')
+            self.assertTrue(folder.is_dir())
+
     def test_interrupted_download_does_not_clear_previously_verified_stage(self):
         with tempfile.TemporaryDirectory() as directory:
             updater=ApplicationUpdates(directory,'0.4.119')

@@ -531,7 +531,12 @@ class ApplicationUpdates:
         if stage:
             try:
                 if not self.stage_folder(stage).is_dir():raise ValueError()
-                if version(stage['version'])<=version(self.current):result.pop('staged',None)
+                staged_version = version(stage['version'])
+                # A manual recheck must let users download a newer repair
+                # release even if a previous installer failed before shutdown.
+                if (staged_version <= version(self.current) or
+                        result['available'] and staged_version < version(result['available_version'])):
+                    result.pop('staged',None)
             except (ValueError,KeyError,TypeError):result.pop('staged',None)
         if result['phase']=='ready' and not result.get('staged') and result['available']:
             result.update(phase='error',message='已下载的文件不可用，请重新下载并校验')
