@@ -211,13 +211,15 @@ def retire_stale_idle(max_idle=60.0):
     return len(stale)
 
 
-def prewarm():
+def prewarm(channel='native'):
     """Start only the interpreter. Do not open Photoshop or reserve a slot."""
+    if channel not in ('native', 'view'):
+        raise ValueError('Invalid COM worker channel')
     with _lock:
-        if 'native' not in _idle:
+        if channel not in _idle:
             try:
-                _idle['native'] = _launch()
-                _idle_at['native'] = time.monotonic()
+                _idle[channel] = _launch()
+                _idle_at[channel] = time.monotonic()
             except OSError:
                 logging.warning('Photoshop COM worker prewarm unavailable')
 

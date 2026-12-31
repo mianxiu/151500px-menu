@@ -240,6 +240,7 @@ class Desktop:
         self.clipboard_mode = ""
         self.caps_tip_visible = False
         self.menu_context_requester=None
+        self.gradient_window_warmup=None
         self.pie_right_inset=None
         self.canvas_pie_right_inset=None
         self.menu_context_pending=None
@@ -2376,6 +2377,8 @@ class Desktop:
             except Exception:
                 pass
             self._native_config()
+            if menu_read and not clipboard_only and not panel.get('input_focused'):
+                self._warm_gradient_window(cached)
         logging.info('Menu shown: hwnd=%s foreground=%s target=%s', self.hwnd, self.gui.GetForegroundWindow(), hwnd)
         if hold:logging.info('Caps placement: cursor=%s centre=%s work=%s bounds=%s dpi=%s editor_right=%s',
                              cursor,self.preview_hint_anchor,work,bounds,round(scale*96),editor_right)
@@ -2508,6 +2511,15 @@ class Desktop:
         self._emit_menu_context_state(self.menu_epoch, 'reading', '正在重新读取 Photoshop 图层状态…', retryable=False)
         self.layer_wake.set()
         return True
+
+    def _warm_gradient_window(self, selection):
+        # The cached selection is only a hint for starting a hidden renderer.
+        # No descriptor, target, visibility or permission travels with it.
+        warm=getattr(self,'gradient_window_warmup',None)
+        if (warm and self.settings.get('gradient_direct_overlay') and
+                (selection.get('kind')=='shape-fill' or selection.get('gradient_invitation')=='style') and
+                len(selection.get('layer_ids',()))==1 and not selection.get('locked') and not selection.get('background')):
+            warm(self.menu_epoch,self.target)
 
     def _publish_menu_context(self):
         if not self.menu_context_pending:return
@@ -2822,6 +2834,8 @@ class Desktop:
                     pending['epoch']=self.menu_epoch;pending.pop('busy_wake',None)
                     self.menu_context_delivery['epoch']=self.menu_epoch
                 self.menu_layer_context=dict(value);self.color_editor_active=active
+                if phase=='basic' and panel.get('kind')=='layers':
+                    self._warm_gradient_window(value)
                 # A new MenuHost can still have the startup "no document"
                 # status when the first fresh selection arrives. Wake the
                 # regular status publisher once, without granting any actions

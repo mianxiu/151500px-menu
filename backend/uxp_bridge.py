@@ -148,7 +148,7 @@ def menu_gradient_view(transport, heartbeat, preview, target, paint):
             paint.get('mask_batch') or getattr(preview, 'effect_index', None) is not None or
             not (any((paint.get(k) or {}).get('kind') == 'gradient' for k in ('fill','stroke')) or
                  _menu_shape_view(caps,paint)) or
-            (not loaded_gradient_view(owner) and (caps.executor or ()) < (0,3,308))):
+            ((caps.executor or ()) < (0,3,308) and not loaded_gradient_view(owner))):
         return False
     from .gradient_editor import checked_view
     from .uxp_management import photoshop_process_ids
@@ -2015,7 +2015,6 @@ class UxpBridge(PhotoshopBridge):
             call=None
             try:
                 sync_view=False
-                pulse_view=False
                 extended_view=False
                 redraw_effect=False
                 native=None;command='shape.preview' if preview else 'shape.paint'
@@ -2023,14 +2022,12 @@ class UxpBridge(PhotoshopBridge):
                     heartbeat=read_heartbeat(self.transport.folder)
                     caps=UxpCapabilities.from_heartbeat(heartbeat)
                     extended_view=(caps.executor or ()) >= (0,3,308)
-                    has_filter=loaded_gradient_view(getattr(preview,'owner_hwnd',None))
-                    if gradient_view_candidate(heartbeat,preview,params) and (has_filter or extended_view):
+                    if gradient_view_candidate(heartbeat,preview,params) and (
+                            extended_view or loaded_gradient_view(getattr(preview,'owner_hwnd',None))):
                         sync_view=True
-                        pulse_view=not has_filter
                     if not sync_view and not _stability_run:
                         if menu_gradient_view(self.transport,heartbeat,preview,self._captured_target,params):
                             sync_view=True
-                            pulse_view=not has_filter
                     redraw_effect=(getattr(preview,'effect_index',None) is not None and not sync_view and
                                    caps.redraw_document and
                                    version(heartbeat.get('probe_version'))>=(0,3,271))
@@ -2067,10 +2064,9 @@ class UxpBridge(PhotoshopBridge):
                     native_contract['gradient_view_v1']=True
                     if extended_view:
                         native_contract['gradient_view_extended_v1']=True
-                    # Inline paint needs only the verified view and zoom pulse. Avoid
-                    # dispatching Filter Bridge Reply when the host loads the module
-                    # but cannot run its action. Choose before publishing any paint.
-                    if pulse_view or (extended_view and getattr(preview,'menu_gradient_view',False) is True):
+                        # A loaded .8li can still fail with a modal disk error.
+                        # Select the verified pulse before publishing the first
+                        # paint for both the dock and the inline editor.
                         native_contract['gradient_view_pulse_v1']=True
                     if getattr(preview,'menu_gradient_view',False) is True and _menu_shape_view(UxpCapabilities.from_heartbeat(heartbeat),params):
                         native_contract['shape_view_v1']=True

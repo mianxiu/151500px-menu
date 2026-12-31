@@ -690,6 +690,13 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                     throw std::runtime_error("Modal repaint fixture or mixed-DPI tolerance unavailable");
                 EnableWindow(canvas,FALSE);EnableWindow(workspace,FALSE);
                 GradientOwner owner;owner.hwnd=workspace;
+                owner.pid=GetCurrentProcessId();
+                if(owner.returningToWorkspace(workspace))throw std::runtime_error("Initial view blocked first drag");
+                owner.hidden=true;
+                if(!owner.returningToWorkspace(workspace))throw std::runtime_error("Hidden view lost focus refresh");
+                owner.hidden=false;
+                owner.previousForeground=workspace;
+                if(owner.returningToWorkspace(image))throw std::runtime_error("Child window counted as focus return");
                 if(!stable.current() || !owner.usable())throw std::runtime_error("Modal repaint invalidated unchanged gradient geometry");
                 SetWindowPos(image,nullptr,1,0,200,160,SWP_NOZORDER|SWP_NOACTIVATE);
                 if(stable.current())throw std::runtime_error("Moved canvas image retained a stale gradient projection");
@@ -3374,11 +3381,10 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                     LONG(std::ceil(pieCenter.x+std::max(19*scale,titleExtent.x*.5f))),LONG(std::ceil(pieCenter.y+19*scale))};
                 if(IsRectEmpty(&shapeEditor.channelBounds) || IsRectEmpty(&shapeEditor.bounds) ||
                    IntersectRect(&overlap,&sort,&shapeEditor.bounds) || IntersectRect(&overlap,&titleBox,&shapeEditor.bounds) ||
-                   (!IsRectEmpty(&dimensionToolRow) && (IntersectRect(&overlap,&dimensionToolRow,&shapeEditor.bounds) ||
-                    IntersectRect(&overlap,&dimensionToolRow,&titleBox) || IntersectRect(&overlap,&dimensionToolRow,&sort))) ||
+                   !IsRectEmpty(&dimensionToolRow) ||
                    (!IsRectEmpty(&channel) && (!EqualRect(&channel,&shapeEditor.channelBounds) ||
                     !IsRectEmpty(&paint) && paint.top!=shapeEditor.bounds.top)))
-                    throw std::runtime_error("Paint channel moved or overlapped sort/title/dimension after changing channel");
+                    throw std::runtime_error("Paint channel moved, overlapped sort/title or exposed canvas dimensions");
                 channel=shapeEditor.channelBounds;paint=shapeEditor.bounds;
             }
         }
@@ -3444,7 +3450,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
     if(!shapeAutoExpanded || shapeHoverMode!=0 || IsRectEmpty(&shapeEditor.bounds) || !IsRectEmpty(&shapeModeBounds) ||
        IsRectEmpty(&shapeEditor.channelBounds) || IsRectEmpty(&shapeEditor.strokeWidthBounds) ||
        IsRectEmpty(&shapeEditor.maskBounds) || IntersectRect(&panelOverlap,&shapeEditor.bounds,&shapeEditor.maskBounds) ||
-       (!IsRectEmpty(&dimensionToolRow) && IntersectRect(&panelOverlap,&dimensionToolRow,&shapeEditor.bounds)) ||
+       !IsRectEmpty(&dimensionToolRow) ||
        !EqualRect(&ordinarySelection,&holdRows[0]) || shapeEditor.draft!=switchDraft || testedMaskEvents.size()!=switchEvents)
         throw std::runtime_error("Default fill must show unified Figma paint panel beside ordinary actions with no edits");
     capsReady=individualSmartReady=true;
@@ -3461,16 +3467,14 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             const auto titleExtent=menuFont(MenuTextRole::Body)->CalcTextSizeA(menuFont(MenuTextRole::Body)->LegacySize,FLT_MAX,0,panelTitle());
             const RECT titleBox={LONG(std::floor(pieCenter.x-std::max(19*scale,titleExtent.x*.5f))),LONG(std::floor(pieCenter.y-40*scale)),
                 LONG(std::ceil(pieCenter.x+std::max(19*scale,titleExtent.x*.5f))),LONG(std::ceil(pieCenter.y+19*scale))};
-            if(IsRectEmpty(&paint) || IsRectEmpty(&mask) || IsRectEmpty(&button) || IsRectEmpty(&dimensionToolRow) ||
+            if(IsRectEmpty(&paint) || IsRectEmpty(&mask) || IsRectEmpty(&button) || !IsRectEmpty(&dimensionToolRow) ||
                mask.left!=paint.left || std::abs(mask.top-paint.bottom-quickGroupGap*scale)>1 ||
                button.right!=paint.right || button.top<mask.top || IntersectRect(&panelOverlap,&mask,&button) ||
-               IntersectRect(&panelOverlap,&paint,&titleBox) || IntersectRect(&panelOverlap,&dimensionToolRow,&paint) ||
-               IntersectRect(&panelOverlap,&dimensionToolRow,&titleBox) || IntersectRect(&panelOverlap,&dimensionToolRow,&holdRows[0]) ||
-               IntersectRect(&panelOverlap,&dimensionToolRow,&quickRows[0]) ||
+               IntersectRect(&panelOverlap,&paint,&titleBox) ||
                std::max(mask.bottom,button.bottom)>ImGui::GetMainViewport()->Pos.y+ImGui::GetMainViewport()->Size.y ||
                holdActionAt({(mask.left+mask.right)/2,(mask.top+mask.bottom)/2})!=100 ||
                holdActionAt({(button.left+button.right)/2,(button.top+button.bottom)/2})!=50)
-                throw std::runtime_error(std::string("Mask, Smart Object, Dimension or Title overlapped ")+(right?"right":"left")+
+                throw std::runtime_error(std::string("Unexpected canvas dimensions or overlapping layer controls on ")+(right?"right":"left")+
                     " panel at "+size+" / "+std::to_string(height));
         }
     }
@@ -4219,8 +4223,29 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
            offer.invitationHit({15,15},true,800)!=2)throw std::runtime_error("Gradient conversion requires a plus click");
         if(offer.invitationHit({15,90},false,900)!=-1 || offer.invitationHit({15,90},false,1080)!=0 ||
            offer.invitationHit({15,15},false,1090)!=-1 || offer.invitationHit({15,90},false,1100)!=-1 ||
-           offer.invitationHit({15,90},false,1279)!=-1 || offer.invitationHit({15,90},false,1280)!=0)
+           offer.invitationHit({15,90},false,1179)!=-1 || offer.invitationHit({15,90},false,1180)!=0)
             throw std::runtime_error("Left end of the gradient timeline was blocked by conversion");
+        const Json fillOffer={{"kind","gradient"},{"stops",Json::array({1,2})}};
+        const Json styleOffer={{"kind","gradient"},{"stops",Json::array({3,4})}};
+        for(const auto& type:{"style","split"}){
+            offer.setInvitation({{"invitation",type},{"style_paint",styleOffer}});
+            offer.offeredPaint=std::string(type)=="split"?fillOffer:Json();
+            offer.refreshBar=false;
+            offer.acceptInvitation(1);
+            if(offer.offeredPaint.at("stops")!=styleOffer.at("stops") ||
+               !offer.offeredPaint.at("opacity_stops").empty() || !offer.refreshBar || offer.ready())
+                throw std::runtime_error("Waiting gradient lost the accepted style");
+        }
+        offer.setInvitation({{"invitation","split"}});
+        offer.offeredPaint=fillOffer;
+        offer.acceptInvitation(1);
+        if(!offer.offeredPaint.is_null())throw std::runtime_error("Missing style exposed fill");
+        for(int route:{0,2}){
+            offer.setInvitation({{"invitation","convert"}});
+            offer.offeredPaint=fillOffer;
+            offer.acceptInvitation(route);
+            if(offer.offeredPaint!=fillOffer)throw std::runtime_error("Lost conversion source");
+        }
         shapeEditor.prepare(shapeFixture);
         shapeEditor.channel=1;shapeEditor.current()["width"]=0.;
         const auto originalFill=shapeEditor.draft.at("fill");
@@ -4770,8 +4795,24 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         for(bool dockRight:{false,true})for(int kind:{0,1,2,3,4}){
             shapePanelRight=dockRight;
             panelKind=kind;layerKind=2;numberFrame(ImGuiKey_None,false);
+            const auto checkDimensions=[&](){
+                if(kind!=1){
+                    if(!IsRectEmpty(&dimensionToolRow))throw std::runtime_error("Dimensions leaked outside the canvas menu");
+                    return;
+                }
+                const auto r=dimensionToolRow;
+                const POINT center={(r.left+r.right)/2,(r.top+r.bottom)/2};
+                if(IsRectEmpty(&r) || r.bottom>newTextToolRow.top || holdActionAt(center)!=dimensionToolAction)
+                    throw std::runtime_error("Canvas dimension row missing, overlapping or not selectable");
+                panelKind=2;
+                const auto staleHit=holdActionAt(center);
+                panelKind=kind;
+                if(staleHit==dimensionToolAction)throw std::runtime_error("Layer menu accepted a stale canvas hit");
+            };
+            checkDimensions();
             if(toolRow.right)throw std::runtime_error("Caps retained a search entry or a non-text split entry");
             layerKind=4;numberFrame(ImGuiKey_None,false);
+            checkDimensions();
             const bool textMenu=kind<3;
             if(bool(toolRow.right)!=textMenu || toolEnabled(1)!=textMenu)
                 throw std::runtime_error("Text tool eligibility depends on mouse panel instead of selected layer");
@@ -4784,7 +4825,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                    holdActionAt({(typeset.left+typeset.right)/2,(typeset.top+typeset.bottom)/2})!=71)
                     throw std::runtime_error("Typeset and adjacent selection lost their left/right positions or hit targets");
                 if(kind==1){
-                    for(const auto& row:{newTextToolRow,tableToolRow})
+                    for(const auto& row:{newTextToolRow,tableToolRow,dimensionToolRow})
                         if(IsRectEmpty(&row) || (dockRight?row.left!=typeset.left:row.right!=typeset.right))
                             throw std::runtime_error("Canvas text tools must follow the fill side together");
                 }

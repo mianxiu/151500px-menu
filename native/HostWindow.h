@@ -306,6 +306,7 @@ static std::optional<LRESULT> gradientWindowMessage(HWND hwnd,UINT msg,WPARAM wp
         if(route>=0 && gradientPointerWasOutside && !(GetAsyncKeyState(VK_RBUTTON)&0x8000) &&
                 (click || !(GetAsyncKeyState(VK_LBUTTON)&0x8000)) &&
                 SendMessageW(gradientAnchor,WM_APP+37,route,gradientLoadingEpoch)){
+            gradientPanel.acceptInvitation(route);
             gradientAwaitingPointer=false;
             frameDirty=true;
         }

@@ -30,6 +30,27 @@ BASE = {
 }
 
 class GradientEditorTests(unittest.TestCase):
+    def test_document_refresh_only_while_current_selection_waits_for_status(self):
+        from backend.main import pending_menu_document
+        from backend.wall_clock import wall_time_ms
+        process = object()
+        delivery = dict(epoch=7, accepted=True, request_id='first')
+        selection = dict(menu_request_id='first', layer_ids=[8], plugin_time_ms=wall_time_ms(time.time))
+        initial = dict(process=process, menu_document_host=None, visible=True, menu_epoch=7,
+                       menu_context_delivery=delivery, menu_layer_context=selection)
+        self.assertEqual(pending_menu_document(SimpleNamespace(**initial)), 7)
+        self.assertIsNone(pending_menu_document(None))
+        for change in (
+            dict(visible=False), dict(process=None), dict(menu_document_host=process),
+            dict(menu_epoch=8), dict(clipboard_epoch=7), dict(menu_layer_context=None),
+            dict(menu_context_delivery=dict(delivery, accepted=False)),
+            dict(menu_context_delivery=dict(delivery, request_id='second')),
+            dict(menu_layer_context=dict(selection, layer_ids=[])),
+            dict(menu_layer_context=dict(selection, plugin_time_ms=0)),
+        ):
+            with self.subTest(change=change):
+                self.assertIsNone(pending_menu_document(SimpleNamespace(**{**initial, **change})))
+
     def test_overlay_budget_matches_utf8_preview_and_commit(self):
         from backend.mask_preview import MaskPreview
         row=dict(source=0,mode='normal',opacity=100,enabled=True)
@@ -1742,10 +1763,12 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(editor.send.await_args.args[0]['view'])
         self.assertFalse(editor.resume_preview_after_view)
 
-    async def test_rotate_hover_refresh_stays_on_idle_canvas_and_stops_on_change(self):
-        for case, expected in [('idle', 2), ('edge', 0), ('foreign', 0), ('button', 0),
-                               ('release', 1), ('moving', 1), ('new_target', 1), ('closed', 1)]:
-            with self.subTest(case=case):
+    async def test_navigation_hover_refresh_stays_on_idle_canvas_and_stops_on_change(self):
+        from itertools import product
+        cases = [('idle', 2), ('edge', 0), ('foreign', 0), ('button', 0), ('wrong_key', 0),
+                 ('release', 1), ('moving', 1), ('new_target', 1), ('closed', 1)]
+        for tool, (case, expected) in product(('zoomTool', 'rotateTool'), cases):
+            with self.subTest(case=case, tool=tool):
                 gui = Mock()
                 gui.GetClassName.side_effect = {2:'PSViewC', 3:'Static'}.__getitem__
                 gui.GetParent.return_value = 2
@@ -1753,7 +1776,8 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 gui.ScreenToClient.side_effect = lambda h, pt: (pt[0]-20, pt[1]-10)
                 editor = GradientEditor(SimpleNamespace(desktop=SimpleNamespace(gui=gui)))
                 editor.hwnd, editor.owner, editor.phase, editor.target = 9, 1, 'editing', {}
-                editor.held_navigation = Mock(return_value='rotateTool')
+                other = 'rotateTool' if tool=='zoomTool' else 'zoomTool'
+                editor.held_navigation = Mock(return_value=other if case=='wrong_key' else tool)
                 api = Mock()
                 api.GetAsyncKeyState.side_effect = lambda key: 0x8000 if case=='button' and key==1 else 0
                 api.GetCursorPos.return_value = (100, 50)
@@ -1766,7 +1790,7 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     if case=='closed': editor.cancel_requested = True
                 with patch.dict(sys.modules, win32process=process, win32api=api, win32con=SimpleNamespace(WM_MOUSEMOVE=512)), \
                         patch('ctypes.windll',SimpleNamespace(user32=user),create=True), patch('asyncio.sleep', change):
-                    await editor.refresh_rotation_hover(editor.view_generation, editor.target)
+                    await editor.refresh_navigation_hover(editor.view_generation, editor.target, tool)
                 self.assertEqual([call.args for call in gui.PostMessage.call_args_list],
                                  [(2,512,0,(40<<16)|x) for x in [79,80][:expected]])
                 api.SetCursorPos.assert_not_called()
@@ -1784,18 +1808,26 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
             editor.held_navigation=Mock(side_effect=[held,after])
             editor.send=AsyncMock()
             editor.read_view=AsyncMock(return_value={'tool':held})
-            editor.refresh_rotation_hover=AsyncMock()
+            editor.refresh_navigation_hover=AsyncMock()
             preview=editor.preview=Mock()
             async def rollback():
                 editor.phase,editor.preview='editing',None
                 if changed:
                     editor.view_generation+=1
             editor.task=asyncio.create_task(rollback())
-            with patch('backend.gradient_editor.require_available'):
+            with patch('backend.gradient_editor.require_available'), \
+                    patch.object(asyncio.get_running_loop(), 'run_in_executor') as warm:
                 await editor.request_view({'serial':1,'refresh':True,'tracking':True})
+            if held:
+                from backend.com_worker import prewarm
+                warm.assert_called_once_with(None, prewarm, 'view')
+            else:
+                warm.assert_not_called()
             preview.cancel.assert_called_once_with()
-            self.assertEqual(editor.refresh_rotation_hover.await_count,
-                             int(not legacy and held==after=='rotateTool' and not changed))
+            if not legacy and held and held==after and not changed:
+                editor.refresh_navigation_hover.assert_awaited_once_with(editor.view_generation, editor.target, held)
+            else:
+                editor.refresh_navigation_hover.assert_not_awaited()
             if held and held==after and not changed:
                 editor.read_view.assert_awaited_once_with(navigation=(held,editor.view_generation))
             else:
@@ -2342,6 +2374,23 @@ class GradientWindowLifecycleTests(unittest.IsolatedAsyncioTestCase):
         bridge.transport.call.assert_not_called()
         self.assertEqual(editor.phase,'closed')
         self.assertIsNone(editor.preview)
+
+    def test_warm_hint_carries_only_epoch_and_owner_for_eligible_single_layer(self):
+        from backend.desktop import Desktop
+        hint=Mock()
+        desktop=SimpleNamespace(settings={'gradient_direct_overlay':True}, menu_epoch=7,
+                                target=11,gradient_window_warmup=hint)
+        shape=dict(kind='shape-fill',layer_ids=[2],document_id=3)
+        for sample in (shape,dict(shape,kind='pixel',gradient_invitation='style')):
+            Desktop._warm_gradient_window(desktop,sample)
+            hint.assert_called_once_with(7,11)
+            hint.reset_mock()
+        for extra in (dict(kind='pixel'),dict(locked=True),dict(background=True),
+                      dict(layer_ids=[]),dict(layer_ids=[2,3])):
+            Desktop._warm_gradient_window(desktop,{**shape,**extra})
+        desktop.settings['gradient_direct_overlay']=False
+        Desktop._warm_gradient_window(desktop,shape)
+        hint.assert_not_called()
 
     async def test_overlay_reuses_hidden_window_and_disposes_it_when_disabled(self):
         editor = GradientEditor(None)

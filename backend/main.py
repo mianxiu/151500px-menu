@@ -999,6 +999,10 @@ class Application(web.Application):
                         await asyncio.to_thread(desktop.hide_if_epoch,epoch,restore=False)
                 await asyncio.to_thread(desktop.clipboard_feedback,owner,message)
 
+        # A quick D+C or C+D can arrive while Photoshop is still reading
+        # the first key. Only that read can supply the second key's target.
+        primary=None
+        paired=None
         try:
             details=None
             target=None
@@ -1021,7 +1025,20 @@ class Application(web.Application):
                             {'cache_token':token,'command':command,'target':target},require_publication)
                         if native_style:native_style.copied(owner,details,target['session'])
             else:
+                pending=getattr(self,'_clipboard_primary',None)
+                if name in ('copyShapeFill','copyStyle') and pending is None and not self.operation_lock.locked():
+                    primary=asyncio.get_running_loop().create_future()
+                    self._clipboard_primary=(owner,scope_epoch,primary)
+                elif name=='copyFillStyle' and pending:
+                    if pending[:2]!=(owner,scope_epoch):
+                        raise TaskCancelled('剪贴板目标工作区已改变')
+                    paired=await asyncio.shield(pending[2])
+                    if not paired:
+                        raise TaskCancelled('首次复制未核验，未合并图层效果')
+                    await asyncio.to_thread(require_publication)
                 installed,session=await asyncio.to_thread(self.bridge.clipboard_protocol) if isinstance(self.bridge,UxpBridge) else ((0,0,0),None)
+                if paired and (installed<DIRECT_CLIPBOARD_VERSION or session!=paired['target']['session']):
+                    raise TaskCancelled('剪贴板会话已改变，未合并图层效果')
                 if installed<(0,3,147):
                     command={'copyShapeFill':'shape.copyFill','copyFillStyle':'shape.copyFillStyle'}.get(name,name)
                 else:
@@ -1037,7 +1054,7 @@ class Application(web.Application):
                         if installed>=DIRECT_CLIPBOARD_VERSION and copying:
                             if not isinstance(session,str) or not session:raise TaskCancelled('剪贴板会话不可用')
                             details=await asyncio.to_thread(self.bridge.copy_clipboard,session,
-                                {'direct':direct_copy[name]},before_publish=require_publication,action_name=name)
+                                paired or {'direct':direct_copy[name]},before_publish=require_publication,action_name=name)
                         elif installed>=SMART_CLIPBOARD_VERSION:
                             if not isinstance(session,str) or not session:raise TaskCancelled('剪贴板会话不可用')
                             if copying:
@@ -1066,7 +1083,7 @@ class Application(web.Application):
                     empty_messages={
                         'copyShapeFill':'请单选文字、形状或填充图层',
                         'copyStyle':'当前图层没有可复制的图层样式',
-                        'copyFillStyle':'当前图层缺少可一起复制的形状填充或图层样式',
+                        'copyFillStyle':'请单选带图层效果的文字、形状或填充图层',
                     }
                     await finish(empty_messages.get(name,'当前没有可复制的外观或样式') if copying else
                                  '当前图层不支持最近复制的内容，或图层已锁定')
@@ -1096,7 +1113,8 @@ class Application(web.Application):
                 message='已取消剪贴板操作' if cancelled else (
                     '已'+PAINT_CLIPBOARD[command]['label'] if command in PAINT_CLIPBOARD else messages[command])
                 if not cancelled and details.get('text_format') is True:
-                    message='已复制文字样式' if copying else f"已粘贴文字样式到 {details['count']} 个图层"
+                    label='文字样式和图层效果' if details.get('text_effects') is True else '文字样式'
+                    message=f'已复制{label}' if copying else f"已粘贴{label}到 {details['count']} 个图层"
                 await finish(message,close=not cancelled or choice is not None,
                              layer_context=layer_context)
             else:
@@ -1109,11 +1127,19 @@ class Application(web.Application):
                     '已'+PAINT_CLIPBOARD[command]['label'] if command in PAINT_CLIPBOARD else messages[command])
                 await finish(message,after_legacy=True)
             logging.info('Clipboard %s result delivered in %.1fms',command,(time.perf_counter()-started)*1000)
+            if primary and details and details.get('executed') and details.get('verified') and not details.get('cancelled'):
+                token=details.get('pair_token')
+                if isinstance(token,str) and token.startswith(session+':clipboard:') and len(token)<=128:
+                    paired={'command':'shape.copyFillStyle','target':details['target'],'cache_token':token}
         except TaskCancelled as error:
             await finish(str(error),close=choice is not None)
         except Exception as error:
             await finish(str(error),close=choice is not None)
             raise
+        finally:
+            if primary:
+                self._clipboard_primary=None
+                primary.set_result(paired)
 
     def schedule_restore_tab_chrome(self, reason='auto', delay=0.22):
         if (self.closing or self.updating or self.stability.active or self.photoshop_launcher.active
@@ -1836,6 +1862,22 @@ def _port_in_use(port):
         return False
 
 
+def pending_menu_document(desktop):
+    """A fresh selection can outlive a cached no-document status after Open."""
+    if not desktop or not desktop.visible or desktop.process is desktop.menu_document_host:
+        return None
+    from .layer_context import fresh
+    epoch=desktop.menu_epoch
+    delivery=desktop.menu_context_delivery
+    selection=desktop.menu_layer_context or {}
+    if (desktop.process and delivery.get('epoch')==epoch and delivery.get('accepted') is True
+            and delivery.get('request_id') and delivery['request_id']==selection.get('menu_request_id')
+            and selection.get('layer_ids') and fresh(selection)
+            and getattr(desktop,'clipboard_epoch',None)!=epoch):
+        return epoch
+    return None
+
+
 async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_control=False):
     if _port_in_use(port):
         await reuse(port, headless)
@@ -2005,13 +2047,24 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
         started_at = _time.monotonic()
         startup_trimmed = False
         was_idle = False
+        refresh_epoch = None
+        refresh_attempts = 0
         while not app.stop_event.is_set():
             app.status_wake.clear()
             if app.preferences.data.get("enabled", True):
                 try:await app.sync_uxp_auto()
                 except Exception:logging.exception('UXP follow update check failed')
             try:
-                status=await app.dispatch("status", {})
+                # The layer reader wakes us after the basic packet. A normal
+                # cached status can still say "no document" for the previous
+                # workspace. Refresh through the usual bridge and never derive
+                # permission to edit from the selection or a cached title.
+                epoch=pending_menu_document(app.desktop)
+                if epoch!=refresh_epoch:
+                    refresh_epoch,refresh_attempts=epoch,0
+                refresh=epoch is not None and refresh_attempts<4
+                if refresh:refresh_attempts+=1
+                status=await app.dispatch("status", {"refresh":True} if refresh else {})
                 await app.broadcast({"type": "status", "data": status})
                 try:await app.auto_maintain(status)
                 except Exception:logging.exception('Auto maintenance check failed')
@@ -2041,7 +2094,13 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             was_idle = bool(idle)
             try:
                 checking = app.extension_recovery.incident and not app.extension_recovery.attempted
-                await asyncio.wait_for(app.status_wake.wait(),15 if idle and not checking else 3)
+                delay=15 if idle and not checking else 3
+                # Document metadata is published separately by UXP. Allow a
+                # short, bounded catch-up while this exact menu is still open.
+                if (refresh_epoch is not None and 0<refresh_attempts<4 and
+                        pending_menu_document(desktop)==refresh_epoch):
+                    delay=.12 * 2**(refresh_attempts-1)
+                await asyncio.wait_for(app.status_wake.wait(),delay)
             except asyncio.TimeoutError:
                 pass
     status_task = filter_task = None
@@ -2053,6 +2112,20 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             app.application_updates.on_checked = app.tray.set_update_version
             app.desktop.on_tray_warning = app.tray.set_warning
             app.desktop.status_changed=lambda:loop.call_soon_threadsafe(app.status_wake.set)
+            def warm_gradient_window(epoch,owner):
+                desktop=app.desktop
+                if (not desktop or not desktop.visible or not owner or app.stop_event.is_set()
+                        or (desktop.menu_epoch,desktop.target)!=(epoch,owner)
+                        or getattr(desktop,'clipboard_epoch',None)==epoch):
+                    return
+                try:
+                    if not getattr(app,'gradient_editor',None):
+                        from .gradient_editor import GradientEditor
+                        app.gradient_editor=GradientEditor(app)
+                    app.gradient_editor.prewarm(desktop,owner)
+                except Exception:
+                    logging.warning('Gradient warmup skipped',exc_info=True)
+            app.desktop.gradient_window_warmup=lambda epoch,owner:loop.call_soon_threadsafe(warm_gradient_window,epoch,owner)
             pending=getattr(getattr(app.bridge,'transport',None),'pending',None)
             app.desktop.overlay_can_idle=lambda:not (app.bridge.busy or app.operation_lock.locked() or
                 app.stability.active or app.photoshop_launcher.active or app.updating or
@@ -2191,11 +2264,19 @@ def cli():
     if args.wait_pid > 0 and args.wait_pid != os.getpid():
         from .clean_restart import wait_for_pid_exit
         wait_for_pid_exit(args.wait_pid, timeout=6.0)
-    runtime = args.data_dir.resolve() if args.data_dir else runtime_dir()
-    runtime.mkdir(parents=True, exist_ok=True)
-    handler = logging.handlers.RotatingFileHandler(runtime / "service.log", maxBytes=1024*1024, backupCount=3, encoding="utf-8")
-    logging.basicConfig(handlers=[handler], level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
+        runtime = args.data_dir.resolve() if args.data_dir else runtime_dir()
+        try:
+            runtime.mkdir(parents=True, exist_ok=True)
+            handler = logging.handlers.RotatingFileHandler(runtime / "service.log", maxBytes=1024*1024, backupCount=3, encoding="utf-8")
+        except PermissionError as exc:
+            # Keep the original profile and its pending requests. A fallback
+            # directory would look like a fresh install and retry setup.
+            raise RuntimeError(
+                f"无法写入后台数据目录或日志文件：{exc.filename or runtime}。\n"
+                "请从当前用户的安装目录以普通权限打开后台，并确认数据目录可写。"
+            ) from exc
+        logging.basicConfig(handlers=[handler], level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
         restart = asyncio.run(run(args.port, args.headless, args.no_desktop, runtime, args.open_control))
         if restart:
             command = [sys.executable]

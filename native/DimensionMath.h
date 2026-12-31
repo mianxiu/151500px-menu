@@ -36,6 +36,28 @@ struct Vec2 {
     Vec2 perp() const { return {-y, x}; }
 };
 
+// Hit-test in screen pixels after zoom and perspective. The selected item's
+// handles are painted over the label. Only the pencil is painted above them.
+template<class Point>
+inline int selectedHitPart(Point mouse, Point p1, Point p2, Point diamond,
+                           double scale, bool onPencil, bool onLabel) {
+    if (onPencil) return 6;
+    int part = onLabel ? 5 : 0;
+    double nearest = 1e30;
+    const auto consider = [&](Point point, int candidate, double radius) {
+        const double dx = mouse.x - point.x, dy = mouse.y - point.y;
+        const double d2 = dx*dx + dy*dy;
+        if (d2 <= radius*radius && d2 < nearest) {
+            nearest = d2;
+            part = candidate;
+        }
+    };
+    consider(diamond, 4, 13*scale);
+    consider(p1, 1, 11*scale);
+    consider(p2, 2, 11*scale);
+    return part;
+}
+
 enum class Projection { OrthoAxes = 0, PerspectiveBox = 1, Cylinder = 2 };
 enum class Unit { mm = 0, cm = 1, m = 2, px = 3, inch = 4 };
 enum class ArrowStyle { SolidArrow = 0, OpenArrow = 1, Tick = 2, Slash = 3, Dot = 4, Diamond = 5, OpenDot = 6 };
@@ -1506,26 +1528,47 @@ struct DocumentModel {
     bool groupNameUserEdited = false;
     bool compactLabels = false;
 
-    // Shift the source and destination of the perspective transform together.
-    // Moving only the inputs would change the projected dimensions and angles.
-    bool translateGroup(Vec2 delta) {
-        const auto valid=[](Vec2 p){return std::abs(p.x)<=1e6 && std::abs(p.y)<=1e6;};
-        if(!valid(delta))return false;
-        for(const auto& it:items)if(!valid(it.p1+delta) || !valid(it.p2+delta))return false;
-        for(const auto& rig:rigs){
-            if(!valid(rig.origin+delta))return false;
-            for(auto v:rig.axisEnd)if(!valid(v+delta))return false;
-            for(auto v:rig.corner)if(!valid(v+delta))return false;
+    // rigId 0 denotes independent measurements, not one shared rig.
+    struct MoveBlock {
+        int rigId = 0, itemIndex = -1;
+        bool contains(const Item& it, int index) const {
+            return rigId > 0 ? it.rigId == rigId : it.rigId == 0 && itemIndex == index;
         }
-        if(perspective.enabled){
-            auto next=perspective;
-            next.origin=next.origin+delta;
-            for(auto& v:next.corners)v=v+delta;
-            if(!next.solve())return false;
-            perspective=next;
+    };
+    MoveBlock moveBlock(int selected, bool editingRig) const {
+        if (!editingRig && selected >= 0 && selected < int(items.size()))
+            return {items[selected].rigId, selected};
+        if (!rigs.empty() && activeRigId > 0) return {activeRigId};
+        return items.empty() ? MoveBlock{} : MoveBlock{items.front().rigId, 0};
+    }
+
+    // Translate in model space. The perspective belongs to every block and must
+    // remain fixed, otherwise moving one object displaces its neighbours.
+    bool translateBlock(MoveBlock block, Vec2 delta) {
+        Rig* rig = block.rigId > 0 ? findRig(block.rigId) : nullptr;
+        if (block.rigId > 0 && !rig) return false;
+        const auto valid=[&](Vec2 p){
+            p = p + delta;
+            return std::abs(p.x)<=1e6 && std::abs(p.y)<=1e6 && perspective.covers(p);
+        };
+        if (rig) {
+            if (!valid(rig->origin)) return false;
+            for (auto v : rig->axisEnd) if (!valid(v)) return false;
+            for (auto v : rig->corner) if (!valid(v)) return false;
         }
-        for(auto& rig:rigs)rig.translate(delta);
-        for(auto& it:items){it.p1=it.p1+delta;it.p2=it.p2+delta;}
+        bool matched = false;
+        for (int i=0;i<int(items.size());++i) {
+            const auto& it = items[i];
+            if (!block.contains(it,i)) continue;
+            if (!valid(it.p1) || !valid(it.p2)) return false;
+            matched = true;
+        }
+        if (!rig && !matched) return false;
+        if (rig) rig->translate(delta);
+        for (int i=0;i<int(items.size());++i) {
+            auto& it = items[i];
+            if (block.contains(it,i)) { it.p1=it.p1+delta; it.p2=it.p2+delta; }
+        }
         return true;
     }
 

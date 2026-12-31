@@ -136,6 +136,21 @@ class WorkerTests(unittest.TestCase):
         diag.failed(PermissionError())
         self.assertEqual(diag.phase,'disk')
 
+    def test_view_prewarm_is_unbound_and_separate_from_native(self):
+        from backend.com_worker import prewarm
+        with patch('backend.process_integrity.photoshop_identity') as identity:
+            prewarm('view')
+            prewarm('view')
+            identity.assert_not_called()
+        self.assertEqual(self.launch.call_count,1)
+        prewarm()
+        self.assertEqual(self.launch.call_count,2)
+        call=ComCall.isolated('view',17)
+        pid=call.worker.child.pid
+        self.assertEqual(call.submit(lambda host:host.DoJavaScript('ok')).result(3),str(pid)+'ok')
+        self.assertEqual(self.launch.call_count,2)
+        self.assertEqual(retire_stale_idle(0.0),2)
+
     def test_retire_stale_idle_reaps_only_expired_workers(self):
         call=ComCall.isolated('native',17)
         child=call.worker.child

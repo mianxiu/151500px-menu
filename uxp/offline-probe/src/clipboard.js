@@ -48,8 +48,10 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
     const copying=mode==='copy';
     if(!layers.length || copying && layers.length!==1)return {target,commands:[]};
     const k=ps.constants.LayerKind;
-    // Direct D shares the fill shortcut with text. Direct C always reads layer effects.
-    const textSource=copying&&(!directCopy||directCopy==='shape.copyFill')&&textTools&&k.TEXT!==undefined&&layers[0].kind===k.TEXT;
+    // D and D+C share the fill shortcut with text. C alone still copies
+    // native effects, including when the destination will not be text.
+    const textSource=copying&&(!directCopy||directCopy==='shape.copyFill'||directCopy==='shape.copyFillStyle')&&
+      textTools&&k.TEXT!==undefined&&layers[0].kind===k.TEXT;
     if(textSource)return {target,commands:[directCopy||'copyStyle'],kind:k.TEXT,history:clipboardHistory(doc),textSource:true};
     if(!copying&&textFormat){
       const ids=layers.map(layer=>layer.id);
@@ -210,14 +212,27 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
       }
     }
     const fixed={...request,target,command};
+    // Reuse the one-shot chooser guard when the next key was already
+    // pressed during this direct copy. Store identity only for text.
+    function pairToken(){
+      if(keys!=='direct' || history===null || command==='shape.copyFillStyle' ||
+          !textTools || ps.constants.LayerKind.TEXT===undefined || kind!==ps.constants.LayerKind.TEXT)return {};
+      const token=session+':clipboard:'+String(++clipboardSerial);
+      clipboardChoice={token,target,history,kind,textSource:true,commands:['shape.copyFillStyle'],until:Date.now()+6000};
+      return {pair_token:token};
+    }
     let result;
     if(source.textSource){
+      if(source.token)checkSource();
       const format=await textTools.copyFormat(fixed,checkSource);
       checkSource();
+      if(!format && source.token)throw Error('文字图层没有可合并的图层效果');
+      if(!format)return {target,commands:[],last_paste_command:lastPasteCommand};
       caps.clearStyle?.();
       textFormat=format;
       lastPasteCommand='text.format';
-      return {target,executed:true,command,verified:true,count:1,text_format:true,last_paste_command:lastPasteCommand};
+      return {target,executed:true,command,verified:true,count:1,text_format:true,
+        ...(format.effects?{text_effects:true}:{}),...pairToken(),last_paste_command:lastPasteCommand};
     }
     if(paint)result=await paintClipboard.copyPrepared(fixed,paint,checkSource);
     else if(command==='copyStyle' && history!==null){
@@ -231,7 +246,8 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
     rememberClipboardCopy(command,result);
     const timing=clock?{copy_timing:{route:paint?'cached':'fixed-read',checks:guardCount,
       guard_ms:Math.max(0,Math.round(guardMs)),total_ms:Math.max(0,Math.round(clock()-started))}}:{};
-    return {target,executed:true,command,last_paste_command:lastPasteCommand,...result,...timing};
+    return {target,executed:true,command,last_paste_command:lastPasteCommand,...result,...timing,
+      ...(result.verified && !result.cancelled?pairToken():{})};
   }
   function clearChoice() { clipboardChoice=null; }
   function pasteTextFormat(request) {

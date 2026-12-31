@@ -85,7 +85,6 @@ static void contextItems() {
         for (int i=2;i<4;++i) if (ImGui::MenuItem(rowLabel(i),nullptr,false,rowEnabled(i))) send(rowAction(i));
         ImGui::EndMenu();
     }
-    if (panelKind==2 && canExecute() && ImGui::MenuItem("尺寸标注…")) {pinned=true;pieReady=false;menuTools.open("dimension");}
     if (panelKind==2 && canExecute() && ImGui::MenuItem("混合与阵列…")) {pinned=true;pieReady=false;menuTools.open("arrange");}
     if (panelKind==2 && capsReady && layerAware && layerCount==1 && !layerBackground &&
         ImGui::MenuItem("编辑叠加渐变…",nullptr,false,capsEnabled(2))) send("gradient.effect.open");
@@ -649,31 +648,6 @@ static void drawToolBar() {
     const float h=menuControlHeight*scale;
     auto* draw=ImGui::GetWindowDrawList();POINT cursor{};GetCursorPos(&cursor);
     const auto winPos=ImGui::GetWindowPos(),winSize=ImGui::GetWindowSize();
-    const auto heading=menuFont(MenuTextRole::Body)->CalcTextSizeA(menuFont(MenuTextRole::Body)->LegacySize,FLT_MAX,0,panelTitle());
-    const RECT centreRect={LONG(std::floor(pieCenter.x-std::max(19*scale,heading.x*.5f))),LONG(std::floor(pieCenter.y-40*scale)),
-        LONG(std::ceil(pieCenter.x+std::max(19*scale,heading.x*.5f))),LONG(std::ceil(pieCenter.y+19*scale))};
-    auto rectClear=[&](const RECT& candidate,float pad){
-        if(candidate.left<winPos.x+4*scale || candidate.top<winPos.y+4*scale ||
-           candidate.right>winPos.x+winSize.x-4*scale || candidate.bottom>winPos.y+winSize.y-4*scale)return false;
-        const ImVec4 box={float(candidate.left),float(candidate.top),float(candidate.right),float(candidate.bottom)};
-        if(tipOverlaps(box,centreRect,pad))return false;
-        for(int i=0;i<4;++i)if(rowVisible(i) && tipOverlaps(box,holdRows[i],pad))return false;
-        for(const auto& r:capsRows)if(tipOverlaps(box,r,pad))return false;
-        for(const auto& r:quickRows)if(tipOverlaps(box,r,pad))return false;
-        if(shapeToolsVisible()){
-            const int cnt=int(shapeToolRows.size())-(shapeStyleReady?0:1);
-            const float cell=figmaDisplayIconWidth*scale,sh=figmaDisplayWidgetHeight*scale;
-            const float sx=pieCenter.x+menuQuickGroupOffset*scale,sy=pieCenter.y+(quickGroupY(false)-quickGroupGap)*scale-sh;
-            const RECT shapeBar={LONG(sx),LONG(sy),LONG(sx+cell*cnt),LONG(sy+sh)};
-            if(tipOverlaps(box,shapeBar,pad))return false;
-        }
-        if(tipOverlaps(box,shapeEditor.bounds,pad) || tipOverlaps(box,shapeEditor.maskBounds,pad) ||
-           tipOverlaps(box,shapeModeBounds,pad) || tipOverlaps(box,shapeEditor.channelBounds,pad) ||
-           tipOverlaps(box,gradientPasteBounds,pad))return false;
-        if(tipOverlaps(box,toolRow,pad) || tipOverlaps(box,tableToolRow,pad) || tipOverlaps(box,newTextToolRow,pad) ||
-           tipOverlaps(box,gradientMapToolRow,pad) || tipOverlaps(box,gradientStyleGroup,pad))return false;
-        return true;
-    };
     // Keep the editing stack on the fill side, opposite adjacent selection.
     const bool onRight=holdRows[0].right<pieCenter.x;
     const auto measureRow=[&](const char* label,int icon,const char* headingText=nullptr){
@@ -735,40 +709,6 @@ static void drawToolBar() {
         row(tableToolRow,"表格","##canvas-table-tool",[]{menuTools.open("table");},top,canExecute(),86);
         row(newTextToolRow,"新建文字","##canvas-new-text",[]{menuTools.open("new-text");},top-step,canExecute(),0);
         row(dimensionToolRow,"尺寸标注","##canvas-dimension-tool",[]{menuTools.open("dimension");},top-2*step,canExecute(),128);
-    }else if(panelKind==2 && layerAware){
-        const LONG step=LONG(std::ceil(h+menuCompactGap*scale));
-        const LONG dimW=measureRow("尺寸标注",128);
-        const LONG dimH=LONG(std::lround(h));
-        const LONG fillAnchor=LONG(std::lround(pieCenter.x+(onRight?menuQuickGroupOffset:-menuQuickGroupOffset)*scale));
-        const LONG fillLeft=onRight?fillAnchor:fillAnchor-dimW;
-        LONG defaultTop=holdRows[0].top;
-        if(!IsRectEmpty(&toolRow) || !IsRectEmpty(&gradientMapToolRow))defaultTop-=step;
-        if(!IsRectEmpty(&gradientStyleGroup))defaultTop=gradientStyleGroup.top-step;
-        const LONG quickLeft=LONG(std::lround(pieCenter.x+menuQuickGroupOffset*scale));
-        const LONG oppAnchor=LONG(std::lround(pieCenter.x+(onRight?-menuQuickGroupOffset:menuQuickGroupOffset)*scale));
-        const LONG oppLeft=onRight?oppAnchor-dimW:oppAnchor;
-        std::vector<POINT> candidates;
-        const bool shapeOccupying=!IsRectEmpty(&shapeEditor.bounds) || !IsRectEmpty(&shapeModeBounds) ||
-            !IsRectEmpty(&shapeEditor.channelBounds) || !IsRectEmpty(&gradientPasteBounds);
-        if(!shapeOccupying)candidates.push_back({fillLeft,defaultTop});
-        if(!IsRectEmpty(&quickRows[0]))
-            candidates.push_back({quickLeft,quickRows[0].top-LONG(std::ceil(menuCompactGap*scale))-dimH});
-        if(!IsRectEmpty(&holdRows[0])){
-            candidates.push_back({oppLeft,holdRows[0].top-step});
-            candidates.push_back({oppLeft,holdRows[0].bottom+LONG(std::ceil(menuCompactGap*scale))});
-        }
-        if(!IsRectEmpty(&shapeEditor.bounds))
-            candidates.push_back({shapeEditor.bounds.left,shapeEditor.bounds.top-step});
-        if(shapeOccupying)candidates.push_back({fillLeft,defaultTop});
-        const float clearance=std::max(1.f,menuCompactGap*scale-.5f);
-        for(const auto& pt:candidates){
-            const RECT cand={pt.x,pt.y,pt.x+dimW,pt.y+dimH};
-            if(rectClear(cand,clearance)){
-                drawRowAt(dimensionToolRow,"尺寸标注","##layers-dimension-tool",[]{menuTools.open("dimension");},
-                    pt.x,pt.y,dimW,canExecute(),128);
-                break;
-            }
-        }
     }
 }
 static void drawPie() {

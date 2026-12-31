@@ -368,10 +368,23 @@ struct GradientPanel {
     std::array<RECT,10> styleRowBounds{};
     ULONGLONG invitationSince=0;
     int pendingInvitation=-1;
+    static constexpr ULONGLONG invitationDwellMs=80;
     void setInvitation(const Json& event){
         invitation=event.value("invitation","");
         offeredStyle=event.value("style_paint",Json());
         invitationBounds=plusBounds={};pendingInvitation=-1;
+    }
+    // The owner has accepted this exact row. Keep its swatch read-only
+    // until open() replaces it with a verified draft and revision.
+    void acceptInvitation(int route){
+        if(route==1){
+            offeredPaint=std::move(offeredStyle);
+            if(offeredPaint.is_object() && !offeredPaint.contains("opacity_stops"))
+                offeredPaint["opacity_stops"]=Json::array();
+            refreshBar=true;
+            ++paintRevision;
+        }
+        pendingInvitation=-1;
     }
     // Return 0 for fill, 1 for style, 2 for an explicit conversion click.
     int invitationHit(POINT p,bool click,ULONGLONG now){
@@ -389,7 +402,7 @@ struct GradientPanel {
         }
         if(invitation=="split" || invitation=="convert"){
             if(route!=pendingInvitation){pendingInvitation=route;invitationSince=now;}
-            if(now-invitationSince<180)return -1;
+            if(now-invitationSince<invitationDwellMs)return -1;
         }
         return route;
     }

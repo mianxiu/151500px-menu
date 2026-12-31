@@ -37,6 +37,47 @@ class SmartClipboardMenuTests(unittest.IsolatedAsyncioTestCase):
     async def run_action(self,name='copyStyle',**args):
         return await Application.clipboard_action(self.app,name,{'menu_epoch':7,**args})
 
+    async def test_fast_second_key_waits_for_first_verified_source(self):
+        import threading
+        self.bridge.clipboard_protocol.return_value=((0,3,361),'s')
+        for name in ('copyShapeFill','copyStyle'):
+            for outcome in ('ok','changed','missing','failed'):
+                self.desktop.menu_epoch=7
+                loop=asyncio.get_running_loop()
+                entered=asyncio.Event()
+                ready=threading.Event()
+                calls=[]
+                def copy(session, selection, before_publish, action_name):
+                    before_publish()
+                    calls.append(selection)
+                    if len(calls)==1:
+                        loop.call_soon_threadsafe(entered.set)
+                        if not ready.wait(3):raise AssertionError('primary did not resume')
+                        if outcome=='failed':raise RuntimeError('missing receipt')
+                        return dict(executed=True,verified=True,target=TARGET,count=1,command=selection['direct'],
+                                    pair_token='s:clipboard:1' if outcome!='missing' else None)
+                    return dict(executed=True,verified=True,target=TARGET,count=1,
+                                command='shape.copyFillStyle',text_format=True,text_effects=True)
+                self.bridge.copy_clipboard.side_effect=copy
+                one=asyncio.create_task(self.run_action(name))
+                await asyncio.wait_for(entered.wait(),2)
+                two=asyncio.create_task(self.run_action('copyFillStyle'))
+                try:
+                    await asyncio.sleep(.025)
+                    if outcome=='changed':self.desktop.menu_epoch+=1
+                finally:
+                    ready.set()
+                if outcome=='failed':
+                    with self.assertRaisesRegex(RuntimeError,'missing receipt'):await one
+                else:await one
+                await two
+                if outcome=='ok':
+                    self.assertEqual(calls[1:],[dict(target=TARGET,command='shape.copyFillStyle',cache_token='s:clipboard:1')])
+                    self.desktop.clipboard_feedback.assert_called_with(12,'已复制文字样式和图层效果')
+                else:self.assertEqual(len(calls),1)
+                self.assertIsNone(getattr(self.app,'_clipboard_primary',None))
+                self.assertFalse(self.app.operation_lock.locked())
+
     async def test_direct_copy_closes_only_after_read_result(self):
         def copy(session, before_publish):
             self.assertTrue(self.app.operation_lock.locked())

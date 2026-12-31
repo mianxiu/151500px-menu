@@ -38,7 +38,7 @@ static int holdActionAt(POINT point) {
     }
     if(panelKind==1 && canExecute() && PtInRect(&newTextToolRow,point))return 103;
     if(panelKind==1 && canExecute() && PtInRect(&tableToolRow,point))return tableToolAction;
-    if((panelKind==1 || (panelKind==2 && layerAware)) && canExecute() && PtInRect(&dimensionToolRow,point))return dimensionToolAction;
+    if(panelKind==1 && canExecute() && PtInRect(&dimensionToolRow,point))return dimensionToolAction;
     if(toolEnabled(1) && PtInRect(&toolRow,point))return 71;
     if(gradientStyleTarget() && PtInRect(&gradientStyleRow,point))return gradientStyleToolAction;
     if(!gradientLaunching && gradientMapMenuTarget() && PtInRect(&gradientMapToolRow,point))return gradientMapToolAction;

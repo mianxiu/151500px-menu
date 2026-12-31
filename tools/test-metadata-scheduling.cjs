@@ -11,7 +11,7 @@ async function host(initialCommand=false,registration='ready',cssWidth=null){
   const labels={isolationID:()=>undefined,isShapeTool:command=>command==='tool.rectangle',selectionContextFresh:async checkpoint=>{if(checkpoint)await checkpoint();c.selection++;if(c.onSelection)c.onSelection();return snapshot();},
     interfacePreferences:async()=>{c.preferences++;if(c.block)await new Promise(resolve=>{release=resolve;});return {ui_theme:'light-gray',ui_font_size:'large',ui_preferences_complete:true,ui_preferences_time_ms:c.now};},
     capture:async()=>{c.captures++;return snapshot();},setLabel:async()=>({verified:true,selection_context:null}),documentTarget:()=>({document_ids:[1]}),paintClipboardAvailable:()=>false};
-  const app={get documents(){c.documents++;if(c.onDocuments)c.onDocuments();return [{title:'original'}];},activeDocument:{title:'original'}};
+  const app={get documents(){c.documents++;if(c.onDocuments)c.onDocuments();return c.empty?[]:[{title:'original'}];},activeDocument:{title:'original'}};
   function command(id){files.set('probe-request.json',JSON.stringify({token:'token',id,operation:'capture',expires_at_ms:c.now+9000}));}
   if(initialCommand)command('initial');
   c.cssWidth=cssWidth;c.cssNodes=[];
@@ -75,6 +75,27 @@ async function host(initialCommand=false,registration='ready',cssWidth=null){
   }
   assert.equal(h.c.cssNodes.length,2,'Theme observer recreated hidden DOM nodes');
   h.c.cssWidth='invalid';h.c.now+=6000;await h.pulse();await settle();assert.equal(h.heartbeat().ui_theme,'dark');
+  // The first selection can precede the next 5 s document observation.
+  // With or without open notifications, basic actions must still go first.
+  for(const notify of [true,false]){
+    h=await host(true,notify?'ready':'throw');
+    h.c.empty=true;h.c.now+=100;await h.poll();
+    assert.equal(h.heartbeat().document_name,null);
+    const previous=h.c.documents;
+    h.c.empty=false;h.c.now+=150;
+    if(notify)h.c.notify('open',{});
+    h.menu();await h.poll();
+    assert.equal(JSON.parse(h.files.get('menu-context-result.json')).menu_phase,'completed');
+    assert.equal(h.c.documents,previous,'No host metadata read before the menu result');
+    h.c.now+=50;await h.poll();
+    assert.equal(h.heartbeat().document_name,'original');
+    assert.equal(h.c.documents,previous+1);
+    h.c.now+=50;await h.poll();assert.equal(h.c.documents,previous+1);
+    if(notify){
+      h.c.empty=true;h.c.notify('close',{});h.c.now+=50;await h.poll();
+      assert.equal(h.heartbeat().document_name,null);
+    }
+  }
   // A due metadata refresh must not precede either command or basic menu read.
   for(const kind of ['command','menu']){
     h=await host();h.c.now+=6000;const before={...h.c};

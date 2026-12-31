@@ -180,7 +180,15 @@ struct MenuToolsPanel {
     } dimensionEllipse;
     bool dimensionDragPending=false;
     DimensionMath::Vec2 dimensionGroupDelta{};
-    std::array<RECT,15> dimensionQA{};
+    DimensionMath::DocumentModel::MoveBlock dimensionMovingBlock{};
+    void finishDimensionMove(bool commit){
+        if(!dimensionDragPending && dimensionLastFrame){
+            if(commit && dimensionGroupDelta.lengthSq()>1e-12)dimensionPanelChanged();
+            else{dimensionModel=std::move(*dimensionLastFrame);dimensionLastFrame.reset();}
+        }
+        dimensionDragPending=false;dimensionDragKind=0;
+    }
+    std::array<RECT,26> dimensionQA{}; // Read-only geometry for guest mouse tests, slot 15 reserved for the menu.
     void dimensionButtonBounds(int slot){
         const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
         if(ImGui::IsItemVisible() && !(ImGui::GetItemFlags() & ImGuiItemFlags_Disabled))
@@ -1576,8 +1584,7 @@ struct MenuToolsPanel {
                 }else if(standaloneDimension && dimensionEllipse.active){
                     dimensionEllipse={};ImGui::ClearActiveID();
                 }else if(standaloneDimension && dimensionDragKind==9){
-                    if(!dimensionDragPending)dimensionUndoRedo(false);
-                    dimensionDragPending=false;dimensionDragKind=0;
+                    finishDimensionMove(false);
                     ImGui::ClearActiveID();
                 }else if(standaloneDimension && dimensionPerspectiveMode){
                     dimensionPerspectiveMode=false;dimensionCorner=-1;dimensionCornerChanged=false;

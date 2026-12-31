@@ -1,4 +1,5 @@
 const createTableTools=require('./table.js');
+const {effectPayload}=require('./core.js');
 
 function createTextTools(ps,session,capture,readTree,options={}) {
   let snapshot=null,serial=0,reference=options.canvasReference;
@@ -72,9 +73,10 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     const [current]=await batch([historyRequest()]);
     return current.ID===before.ID?xmp:null;
   }
-  function layerDescriptorCommand(documentId,layerId,withIndex=false) {
+  function layerDescriptorCommand(documentId,layerId,withIndex=false,withEffects=false) {
     const fields=['layerID','name','layerKind','layerLocking','textKey'];
     if(withIndex)fields.push('itemIndex');
+    if(withEffects)fields.push('layerEffects');
     return {_obj:'multiGet',_target:{_ref:[{_ref:'layer',_id:layerId},{_ref:'document',_id:documentId}]},
       extendedReference:[fields],options:{failOnMissingProperty:false,failOnMissingElement:false},_options:{dialogOptions:'silent'}};
   }
@@ -89,10 +91,10 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     for(const key of ['textStyleRange','paragraphStyleRange'])result.textKey[key]=styleRuns(result.textKey,key);
     return result;
   }
-  async function multiDescriptors(target,stamp=null,withIndex=false,allowSingle=false) {
+  async function multiDescriptors(target,stamp=null,withIndex=false,allowSingle=false,withEffects=false) {
     if(target?.session!==session||!Array.isArray(target.layer_ids)||target.layer_ids.length<(allowSingle?1:2))throw Error('请选择至少两个文字图层');
     if(target.layer_ids.length>64)throw Error('多选文字排版最多支持 64 个文字图层');
-    const reads=target.layer_ids.map(id=>layerDescriptorCommand(target.document_id,id,withIndex));
+    const reads=target.layer_ids.map(id=>layerDescriptorCommand(target.document_id,id,withIndex,withEffects));
     const rows=await batch(stamp?[historyRequest(),...reads,historyRequest()]:reads);
     const items=stamp?rows.slice(1,1+reads.length):rows;
     if(stamp){
@@ -1335,17 +1337,22 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     const target=request.target;
     if(target?.session!==session||target.layer_ids?.length!==1||target.layer_ids[0]!==target.active_layer_id||
        !sameTarget(await capture(),target))throw Error('请单选一个普通文字图层');
-    const [start,row,end]=await batch([historyRequest(),layerDescriptorCommand(target.document_id,target.active_layer_id),historyRequest()]);
+    const combined=request.command==='shape.copyFillStyle';
+    const [start,row,end]=await batch([historyRequest(),layerDescriptorCommand(target.document_id,target.active_layer_id,false,combined),historyRequest()]);
     if(!Number.isSafeInteger(start.ID)||start.ID!==end.ID||!sameTarget(await capture(),target))throw Error('复制期间文字图层已改变');
     check();
-    const raw=checkMultiRow(target.active_layer_id,row).textKey;
+    const source=checkMultiRow(target.active_layer_id,row),raw=source.textKey;
+    // Freeze both parts in the same history snapshot. Do not depend on a
+    // native effects clipboard that can change before (or between) pastes.
+    const effects=combined&&source.layerEffects?effectPayload(source.layerEffects):null;
+    if(combined&&(!effects||!Object.keys(effects).some(k=>k!=='_obj'&&k!=='scale')))return null;
     const chars=[],paragraphs=[0];
     for(let at=0;at<raw.textKey.length;){
       chars.push(at);
       if(raw.textKey[at]==='\r')paragraphs.push(at+1);
       at+=raw.textKey.codePointAt(at)>65535?2:1;
     }
-    return {chars,paragraphs,pairs:kernings(raw),textStyleRange:raw.textStyleRange,
+    return {chars,paragraphs,pairs:kernings(raw),...(effects?{effects}:{}),textStyleRange:raw.textStyleRange,
       paragraphStyleRange:raw.paragraphStyleRange,antiAlias:raw.antiAlias,textGridding:raw.textGridding};
   }
   function formattedText(raw,brush) {
@@ -1407,7 +1414,8 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     try{return await ps.core.executeAsModal(async context=>{
       if(context.isCancelled||Date.now()>request.expires_at_ms)throw Error('文本操作已取消');
       const doc=ps.app.activeDocument;
-      const beforeRows=await multiDescriptors(request.target,null,false,!!brush);
+      const effects=brush?.effects;
+      const beforeRows=await multiDescriptors(request.target,null,false,!!brush,!!effects);
       if(brush){
         const layers=Array.from(doc.activeLayers);
         if(layers.length!==edits.length||layers.some(layer=>{
@@ -1434,7 +1442,8 @@ function createTextTools(ps,session,capture,readTree,options={}) {
         prepared.push({layer_id:item.layer_id,before,wanted,styles});
       }
       if(!prepared.length)return {verified:true,count:0,layer_ids:[]};
-      const history=await context.hostControl.suspendHistory({documentID:request.target.document_id,name:brush?'粘贴文字样式':'批量处理文字'});
+      const history=await context.hostControl.suspendHistory({documentID:request.target.document_id,
+        name:effects?'粘贴文字样式和图层效果':brush?'粘贴文字样式':'批量处理文字'});
       let ending=false;
       const selectOnly=id=>({_obj:'select',_target:[{_ref:'layer',_id:id}],makeVisible:false,_options:{dialogOptions:'silent'}});
       const restoreSelection=()=>{
@@ -1448,9 +1457,14 @@ function createTextTools(ps,session,capture,readTree,options={}) {
           const {layer_id,before,wanted,styles}=prepared[i];
           context.reportProgress?.({commandName:'写入文字 ('+(i+1)+'/'+prepared.length+')'});
           const writeCmd=textWriteCommand(before.textKey,!!brush)(wanted.value);
-          const readCmd=layerDescriptorCommand(request.target.document_id,layer_id);
-          const rows=await batch([selectOnly(layer_id),writeCmd,readCmd]);
-          const after=checkMultiRow(layer_id,rows[2]);
+          const readCmd=layerDescriptorCommand(request.target.document_id,layer_id,false,!!effects);
+          const writes=[selectOnly(layer_id),writeCmd];
+          if(effects)writes.push({_obj:'set',_target:[{_ref:'property',_property:'layerEffects'},...readCmd._target._ref],
+            to:clone(effects),_options:{dialogOptions:'silent'}});
+          const rows=await batch([...writes,readCmd]);
+          const after=checkMultiRow(layer_id,rows[writes.length]);
+          if(effects&&(!after.layerEffects||!same(effectPayload(after.layerEffects),effects)))
+            throw Error('文字图层效果读回不一致');
           const mismatch=[];
           if(after.textKey.textKey!==wanted.value.textKey||
              !stylesMatch(after.textKey,wanted.value,doc.resolution,brush||styles.some(s=>s.fontPostScriptName)?undefined:before.textKey,wanted.origins,undefined,!!brush,styles,mismatch))
@@ -1464,12 +1478,13 @@ function createTextTools(ps,session,capture,readTree,options={}) {
         ending=true;
         await context.hostControl.resumeHistory(history,true);
         snapshot=null;
-        return {verified:true,count:prepared.length,layer_ids:prepared.map(p=>p.layer_id),...(brush?{text_format:true}:{})};
+        return {verified:true,count:prepared.length,layer_ids:prepared.map(p=>p.layer_id),...(brush?{text_format:true}:{}),
+          ...(effects?{text_effects:true}:{})};
       }catch(error){
         try{
           if(ending)throw error;
           await context.hostControl.resumeHistory(history,false);
-          const afterRollback=await multiDescriptors(request.target,null,false,!!brush);
+          const afterRollback=await multiDescriptors(request.target,null,false,!!brush,!!effects);
           for(const row of afterRollback){
             if(!same(clone({...row,itemIndex:undefined}),beforeById.get(row.layerID)))throw Error('Multi text restore mismatch');
           }

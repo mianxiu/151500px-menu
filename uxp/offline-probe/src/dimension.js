@@ -85,6 +85,16 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     }};
   }
 
+  // Item folders are not independent editing roots. Names only prioritize
+  // discovery. The XMP ownership list, tree and history guard replacement.
+  const itemName = (item, i) => '尺寸 ' + (i + 1) + ' · ' + String(item.text || item.name).replace(/[\r\n]+/g, ' ').slice(0, 64);
+  const itemFolder = layer => layer?.kind === ps.constants.LayerKind.GROUP && /^尺寸 [1-9]\d* · /.test(layer.name);
+  function ownership(xmp) {
+    const found = /m15100:dimensionParts="([^"]+)"/.exec(xmp) ||
+      /<m15100:dimensionParts[^>]*>([^<]+)<\/m15100:dimensionParts>/.exec(xmp);
+    return found ? found[1].replace(/\s+/g, '') : '';
+  }
+
   function collectGroupNames(doc) {
     const names = [];
     const seen = new Set();
@@ -93,8 +103,9 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     const walk = list => {
       if (!list || visited >= 512) return;
       for (let i = 0; i < list.length && visited < 512; i++) {
-        visited++;
         const l = list[i];
+        if (itemFolder(l)) continue;
+        visited++;
         if (l.kind === kGroup) {
           const nm = typeof l.name === 'string' ? l.name.trim() : '';
           if (nm && !seen.has(nm)) { seen.add(nm); names.push(nm); }
@@ -140,7 +151,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     let complete = true, visited = 0;
     const collect = (list, container = 0) => {
       for (const layer of Array.from(list || [])) {
-        if (layer.kind !== kGroup) continue;
+        if (layer.kind !== kGroup || (itemFolder(layer) && layer.parent?.kind === kGroup && !isSize(layer.parent))) continue;
         if (!indexed && ++visited > 512) { complete = false; return; }
         const wrapper = isSize(layer);
         if (!wrapper) (container ? size : other).push({ layer, container });
@@ -155,7 +166,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       entry.children = Array.from(entry.layer.layers || []);
       const top = entry.children[0];
       primary.push(entry.layer.id);
-      if (top && top.kind !== kGroup) {
+      if (top) {
         entry.top = top.id;
         primary.push(top.id);
       }
@@ -164,7 +175,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     const lookups = [];
     for (const entry of candidates) {
       const top = entry.top && await metadata.read(entry.top);
-      entry.owner = isStep(top) ? entry.top : entry.layer.id;
+      entry.owner = isStep(top) && (entry.children[0].kind !== kGroup || ownership(top)) ? entry.top : entry.layer.id;
       entry.xmp = await metadata.read(entry.owner);
       if (entry.xmp) continue;
       const leaves = (entry.container ? entry.children : entry.children.slice(0, 32)).filter(l => l.kind !== kGroup);
@@ -182,12 +193,12 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         }
         if (container && !xmp && truncated) complete = false;
       }
-      if (!xmp) continue;
+      if (!xmp || (owner === layer.id && ownership(xmp))) continue;
       const name = String(layer.name || '').trim() || '尺寸标注';
       groups.push({ id: layer.id, name, xmp });
       if (container) {
         sizeProofs.set(layer.id, { container, owner, xmp, children: children.map(l => l.id),
-          hasFolders: children.some(l => l.kind === kGroup) });
+          hasFolders: !ownership(xmp) && children.some(l => l.kind === kGroup) });
       }
     }
     const only = complete && sizeProofs.size === 1 ? groups.find(g => sizeProofs.has(g.id)) : null;
@@ -208,7 +219,8 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       }
       cur = cur.parent;
     }
-    const candidate = active.kind === kGroup ? active : active.parent;
+    let candidate = active.kind === kGroup ? active : active.parent;
+    if (itemFolder(candidate) && candidate.parent?.kind === kGroup && !isSize(candidate.parent)) candidate = candidate.parent;
     if (candidate?.kind === kGroup && isSize(candidate)) return { groupId: 0, groupName: '', xmp: '' };
     if (!candidate || candidate.kind !== kGroup) {
       const own = await metadata.read(active.id);
@@ -217,11 +229,11 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     const candName = typeof candidate.name === 'string' ? candidate.name.trim() : '';
     const groupXmp = await metadata.read(candidate.id);
     const children = candidate.layers ? Array.from(candidate.layers) : [];
-    if (children.length && children[0].kind !== kGroup) {
+    if (children.length) {
       const top = await metadata.read(children[0].id);
-      if (isStep(top)) return { groupId: candidate.id, groupName: candName, xmp: top, candidate, owner: children[0].id };
+      if (isStep(top) && (children[0].kind !== kGroup || ownership(top))) return { groupId: candidate.id, groupName: candName, xmp: top, candidate, owner: children[0].id };
     }
-    if (groupXmp) return { groupId: candidate.id, groupName: candName, xmp: groupXmp, candidate, owner: candidate.id };
+    if (groupXmp && !ownership(groupXmp)) return { groupId: candidate.id, groupName: candName, xmp: groupXmp, candidate, owner: candidate.id };
     const limit = Math.min(children.length, 64);
     await metadata.load(children.slice(0, limit).filter(child => child.kind !== kGroup).map(child => child.id));
     for (let i = 0; i < limit; i++) {
@@ -298,6 +310,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       history: hist,
       visibility: index?.visibility,
       document: [w, h, res],
+      groupSources: new Map([...existingGroups, ...(groupId ? [{ id: groupId, xmp }] : [])].map(g => [g.id, g.xmp])),
       existingGroupId: groupId,
       existingGroupIds,
       sizeProofs,
@@ -654,27 +667,6 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     queueText(commands, doc, item, face);
   }
 
-  // Keep the original per-item layer layout for groups up to 64. In larger
-  // groups, collect compatible vector subpaths within this batch only. Every
-  // label retains its own text layer, transform, face, badge and source ID.
-  function queueVectorBatch(commands, doc, chunk, offset) {
-    const styles = new Map();
-    for (const item of chunk) {
-      const key = JSON.stringify([item.color, item.stroke_width, item.line_style,
-        item.arrow_color || item.color]);
-      let paths = styles.get(key);
-      if (!paths) {
-        paths = { ...item, name: '标注 ' + (offset + 1) + '–' + (offset + chunk.length),
-          stroke_segments: [], arrow_segments: [], fill_polygons: [] };
-        styles.set(key, paths);
-      }
-      paths.stroke_segments.push(...item.stroke_segments);
-      if (item.arrow_segments) paths.arrow_segments.push(...item.arrow_segments);
-      if (item.fill_polygons) paths.fill_polygons.push(...item.fill_polygons);
-    }
-    for (const paths of styles.values()) queueVectors(commands, doc, paths);
-  }
-
   // Glyphs use em units, with incoming cubic handles stored after the endpoint.
   // Keep both inner and outer contours in the same component (counter holes).
   function outlineLabel(doc, item, atlas) {
@@ -716,27 +708,13 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     return path;
   }
 
-  function queueOutlines(commands, doc, chunk, offset) {
-    const labels = new Map(), badges = new Map();
-    for (const item of chunk) {
-      if (item.badge_polygon) {
-        const key = JSON.stringify([item.badge_fill, item.badge_stroke, item.stroke_width]);
-        if (!badges.has(key)) badges.set(key, { item, polygons: [] });
-        badges.get(key).polygons.push(item.badge_polygon);
-      }
-      const color = item.text_color || item.color;
-      const key = color.join(',');
-      if (!labels.has(key)) labels.set(key, { color, paths: [] });
-      labels.get(key).paths.push(...outlineLabel(doc, item, doc.outlines));
-    }
-    const name = '标注 ' + (offset + 1) + '–' + (offset + chunk.length);
-    for (const { item, polygons } of badges.values()) {
-      queueFill(commands, doc, name + ' · 底框', polygons, item.badge_fill, item.badge_stroke,
+  function queueOutline(commands, doc, item) {
+    if (item.badge_polygon) {
+      queueFill(commands, doc, item.name + ' · 底框', [item.badge_polygon], item.badge_fill, item.badge_stroke,
         Math.max(1, item.stroke_width * 0.85));
     }
-    for (const { color, paths } of labels.values()) {
-      queueFill(commands, doc, name + ' · 数值', [], color, null, 1, paths);
-    }
+    queueFill(commands, doc, item.name + ' · 数值', [], item.text_color || item.color, null, 1,
+      outlineLabel(doc, item, doc.outlines));
   }
 
   async function checkedBatch(commands) {
@@ -748,127 +726,150 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     return rows;
   }
 
-  // Larger documents spend most of the write indexing newly added layers.
-  // Group compatible paths more densely while keeping native type by default.
-  const batchSize = count => count > 128 ? 16 : 8;
+  function folderCommand(name) {
+    return { _obj: 'make', _target: [{ _ref: 'layerSection' }],
+      from: { _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' },
+      using: { _obj: 'layerSection', name }, _options: silent };
+  }
 
+  // Each measurement owns its paths, arrows, badge and label. Never merge
+  // geometry across items, even when their colors and stroke widths match.
   async function createLayers(context, bounds, items, faces, start = 0, end = items.length) {
-    const createdIds = [], textIds = [], fontChecks = [], seen = new Set();
-    const step = batchSize(items.length);
+    const createdIds = [], parts = [], fontChecks = [], seen = new Set();
+    const step = 8;
     for (let offset = start; offset < end; offset += step) {
       if (context.isCancelled) throw Error('尺寸标注操作已取消');
-      const commands = [], chunk = items.slice(offset, Math.min(end, offset + step));
-      if (items.length > 64) queueVectorBatch(commands, bounds, chunk, offset);
-      if (bounds.outlines) queueOutlines(commands, bounds, chunk, offset);
-      else for (const item of chunk) {
-        if (items.length <= 64) queueVectors(commands, bounds, item);
-        queueLabel(commands, bounds, item, faces.get(item.font_ps));
+      const chunk = items.slice(offset, Math.min(end, offset + step));
+      const commands = [], boundaries = [];
+      for (const item of chunk) {
+        queueVectors(commands, bounds, item);
+        if (bounds.outlines) queueOutline(commands, bounds, item);
+        else queueLabel(commands, bounds, item, faces.get(item.font_ps));
+        boundaries.push(commands.length);
       }
       const rows = await checkedBatch(commands);
-      let itemIndex = 0;
-      for (let i = 0; i < commands.length; ++i) {
-        const command = commands[i];
-        if (command._obj !== 'make') continue;
-        // Some versions omit layerID for contentLayer. Read the active ID
-        // immediately after that make, never after the rest of the batch.
-        const text = command._target[0]._ref === 'textLayer';
-        const id = text ? rows[i].layerID : rows[i + 1].layerID;
-        if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id) ||
-            (!text && Number.isSafeInteger(rows[i].layerID) && rows[i].layerID !== id)) {
-          throw Error('标注图层身份核验失败');
+      const folders = [], reads = [];
+      for (let j = 0; j < chunk.length; j++) {
+        const ids = [];
+        for (let i = j ? boundaries[j - 1] : 0; i < boundaries[j]; i++) {
+          const command = commands[i];
+          if (command._obj !== 'make') continue;
+          const text = command._target[0]._ref === 'textLayer';
+          const id = text ? rows[i].layerID : rows[i + 1].layerID;
+          if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id) ||
+              (!text && Number.isSafeInteger(rows[i].layerID) && rows[i].layerID !== id)) {
+            throw Error('标注图层身份核验失败');
+          }
+          seen.add(id);
+          ids.push(id);
+          if (text) fontChecks.push({ id, font: chunk[j].font_ps, item: chunk[j] });
         }
+        if (ids.length < 2) throw Error('标注缺少线条或数值');
+        parts.push(ids.slice().reverse());
+        const name = itemName(chunk[j], offset + j);
+        ids.forEach((id, k) => folders.push(selectionCommand(id, k ? 'addToSelection' : '')));
+        folders.push(folderCommand(name), activeLayerIdCommand());
+        reads.push(folders.length - 1);
+        folders.push({ _obj: 'set', _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }],
+          to: { _obj: 'layer', name }, _options: silent });
+      }
+      if (context.isCancelled) throw Error('尺寸标注操作已取消');
+      const grouped = await checkedBatch(folders);
+      for (const i of reads) {
+        const id = grouped[i].layerID;
+        if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id)) throw Error('尺寸子组身份核验失败');
         seen.add(id);
         createdIds.push(id);
-        if (text) {
-          textIds.push(id);
-          const font = chunk[itemIndex++].font_ps;
-          if (font) fontChecks.push({ id, font });
-        }
       }
-      if (bounds.outlines) {
-        // A terminal layer per chunk serves as the local replacement anchor.
-        for (let i = 0; i < chunk.length; ++i) textIds.push(createdIds[createdIds.length - 1]);
-      } else if (itemIndex !== chunk.length) throw Error('标注文字数量核验失败');
-      if (items.length > 8) context.reportProgress?.({
+      if (items.length > step) context.reportProgress?.({
         value: 0.9 * (offset + chunk.length - start) / (end - start),
         commandName: '写入标注 ' + (offset + chunk.length - start) + ' / ' + (end - start)
       });
     }
-    return { createdIds, textIds, fontChecks };
+    return { createdIds, parts, fontChecks };
   }
 
-  function layoutKeys(items) {
-    // Above 64, vector names use chunk numbers. Badge names still use item.name.
-    return items.map(({ text, name, ...rest }) =>
-      JSON.stringify(rest.badge_polygon ? { ...rest, name } : rest));
+  function members(ids, parts) {
+    return ids.map((id, i) => [id, ...parts[i]].join(',')).join(';');
   }
 
-  async function matchingLayout(doc, groupId, history, children, items, compact) {
-    const step = batchSize(items.length);
+  async function indexedGroup(doc, groupId) {
+    let tree;
+    try { tree = await readLayerIndex({ document_id: doc.id, active_layer_id: null, layer_ids: [] }); } catch (_) {}
+    return findGroupById((tree || doc).layers, groupId);
+  }
+
+  async function readParts(doc, groupId) {
+    const group = await indexedGroup(doc, groupId);
+    const folders = Array.from(group?.layers || []).reverse();
+    const ids = [], parts = [], names = [];
+    for (const folder of folders) {
+      if (folder.kind !== ps.constants.LayerKind.GROUP) throw Error('尺寸子组结构已改变');
+      const leaves = Array.from(folder.layers || []);
+      if (leaves.length < 2 || leaves.some(l => l.kind === ps.constants.LayerKind.GROUP)) throw Error('尺寸子组内容已改变');
+      ids.push(folder.id);
+      parts.push(leaves.map(l => l.id));
+      names.push(folder.name);
+    }
+    return { members: members(ids, parts), names };
+  }
+
+  // On some documents Photoshop inserts layers inside the selected folder.
+  // Never delete the insertion anchor while it still contains new artwork.
+  async function checkInsertion(doc, groupId, anchorId, ids) {
+    const adjacent = group => {
+      const children = Array.from(group?.layers || []);
+      const at = children.findIndex(l => l.id === anchorId);
+      return at >= ids.length && ids.every((id, i) => children[at - 1 - i].id === id);
+    };
+    const group = await indexedGroup(doc, groupId);
+    if (adjacent(group)) return;
+    const anchor = Array.from(group?.layers || []).find(l => l.id === anchorId);
+    const inside = Array.from(anchor?.layers || []);
+    if (!ids.every((id, i) => inside[ids.length - 1 - i]?.id === id)) {
+      throw Error('新尺寸子组未插入预期位置，已取消写入');
+    }
+    const live = findGroupById(doc.layers, anchorId);
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const child = live.layers[0];
+      if (child.id !== ids[i] || child.kind !== ps.constants.LayerKind.GROUP) throw Error('新尺寸子组身份已改变');
+      await child.move(live, ps.constants.ElementPlacement.PLACEBEFORE);
+    }
+    if (!adjacent(await indexedGroup(doc, groupId))) throw Error('新尺寸子组位置核验失败');
+  }
+
+  // Keep unchanged siblings, including between two independent changes.
+  // The last folder always gets a new ID so undo also restores the old XMP.
+  function matchingLayout(doc, groupId, history, children, items, compact) {
     const prior = lastLayout;
     if (!prior || prior.doc !== doc.id || prior.group !== groupId || prior.history !== history ||
-        items.length <= 64 || prior.compact !== compact || batchSize(prior.textIds.length) !== step ||
-        Math.ceil(prior.textIds.length / step) !== Math.ceil(items.length / step) ||
-        children.length !== prior.createdIds.length ||
+        prior.compact !== compact || children.length !== prior.createdIds.length ||
         children.some((id, i) => id !== prior.createdIds[children.length - 1 - i])) return null;
-    const keys = layoutKeys(items);
-    let change = -1, geometry = false;
-    for (let i = 0; i < Math.max(keys.length, prior.keys.length); ++i) {
-      const layoutChanged = keys[i] !== prior.keys[i];
-      if (!layoutChanged && items[i].text === prior.labels[i]) continue;
-      if (layoutChanged || compact) geometry = true;
-      const chunk = Math.floor(i / step) * step;
-      if (change === -1) change = chunk;
-      if (change !== chunk) change = -2;
+    const ranges = [];
+    let first = 0;
+    for (let i = 0; i < Math.min(prior.keys.length, items.length) - 1; i++) {
+      if (prior.keys[i] !== JSON.stringify(items[i])) continue;
+      if (i > first) ranges.push([first, i, i]);
+      first = i + 1;
     }
-    // Each batch ends with its last text layer. A local drag or a change to
-    // the final partial batch only invalidates that batch's shared paths.
-    let slice = null;
-    if (geometry) {
-      if (change < 0) return null;
-      const end = Math.min(items.length, change + step);
-      const first = change ? prior.createdIds.indexOf(prior.textIds[change - 1]) + 1 : 0;
-      const last = prior.createdIds.indexOf(prior.textIds[Math.min(change + step, prior.textIds.length) - 1]) + 1;
-      if ((change && !first) || last <= first) return null;
-      slice = { start: change, end, first, last };
-    }
-    const source = await readLayerXmp(doc.id, prior.owner);
-    return sourceToken(source) === prior.token ? { prior, slice } : null;
+    ranges.push([first, items.length, prior.keys.length]);
+    return { prior, ranges };
   }
 
-  async function replaceSlice(context, bounds, items, faces, { prior, slice }) {
-    const { start, end, first, last } = slice;
-    const part = await createLayers(context, bounds, items, faces, start, end);
-    const createdIds = prior.createdIds.slice(0, first).concat(part.createdIds, prior.createdIds.slice(last));
-    const textIds = prior.textIds.slice(0, start).concat(part.textIds, prior.textIds.slice(start + batchSize(items.length)));
-    if (new Set(createdIds).size !== createdIds.length || textIds.length !== items.length) {
-      throw Error('局部更新标注图层身份不符，已取消写入');
+  async function updateParts(context, bounds, items, faces, retained) {
+    const { prior, ranges } = retained;
+    const createdIds = prior.createdIds.slice(), parts = prior.parts.slice(), fontChecks = [];
+    for (const [start, stop, oldEnd] of ranges) {
+      const old = createdIds.slice(start, oldEnd);
+      await selectLayerIds([old[old.length - 1]], true);
+      const made = await createLayers(context, bounds, items, faces, start, stop);
+      await checkInsertion(ps.app.activeDocument, prior.group, old[old.length - 1], made.createdIds);
+      await removeChildren(context, old);
+      createdIds.splice(start, old.length, ...made.createdIds);
+      parts.splice(start, old.length, ...made.parts);
+      fontChecks.push(...made.fontChecks);
     }
-    return { createdIds, textIds, fontChecks: part.fontChecks };
-  }
-
-  async function updateLabels(context, bounds, items, faces, prior) {
-    const { createdIds, textIds } = prior;
-    const fontChecks = [];
-    for (let i = 0; i < items.length; ++i) {
-      const item = items[i];
-      if (prior.labels[i] !== item.text) fontChecks.push({ id: textIds[i], font: item.font_ps, item });
-    }
-    for (let i = 0; i < fontChecks.length; i += 16) {
-      if (context.isCancelled) throw Error('尺寸标注操作已取消');
-      const chunk = fontChecks.slice(i, i + 16);
-      await checkedBatch(chunk.map(({ id, item, font }) => {
-        // The click point, warp and transform are already in place.
-        const { textKey, textStyleRange, paragraphStyleRange } = textDescriptor(bounds, item, faces.get(font));
-        return { _obj: 'set', _target: [{ _ref: 'textLayer', _id: id }],
-          to: { _obj: 'textLayer', textKey, textStyleRange, paragraphStyleRange }, _options: silent };
-      }));
-      if (fontChecks.length > 16) context.reportProgress?.({
-        value: 0.9 * (i + chunk.length) / fontChecks.length,
-        commandName: '更新标注 ' + (i + chunk.length) + ' / ' + fontChecks.length
-      });
-    }
-    return { createdIds: createdIds.slice(), textIds: textIds.slice(), fontChecks };
+    return { createdIds, parts, fontChecks };
   }
 
   function selectionCommand(id, modifier) {
@@ -1014,26 +1015,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     return !!xmp && /m15100:dimensionStep(?:="1"|>1<)/.test(xmp);
   }
 
-  async function renewOwner(context, group, createdIds, textIds) {
-    const id = createdIds[createdIds.length - 1];
-    const top = group.layers[0];
-    if (!top || top.id !== id) throw Error('标注源图层顺序已改变');
-    await selectLayerIds([id], true);
-    const [, row] = await checkedBatch([{
-      _obj: 'duplicate', _target: [{ _ref: 'layer', _id: id }],
-      name: top.name, _options: silent
-    }, activeLayerIdCommand()]);
-    const next = row.layerID;
-    if (!Number.isSafeInteger(next) || next <= 0 || createdIds.includes(next) ||
-        group.layers[0]?.id !== next || group.layers[1]?.id !== id) {
-      throw Error('标注源图层身份核验失败');
-    }
-    await removeChildren(context, [id]);
-    createdIds[createdIds.length - 1] = next;
-    for (let i = 0; i < textIds.length; ++i) if (textIds[i] === id) textIds[i] = next;
-  }
-
-  async function writeXmpWithVerify(docId, layerId, xmp) {
+  async function writeXmpWithVerify(docId, layerId, xmp, parts) {
     const token = sourceToken(xmp);
     if (!token) throw Error('无法识别待保存的尺寸标注源数据');
     await selectLayerIds([layerId], true);
@@ -1043,11 +1025,11 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         { _ref: 'property', _property: 'XMPMetadataAsUTF8' },
         { _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }
       ],
-      to: { _obj: 'layer', XMPMetadataAsUTF8: xmp.replace('m15100:dimensionSource=', 'm15100:dimensionStep="1" m15100:dimensionSource=') },
+      to: { _obj: 'layer', XMPMetadataAsUTF8: xmp.replace('m15100:dimensionSource=', 'm15100:dimensionStep="1" m15100:dimensionParts="' + parts + '" m15100:dimensionSource=') },
       _options: silent
     }]);
     const back = await readLayerXmp(docId, layerId);
-    if (!isStep(back) || sourceToken(back) !== token) throw Error('标注源写入后无法核验，已取消本次标注操作');
+    if (!isStep(back) || sourceToken(back) !== token || ownership(back) !== parts) throw Error('标注源写入后无法核验，已取消本次标注操作');
     return layerId;
   }
 
@@ -1106,6 +1088,17 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         if (!reuseGroup || reuseGroup.kind !== ps.constants.LayerKind.GROUP || isSize(reuseGroup)) {
           throw Error('原标注组已不存在或已变更，请重新打开尺寸标注');
         }
+        const source = saved.groupSources.get(existingGroupId);
+        const expectedParts = ownership(source);
+        if (expectedParts) {
+          const tree = await readParts(doc, existingGroupId);
+          if (tree.members !== expectedParts || !reuseGroup.layers.length ||
+              await readLayerXmp(doc.id, reuseGroup.layers[0].id) !== source) {
+            throw Error('尺寸子组或图层已改变，未替换原标注');
+          }
+        } else if (Array.from(reuseGroup.layers || []).some(l => l.kind === ps.constants.LayerKind.GROUP)) {
+          throw Error('原标注包含未识别的文件夹，未替换原标注');
+        }
         const proof = saved.sizeProofs.get(existingGroupId);
         if (proof) {
           let parent = reuseGroup.parent;
@@ -1150,7 +1143,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           }
           const children = reuseGroup.layers ? Array.from(reuseGroup.layers) : [];
           for (const ch of children) oldChildIds.push(ch.id);
-          retained = await matchingLayout(doc, reuseGroup.id, saved.history, oldChildIds, params.rendered, !!params.outlines);
+          retained = matchingLayout(doc, reuseGroup.id, saved.history, oldChildIds, params.rendered, !!params.outlines);
           for (let i = 0; i < oldChildIds.length; i += 64) {
             if (context.isCancelled) throw Error('尺寸标注操作已取消');
             const ids = oldChildIds.slice(i, i + 64);
@@ -1165,11 +1158,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           // Creating hundreds of text layers gets progressively slower as the
           // document grows. Keep one insertion anchor in the verified group.
           // Removal, creation and verification share the same suspended history.
-          if (retained?.slice) {
-            const { first, last } = retained.slice;
-            oldChildIds.length = 0;
-            oldChildIds.push(...retained.prior.createdIds.slice(first, last).reverse());
-          } else if (!retained && oldChildIds.length > 96 && params.rendered.length > 64 &&
+          if (!retained && oldChildIds.length > 96 && params.rendered.length > 64 &&
               Number.isSafeInteger(saved.history)) {
             await removeChildren(context, oldChildIds.slice(1));
             if (reuseGroup.layers.length !== 1 || reuseGroup.layers[0]?.id !== oldChildIds[0]) {
@@ -1221,10 +1210,9 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         }
 
         const bounds = { width: doc.width, height: doc.height, resolution: doc.resolution, outlines: params.outlines };
-        const { createdIds, textIds, fontChecks } = !retained
-          ? await createLayers(context, bounds, params.rendered, faces)
-          : retained.slice ? await replaceSlice(context, bounds, params.rendered, faces, retained)
-            : await updateLabels(context, bounds, params.rendered, faces, retained.prior);
+        const { createdIds, parts, fontChecks } = retained
+          ? await updateParts(context, bounds, params.rendered, faces, retained)
+          : await createLayers(context, bounds, params.rendered, faces);
 
         for (let cursor = 0; cursor < fontChecks.length; cursor += 64) {
           if (context.isCancelled) throw Error('尺寸标注操作已取消');
@@ -1233,12 +1221,17 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
             _obj: 'get', _target: [{ _ref: 'property', _property: 'textKey' },
               { _ref: 'layer', _id: id }, { _ref: 'document', _id: doc.id }]
           })));
-          if (readback.length !== checks.length || checks.some(({ font, item }, i) => {
-            if (item && readback[i]?.textKey?.textKey !== item.text) return true;
-            const runs = readback[i]?.textKey?.textStyleRange;
-            return !Array.isArray(runs) || !runs.length ||
-              (font && runs.some(run => run.textStyle?.fontPostScriptName !== font));
-          })) throw Error('标注字体读回不符或文字已改变，请确认字体可用');
+          if (readback.length !== checks.length) throw Error('标注文字读回不完整');
+          checks.forEach(({ id, font, item }, i) => {
+            const text = readback[i]?.textKey;
+            if (!text) throw Error('标注文字图层读取失败，编号 ' + id);
+            if (text.textKey !== item.text) throw Error('标注文字读回不符，编号 ' + id);
+            const runs = text.textStyleRange;
+            if (!Array.isArray(runs) || !runs.length ||
+                (font && runs.some(run => run.textStyle?.fontPostScriptName !== font))) {
+              throw Error('标注字体读回不符，请确认字体可用');
+            }
+          });
         }
         if (context.isCancelled) throw Error('尺寸标注操作已取消');
         let groupId = 0;
@@ -1253,7 +1246,8 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
                 node.move(reuseGroup, placeInside);
               }
             }
-          } else if (!retained || retained.slice) {
+          } else if (!retained) {
+            await checkInsertion(doc, reuseGroup.id, oldChildIds[0], createdIds);
             await removeChildren(context, oldChildIds);
           }
           await batch([{
@@ -1262,9 +1256,6 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
             to: { _obj: 'layer', name: groupName },
             _options: { dialogOptions: 'dontDisplay' }
           }]);
-          if (retained && params.xmp && retained.prior.owner === createdIds[createdIds.length - 1]) {
-            await renewOwner(context, reuseGroup, createdIds, textIds);
-          }
           const refreshed = findGroupById(doc.layers, reuseGroup.id);
           if (!refreshed || !refreshed.layers || refreshed.layers.length !== createdIds.length ||
               (retained && Array.from(refreshed.layers, l => l.id).some((id, i) => id !== createdIds[createdIds.length - 1 - i]))) {
@@ -1278,13 +1269,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           await selectLayerIds([groupId]);
         } else {
           await selectLayerIds(createdIds);
-          const [grouped] = await batch([{
-            _obj: 'make',
-            _target: [{ _ref: 'layerSection' }],
-            from: { _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' },
-            using: { _obj: 'layerSection', name: groupName },
-            _options: { dialogOptions: 'dontDisplay' }
-          }]);
+          const [grouped] = await checkedBatch([folderCommand(groupName)]);
           groupId = grouped?.layerID || (doc.activeLayers?.[0]?.id ?? 0);
           if (!Number.isSafeInteger(groupId) || groupId <= 0) {
             throw Error('标注图层组创建失败');
@@ -1353,9 +1338,15 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           }
         }
 
+        const layout = members(createdIds, parts);
+        const tree = await readParts(doc, groupId);
+        if (tree.members !== layout || createdIds.length !== params.rendered.length ||
+            tree.names.some((name, i) => name !== itemName(params.rendered[i], i))) {
+          throw Error('尺寸子组顺序、名称或成员核验失败，已取消写入');
+        }
         // Write XMP while group is unlocked so Photoshop persists metadata cleanly
         const xmpLayerId = params.xmp
-          ? await writeXmpWithVerify(doc.id, createdIds[createdIds.length - 1], params.xmp)
+          ? await writeXmpWithVerify(doc.id, createdIds[createdIds.length - 1], params.xmp, layout)
           : 0;
 
         // Existing locks outside this edit belong to the user. Never apply
@@ -1399,10 +1390,9 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         await selectLayerIds([groupId]);
 
         if (context.isCancelled) throw Error('尺寸标注操作已取消');
-        if (params.rendered.length > 64 && xmpLayerId) {
-          nextLayout = { doc: doc.id, group: groupId, owner: xmpLayerId, token: sourceToken(params.xmp),
-            createdIds: createdIds.slice(), textIds, compact: !!params.outlines, keys: layoutKeys(params.rendered),
-            labels: params.rendered.map(item => item.text) };
+        if (xmpLayerId) {
+          nextLayout = { doc: doc.id, group: groupId, createdIds, parts,
+            compact: !!params.outlines, keys: params.rendered.map(item => JSON.stringify(item)) };
         }
         commit = true;
         snapshot = null;
@@ -1414,7 +1404,8 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           parent_group_name: resolvedParentName,
           locked: restoreLocks.some(entry => entry.id === groupId && isLockingActive(entry.locking)),
           locked_parent_id: lockParentId,
-          layer_ids: createdIds,
+          layer_ids: parts.flat(),
+          item_group_ids: createdIds,
           count: params.rendered.length,
           compact_labels: !!params.outlines,
           xmp_layer_id: xmpLayerId,

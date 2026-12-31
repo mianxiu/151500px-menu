@@ -614,7 +614,7 @@ async function request(find,replacement){const read=await tools.read();return {t
      [21,makeMultiLayer(21,'主标题',5,'限时特惠',[[0,2,[255,0,0]],[2,5,[0,80,255]]])],
      [22,makeMultiLayer(22,'副标题',8,'立即抢购',[[0,5,[255,0,0]]])]
    ]);
-   let selectedIds=[21,22],activeId=21,multiHistory=0,multiCommits=0,multiRollbacks=0,failLayerId=0,savedLayers=null;
+   let selectedIds=[21,22],activeId=21,multiHistory=0,multiCommits=0,multiRollbacks=0,failLayerId=0,savedLayers=null,dropEffects=0;
    const multiPs={
      constants:{DocumentMode:{RGB:2},BitsPerChannelType:{EIGHT:8}},
      app:{activeDocument:{id:9,width:1200,height:900,resolution:72,mode:2,bitsPerChannel:8,colorProfileName:'sRGB IEC61966-2.1'}},
@@ -635,6 +635,12 @@ async function request(find,replacement){const read=await tools.read();return {t
        if(c._obj==='set'){
          if(activeId===failLayerId)return {_obj:'error',message:'simulated multi write fail'};
          const cur=layers.get(activeId);
+         if(c._target[0]._property==='layerEffects'){
+           assert.equal(c._target[1]._id,activeId);
+           assert.equal(c._target[2]._id,9);
+           if(dropEffects!==activeId)cur.layerEffects=clone(c.to);
+           return {};
+         }
          cur.textKey={...cur.textKey,...clone(c.to)};
          return {};
        }
@@ -687,7 +693,8 @@ async function request(find,replacement){const read=await tools.read();return {t
      {styleClipboard:()=>true,execute:async (request,{effects,check})=>{
        check();
        assert.equal(request.command,'copyStyle');
-       assert.deepEqual(effects,{dropShadow:{enabled:true}});
+       assert.deepEqual(effects,layers.get(activeId).layerEffects);
+       assert.deepEqual(effects.dropShadow,{enabled:true});
        return {verified:true,count:1};
      }},null,'24.0.1',multiTools);
    const req=()=>({target:multiTarget(),command:'pasteStyle',expires_at_ms:Date.now()+5000});
@@ -729,6 +736,53 @@ async function request(find,replacement){const read=await tools.read();return {t
    assert.equal((await routes.pasteTextFormat(both)).count,2);
    assert.deepEqual(multiTarget(),both.target);
    assert.equal(multiHistory,before+2);
+   // Both orders of D+C reach the same route. Keep the previous brush
+   // when effects are missing. Verify a frozen copy and atomic rollback.
+   selectedIds=[21];activeId=21;
+   const combined=()=>routes.clipboardSmartCopy({direct:'shape.copyFillStyle'},req());
+   assert.deepEqual((await combined()).commands,[]);
+   layers.get(21).layerEffects={gradientFill:{enabled:true,angle:35},dropShadow:{enabled:true}};
+   const pair=async direct=>{
+     const first=await routes.clipboardSmartCopy({direct},req());
+     assert.match(first.pair_token,/^ms:clipboard:/);
+     return ()=>routes.clipboardSmartCopy({cache_token:first.pair_token,target:first.target,
+       command:'shape.copyFillStyle'},req());
+   };
+   for(const direct of ['shape.copyFill','copyStyle']){
+     const next=await pair(direct);
+     assert.equal((await next()).text_effects,true);
+     await assert.rejects(next,/已过期/);
+     const stale=await pair(direct);
+     doc.activeHistoryState.id++;
+     await assert.rejects(stale,/历史已改变/);
+     const moved=await pair(direct);
+     selectedIds=[22];activeId=22;
+     await assert.rejects(moved,/目标或历史已改变/);
+     selectedIds=[21];activeId=21;
+   }
+   const dual=await combined();
+   assert.equal(dual.text_format,true);
+   assert.equal(dual.text_effects,true);
+   assert(!JSON.stringify(dual).includes('gradientFill'));
+   assert.equal(routes.hasKnownStyleClipboard(),false);
+   layers.get(21).layerEffects.gradientFill.angle=72;
+   selectedIds=[21,22];activeId=21;
+   const oldLayers=clone(Object.fromEntries(layers)),oldCommits=multiCommits;
+   dropEffects=22;
+   await assert.rejects(routes.pasteTextFormat(req()),/效果读回/);
+   assert.deepEqual(Object.fromEntries(layers),oldLayers);
+   assert.deepEqual(multiTarget(),both.target);
+   assert.equal(multiCommits,oldCommits);
+   dropEffects=0;
+   const dualPaste=await routes.pasteTextFormat(req());
+   assert.equal(dualPaste.count,2);
+   assert.equal(dualPaste.text_effects,true);
+   assert.equal(multiCommits,oldCommits+1);
+   assert.deepEqual(multiTarget(),both.target);
+   for(const id of [21,22]){
+     assert.equal(layers.get(id).layerEffects.gradientFill.angle,35);
+     assert.equal(layers.get(id).textKey.textKey,oldLayers[id].textKey.textKey);
+   }
    // On the same text layer, C copies only effects and replaces the text brush.
    selectedIds=[21];activeId=21;
    layers.get(21).layerEffects={dropShadow:{enabled:true}};

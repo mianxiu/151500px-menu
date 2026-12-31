@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.357';
+const probeVersion = '0.3.362';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -452,6 +452,11 @@ async function refreshMenuContext(folder,now,onCommand) {
     menuRefreshId=request.id;
     observation.menu={selection_ms:readDone-started,completed_at_ms:readDone,phase:basic.menu_phase};
     if(!stillCurrent())return true;
+    // Open notifications can be missing. A fresh selection disproves a
+    // cached empty workspace. Let the next idle poll read the real title
+    // after the interactive work, without inventing document metadata.
+    if(context.layer_ids.length && Number.isSafeInteger(context.document_id) &&
+       typeof heartbeatValue?.document_name!=='string')metadataReadAt=0;
     contextReadAt=readDone;
     await record(folder,'layer-context.json',basic,stillCurrent);
     if(!stillCurrent())return true;
@@ -1561,6 +1566,7 @@ Promise.resolve().then(()=>require('photoshop').action.addNotificationListener(
         lastHeartbeat=0;
       }
     }
+    if(event==='open'||event==='close')metadataReadAt=0;
     if(event!=='set'){canvasBusyUntil=0;lastSetAt=0;}
     invalidateSelection();
     observation.notifications={...observation.notifications,received:observation.notifications.received+1,

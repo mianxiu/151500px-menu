@@ -186,14 +186,34 @@ async function sizeDiscovery(){
   }
 }
 
+// Model Photoshop's layerSection from selected siblings. New layers are
+// inserted above the active layer, including when the anchor is a folder.
+function makeSibling(list, parent, selected, id, cmd) {
+  const kind=cmd._target[0]._ref;
+  const node={id,parent,name:cmd.using.name,kind:kind==='layerSection'?'group':kind==='textLayer'?'text':'pixel'};
+  const at=selected.length?list.findIndex(l=>selected.includes(l.id)):0;
+  assert.ok(at>=0);
+  if(node.kind==='group'){
+    const parts=list.splice(at,selected.length);
+    assert.deepEqual(parts.map(l=>l.id),selected.slice().reverse());
+    node.layers=parts;
+    for(const part of parts)part.parent=node;
+  }
+  list.splice(at,0,node);
+  return [id];
+}
 async function updateSize({stale=false, auto=true, locked=false, fail=false, cascade=false,
                            large=false, stopAfterRemoval=false, failAfterRemoval=false, repeat=''}={}){
   const f=fixture({selected:820,legacy:true,count:large?102:5,prepare(roots,outer){
     outer.name='SIZE';roots.push({id:820,kind:'pixel',name:'Photo'});
   }});
   const group=f.roots[0].layers[0];
+  f.ps.constants.ElementPlacement={PLACEBEFORE:'before'};
   const xml=token=>marker+' m15100:dimensionSource="'+token+'"';
-  const step=token=>xml(token).replace('m15100:dimensionSource=', 'm15100:dimensionStep="1" m15100:dimensionSource=');
+  const step=(token,layers=group.layers)=>{
+    const members=layers.slice().reverse().map(g=>[g.id,...g.layers.map(l=>l.id)].join(',')).join(';');
+    return xml(token).replace('m15100:dimensionSource=', 'm15100:dimensionStep="1" m15100:dimensionParts="'+members+'" m15100:dimensionSource=');
+  };
   f.stored.set(2,xml('YQ=='));
   const r=await f.api.inspect();
   assert.equal(r.existing_group_id,2);
@@ -201,7 +221,6 @@ async function updateSize({stale=false, auto=true, locked=false, fail=false, cas
   const locks=new Map([[2,{protectAll:true}],[820,{protectPosition:true}]]);
   if(locked)locks.set(1,{protectAll:true});
   const prior=group.layers.slice(),removed=[];
-  const partial=['local','append','trim','localFirst'].includes(repeat);
   let selected=[],id=1000, history=33;
   const updates=new Map();
   f.ps.action.batchPlay=async(commands,options)=>{
@@ -212,15 +231,9 @@ async function updateSize({stale=false, auto=true, locked=false, fail=false, cas
     }
     const c=commands[0],p=c._target?.[0];
     if(c._obj==='get' && p._property==='ID')return [{ID:history}];
-    if(c._obj==='set' && p._ref==='textLayer'){
-      assert.equal(group.layers.find(l=>l.id===p._id)?.kind,'text');
-      assert.equal(c.to.textStyleRange[0].to,c.to.textKey.length+1);
-      updates.set(p._id,c.to.textKey);
-      return [{}];
-    }
     if(c._obj==='get' && p._property==='textKey'){
       const value=updates.get(c._target[1]._id);
-      return [{textKey:{textKey:repeat==='bad-read'?'stale':value,textStyleRange:[{}]}}];
+      return [{textKey:{textKey:repeat==='bad-read' && history>33?'stale':value,textStyleRange:[{}]}}];
     }
     if(c._obj==='get' && p._property==='layerID')return [{layerID:id}];
     if(c._obj==='get' && p._property==='targetLayersIDs')return [{targetLayersIDs:selected.map(_id=>({_id}))}];
@@ -245,29 +258,29 @@ async function updateSize({stale=false, auto=true, locked=false, fail=false, cas
         assert.deepEqual(group.layers.map(l=>l.id),[3]);
         if(failAfterRemoval)return [{_obj:'error',message:'make failed'}];
       }
-      const layer={id:++id,kind:p._ref==='textLayer'?'text':'pixel',parent:group};
-      const position=partial && removed.length===2 ? group.layers.findIndex(l=>l.id===selected[0]) : 0;
-      assert.ok(position>=0);
-      group.layers.splice(position,0,layer);
-      if(partial)selected=[layer.id];
-      return [{layerID:layer.id}];
-    }else if(c._obj==='duplicate'){
-      assert.equal(p._id,group.layers[0].id);
-      group.layers.unshift({...group.layers[0],id:++id});
+      selected=makeSibling(group.layers,group,selected,++id,c);
+      if(history>33 && repeat==='inside' && p._ref==='layerSection'){
+        const child=group.layers.shift(),anchor=group.layers[0];
+        anchor.layers.unshift(child);
+        child.parent=anchor;
+        child.move=async (ref,where)=>{
+          assert.equal(ref.id,anchor.id);
+          assert.equal(where,'before');
+          assert.equal(anchor.layers.shift(),child);
+          group.layers.unshift(child);
+          child.parent=group;
+        };
+      }
+      if(p._ref==='textLayer')updates.set(id,c.using.textKey);
+      return [{layerID:id}];
     }else if(c._obj==='delete'){
-      if(selected.length===1 && selected[0]>1000 && selected[0]===group.layers[1].id){
-        group.layers.splice(1,1);
-        return [{}];
+      if(removed.length>=2){
+        assert.equal(selected.length,repeat==='history'?65:repeat==='trim'?2:1);
+        assert.ok(selected.every(id=>group.layers.find(l=>l.id===id)?.kind==='group'));
+      }else{
+        const expected=large?(removed.length?[3]:prior.slice(1).map(l=>l.id)):[3,4,5];
+        assert.deepEqual(selected,expected);
       }
-      if(partial && removed.length===2){
-        assert.equal(selected.length,repeat==='localFirst'?9:repeat==='trim'?3:2);
-        removed.push(selected.length);
-        group.layers=group.layers.filter(l=>!selected.includes(l.id));
-        return [{}];
-      }
-      if(repeat && removed.length===2)throw Error('full replacement');
-      const expected=large?(removed.length?[3]:prior.slice(1).map(l=>l.id)):[3,4,5];
-      assert.deepEqual(selected,expected);
       removed.push(selected.length);
       group.layers=group.layers.filter(l=>!selected.includes(l.id));
     }else if(c._obj==='set' && p._property==='XMPMetadataAsUTF8'){
@@ -306,8 +319,14 @@ async function updateSize({stale=false, auto=true, locked=false, fail=false, cas
     assert.equal(f.stored.get(group.layers[0].id),step('Yg=='));
     assert.deepEqual(commits,[true]);
     f.ps.app.activeDocument.activeLayers=[f.roots[1]];
+    const original=group.layers.slice();
+    assert.equal(original.length,large?(repeat==='trim'?66:65):1);
+    assert.deepEqual(result.item_group_ids,original.map(g=>g.id).reverse());
     if(repeat==='history')history++;
-    if(repeat==='order')group.layers.reverse();
+    if(repeat==='order')[group.layers[1],group.layers[2]]=[group.layers[2],group.layers[1]];
+    if(repeat==='foreign')group.layers[1].layers.unshift({id:5000,kind:'pixel'});
+    if(repeat==='nested')group.layers[1].layers[0].kind='group';
+    if(repeat==='leaf')f.ps.app.activeDocument.activeLayers=[group.layers[1].layers[0]];
     if(repeat==='xmp')f.stored.set(group.layers[0].id,step('Yw=='));
     if(repeat){
       const read=await f.api.inspect();
@@ -319,31 +338,31 @@ async function updateSize({stale=false, auto=true, locked=false, fail=false, cas
       const run=()=>f.api.apply({target:read.target,expires_at_ms:Date.now()+5000,dimension:{
         existing_group_id:2,group_name:read.existing_group_name,revision:read.revision,
         lock_group:auto,xmp:xml('ZA=='),rendered:items}});
-      if(partial){
-        const again=await run();
-        const unchanged=repeat==='localFirst'?result.layer_ids.slice(9,-1):result.layer_ids.slice(0,72);
-        assert.deepEqual(again.layer_ids.filter(id=>result.layer_ids.includes(id)),unchanged);
-        assert.deepEqual(again.layer_ids.slice().reverse(),group.layers.map(l=>l.id));
-        assert.equal(again.count,items.length);
-        assert.deepEqual(commits,[true,true]);
-      }else if(repeat==='label'){
-        const again=await run();
-        assert.deepEqual(again.layer_ids.slice(0,-1),result.layer_ids.slice(0,-1));
-        assert.notEqual(again.xmp_layer_id,result.xmp_layer_id);
-        assert.deepEqual([...updates],[[result.layer_ids.at(-1),'9999 mm']]);
-        assert.deepEqual(commits,[true,true]);
-        assert.equal(f.stored.get(again.xmp_layer_id),step('ZA=='));
-        assert.equal(f.stored.get(result.xmp_layer_id),step('Yg=='));
-        f.ps.app.activeDocument.activeLayers=[group];
-        const after=group.layers[0];
-        group.layers[0]={...after,id:result.xmp_layer_id};
-        assert.equal((await f.api.inspect()).xmp,step('Yg=='));
-        group.layers[0]=after;
-        assert.equal((await f.api.inspect()).xmp,step('ZA=='));
-      }else{
-        await assert.rejects(run,repeat==='bad-read'?/读回不符/:/full replacement/);
+      assert.equal(read.existing_group_id,2,repeat);
+      assert.deepEqual(read.existing_groups.map(g=>g.id),[2]);
+      if(['order','foreign','nested'].includes(repeat)){
+        await assert.rejects(run,/尺寸子组|原标注/);
+        assert.deepEqual(commits,[true]);
+      }else if(repeat==='bad-read'){
+        await assert.rejects(run,/读回不符/);
         assert.deepEqual(commits,[true,false]);
-        if(repeat!=='bad-read')assert.equal(updates.size,0);
+      }else{
+        const again=await run();
+        assert.deepEqual(again.item_group_ids.slice().reverse(),group.layers.map(l=>l.id));
+        assert.equal(again.count,items.length);
+        const keep=['geometry','localFirst'].includes(repeat)?1:0;
+        const same=repeat==='history'?[]:result.item_group_ids.slice(keep,64);
+        assert.deepEqual(again.item_group_ids.filter(id=>result.item_group_ids.includes(id)),same);
+        assert.notEqual(again.xmp_layer_id,result.xmp_layer_id);
+        assert.deepEqual(commits,[true,true]);
+        const after=group.layers, oldToken=repeat==='xmp'?'Yw==':'Yg==';
+        assert.equal(f.stored.get(again.xmp_layer_id),step('ZA=='));
+        assert.equal(f.stored.get(result.xmp_layer_id),step(oldToken,original));
+        f.ps.app.activeDocument.activeLayers=[group];
+        group.layers=original;
+        assert.equal((await f.api.inspect()).xmp,step(oldToken));
+        group.layers=after;
+        assert.equal((await f.api.inspect()).xmp,step('ZA=='));
       }
       return;
     }
@@ -353,7 +372,8 @@ async function updateSize({stale=false, auto=true, locked=false, fail=false, cas
 
 
 async function largeGroup(n, fault='', mixed=false, compact=false) {
-  const layerCount=compact?3*Math.ceil(n/16):mixed?n*2+6*Math.ceil(n/8):n<=64?n*3:n+2*Math.ceil(n/(n>128?16:8));
+  const layerCount=n*(mixed?5:3);
+  const values=new Map();
   let paths=0,texts=0,strokes=0,arrows=0,badges=0;
   const {api,ps,stored}=fixture({legacy:true});
   const saved=await api.inspect();
@@ -387,24 +407,23 @@ async function largeGroup(n, fault='', mixed=false, compact=false) {
   });
   ps.action.batchPlay=async commands=>{
     ++calls;
-    assert.ok(commands.length<=104);
+    assert.ok(commands.length<=120);
     if(commands.some(c=>c.using?._obj==='textLayer'||c.using?.name?.endsWith('数值'))){tick+=6000;ran++;}
     return commands.map(c=>{
       const p=c._target?.[0];
       if(c._obj==='selectNoLayers')return {};
       if(c._obj==='select'){
         if(c.selectionModifier?._value==='addToSelectionContinuous'){
-          selected=fault==='range'||fault==='selection'?[1]:Array.from({length:p._id-selected[0]+1},(_,i)=>selected[0]+i);
+          selected=fault==='range'||fault==='selection'?[1]:doc.layers.slice(0,n).map(g=>g.id).reverse();
         }else selected=c.selectionModifier?[...selected,p._id]:[p._id];
         return {};
       }
       if(c._obj==='make'){
-        if(p._ref==='layerSection'){
-          assert.deepEqual(selected,Array.from({length:layerCount},(_,i)=>2001+i));
-          doc.layers.unshift({id:next+1,kind:'group',name:'qa',layers:[]});
+        selected=makeSibling(doc.layers,null,selected,++next,c);
+        if(p._ref==='textLayer'){
+          assert.equal(c.using.textKey,String(texts++));
+          values.set(next,c.using.textKey);
         }
-        ++next;
-        if(p._ref==='textLayer')assert.equal(c.using.textKey,String(texts++));
         if(mixed && p._ref==='contentLayer'){
           const style=c.using.strokeStyle;
           if(c.using.name.endsWith('底框')){
@@ -416,7 +435,7 @@ async function largeGroup(n, fault='', mixed=false, compact=false) {
           }else{
             ++strokes;
             assert.equal(c.using.type.color.red,6);
-            assert.equal(style.strokeStyleLineDashSet.length,style.strokeStyleLineWidth._value===1?0:2);
+            if(!c.using.name.endsWith('箭头'))assert.equal(style.strokeStyleLineDashSet.length,style.strokeStyleLineWidth._value===1?0:2);
           }
         }
         if(fault==='partial' && next===2031)return {_obj:'error',message:'shape failed'};
@@ -424,6 +443,8 @@ async function largeGroup(n, fault='', mixed=false, compact=false) {
       }
       if(c._obj==='get'){
         if(p._property==='layerID')return {layerID:fault==='wrong-id'?2001:next};
+        if(p._property==='textKey')return {textKey:{textKey:values.get(c._target[1]._id),textStyleRange:[{}]}};
+        if(p._property==='numberOfLayers')return {};
         if(p._property==='targetLayersIDs')return {targetLayersIDs:(fault==='selection'?[1]:selected).map(_id=>({_id}))};
         if(p._property==='XMPMetadataAsUTF8')return {XMPMetadataAsUTF8:stored.get(c._target[1]._id)};
       }
@@ -452,11 +473,20 @@ async function largeGroup(n, fault='', mixed=false, compact=false) {
       assert.equal(result.compact_labels,compact);
       assert.equal(texts,compact?0:n);
       assert.equal(paths,n*(mixed?4:2)+(compact?request.dimension.rendered.reduce((v,it)=>v+it.text.length,0):0));
-      if(mixed)assert.deepEqual([badges,strokes,arrows],[n,n/4,n/2]);
-      assert.equal(ran,Math.ceil(n/(n>128?16:8)));
+      const folders=doc.layers[0].layers.slice().reverse();
+      assert.deepEqual(folders.map(g=>g.id),result.item_group_ids);
+      assert.equal(folders.length,n);
+      folders.forEach((g,i)=>{
+        assert.equal(g.name,'尺寸 '+(i+1)+' · '+i);
+        assert.equal(g.layers.length,mixed?5:3);
+        assert.ok(g.layers.every(l=>l.kind!=='group'));
+        assert.ok(g.layers.slice(1).every(l=>l.name.startsWith('line'+i+' · ')));
+      });
+      if(mixed)assert.deepEqual([badges,strokes,arrows],[n,n,n*2]);
+      assert.equal(ran,Math.ceil(n/8));
       if(n>8)assert.ok(Math.abs(progress.at(-1)-.9)<1e-10);
       assert.deepEqual(commits,[true]);
-      if(n===512)assert.ok(calls<90,'excess round trips '+calls);
+      if(n===512)assert.ok(calls<160,'excess round trips '+calls);
     }
   }finally{Date.now=now;}
 }
@@ -487,7 +517,7 @@ async function run(){
   await updateSize({large:true,locked:true});
   await updateSize({large:true,stopAfterRemoval:true});
   await updateSize({large:true,failAfterRemoval:true});
-  for(const repeat of ['label','bad-read','geometry','history','order','xmp','local','append','trim','localFirst'])
+  for(const repeat of ['label','bad-read','geometry','history','order','xmp','local','append','trim','localFirst','foreign','nested','leaf','inside'])
     await updateSize({large:true,locked:true,repeat});
   {
     const {api,ps,events}=fixture({legacy:true});
@@ -501,9 +531,9 @@ async function run(){
       }
       if(c._target?.[0]?._property==='textKey'){
         assert.equal(c._target[1]._id,503);
-        return {textKey:{textStyleRange:[{textStyle:{fontPostScriptName:'Substituted'}}]}};
+        return {textKey:{textKey:'123 mm',textStyleRange:[{textStyle:{fontPostScriptName:'Substituted'}}]}};
       }
-      assert.ok(['selectNoLayers','set'].includes(c._obj),c._obj);
+      assert.ok(['selectNoLayers','select','set'].includes(c._obj),c._obj);
       return {};
     });
     const item={name:'2D',color:[3,4,5],arrow_color:[90,20,10],stroke_width:1,

@@ -1325,6 +1325,35 @@ class UxpBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call.get('gradient_view_pulse_v1',False),pulse)
             self.assertEqual(call['target'],self.target)
 
+    async def test_docked_gradient_uses_pulse_even_when_filter_is_loaded(self):
+        from types import SimpleNamespace
+        folder=Path(self.temp.name);self.bridge.transport.folder=folder
+        gradient={'kind':'gradient','enabled':True,'method':'classic',
+                  'stops':[{'location':983,'rgb':[20,30,40]},{'location':4096,'rgb':[230,220,210]}]}
+        solid={'kind':'solid','enabled':True,'rgb':[12,34,56]}
+        for host in ('23.3.1','24.0.1'):
+            for plugin in ('0.3.307','0.3.308','0.3.357'):
+                (folder/'probe-last.json').write_text(json.dumps(dict(photoshop_version=host,
+                    probe_version=plugin,legacy_preview_available=True,native_gradient_view_available=True,
+                    document_redraw_available=False)),'utf-8')
+                for channel in ('fill','stroke','effect'):
+                    preview=SimpleNamespace(gradient_overlay=True,owner_hwnd=11,
+                        gradient_view=dict(matrix=[1,0,0,1,20,30],document=[240,240]))
+                    if channel=='effect':preview.effect_index=0
+                    params=dict(revision='effect-1' if channel=='effect' else 'r',
+                                fill=solid if channel=='stroke' else gradient,
+                                stroke=dict(gradient if channel=='stroke' else solid,width=1))
+                    self.bridge.transport.call.reset_mock()
+                    with patch('backend.uxp_bridge.loaded_gradient_view',return_value=True) as probe:
+                        await self.bridge.execute_shape(params,frozen_target=self.target,preview=preview)
+                    self.bridge.transport.call.assert_called_once()
+                    sent=self.bridge.transport.call.call_args.kwargs
+                    self.assertEqual(sent['target'],self.target)
+                    self.assertTrue(sent['gradient_view_v1'])
+                    self.assertEqual(sent.get('gradient_view_pulse_v1',False),plugin!='0.3.307')
+                    self.assertEqual(sent.get('gradient_view_extended_v1',False),plugin!='0.3.307')
+                    self.assertEqual(probe.call_count,int(plugin=='0.3.307'))
+
     async def test_effect_gradient_preview_routes_via_redraw_document_on_uxp_03271(self):
         from types import SimpleNamespace
         folder=Path(self.temp.name);self.bridge.transport.folder=folder

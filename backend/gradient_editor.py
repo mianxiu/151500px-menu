@@ -479,8 +479,10 @@ class GradientEditor:
             return None
         return 'zoomTool' if zoom else 'rotateTool'
 
-    async def refresh_rotation_hover(self, generation, target):
-        """Refresh PSViewC's cached hover after a modal preview consumed R."""
+    async def refresh_navigation_hover(self, generation, target, tool):
+        """Refresh PSViewC's cached hover after a modal preview consumed Z or R."""
+        if tool not in ('zoomTool','rotateTool'):
+            return
         import ctypes
         import win32api
         import win32con
@@ -492,7 +494,7 @@ class GradientEditor:
         for offset in (-1, 0):
             if (generation != self.view_generation or self.target is not target or
                     self.phase != 'editing' or self.preview or self.cancel_requested or
-                    self.held_navigation() != 'rotateTool'):
+                    self.held_navigation() != tool):
                 return
             image = ctypes.windll.user32.GetPropW(self.hwnd, 'PhotoshopMenu.GradientNavigation.Image.v1')
             if not image or gui.GetClassName(image) != 'Static':
@@ -1219,12 +1221,18 @@ class GradientEditor:
                 # Bind the held tool before cancellation and check it again
                 # after rollback and on the COM thread immediately before use.
                 navigation = held() if tracking and self.overlay_tool else None
+                handoff_started = time.monotonic()
                 native_view = getattr(self.preview,'view_ready',False) is True
                 previous = self.preview
                 if rotate and navigation=='rotateTool':
                     previous.cancel(rotation_exit={'gesture':rotate,'tool':self.overlay_tool})
                 else:
                     previous.cancel()
+                if navigation and not rotate:
+                    # Overlap interpreter startup with rollback. Binding and
+                    # tool selection still require a confirmed exit and hold.
+                    from .com_worker import prewarm
+                    asyncio.get_running_loop().run_in_executor(None, prewarm, 'view')
                 await asyncio.wait_for(asyncio.shield(self.task), 8)
                 if generation != self.view_generation:
                     return
@@ -1248,9 +1256,11 @@ class GradientEditor:
                                     return
                             else:
                                 observed = await self.read_view(navigation=(navigation, generation))
-                    if (not self.legacy_preview and navigation == 'rotateTool' and
-                            isinstance(observed, dict) and observed.get('tool') == 'rotateTool'):
-                        await self.refresh_rotation_hover(generation, target)
+                    if (not self.legacy_preview and isinstance(observed, dict) and
+                            observed.get('tool') == navigation):
+                        logging.info('Gradient navigation ready: %s in %.1fms', navigation,
+                                     (time.monotonic()-handoff_started)*1000)
+                        await self.refresh_navigation_hover(generation, target, navigation)
             if tracking:
                 # Reading through COM while Space is held can interrupt Photoshop's temporary Hand tool.
                 await self.send({'type':'gradient.view','serial':serial,'tracking':True})
@@ -1334,7 +1344,7 @@ class GradientEditor:
                 return (heartbeat.get('session')==self.target['session'] and
                         (not preparing or (caps.executor or ()) >= (0,3,227)) and
                         gradient_view_candidate(heartbeat,candidate,paint) and
-                        (loaded_gradient_view(self.owner) or extended))
+                        (extended or loaded_gradient_view(self.owner)))
             return await asyncio.to_thread(check)
         except (ValueError,OSError,RuntimeError):
             return False
@@ -1676,7 +1686,8 @@ class GradientEditor:
                 self.phase = 'editing'
                 self.message = '已恢复上次草稿' if self.draft != self.base or self.effect_edits or self.effect_order or self.stack and self.stack.changed else ''
                 if convert:self.message='应用后将填充改为首个色标的纯色，两条渐变保存在图层样式中'
-                if self.live and self.legacy_preview:
+                if (self.live and self.legacy_preview and
+                        (UxpCapabilities.from_status(status).executor or ()) < (0,3,308)):
                     # Prime only the module search order during editor setup.
                     # Preview start always performs its own current checks.
                     from .uxp_bridge import loaded_gradient_view

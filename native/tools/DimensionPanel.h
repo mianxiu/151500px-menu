@@ -32,7 +32,7 @@ inline void MenuToolsPanel::resetDimensionForDocument(double docW,double docH,do
     dimensionUndo.clear();
     dimensionRedo.clear();
     dimensionSelected=-1;dimensionInspector=0;dimensionEllipse={};
-    requireText("拖动此按钮移动整组标注和全部基准体按住锁定方向松开完成快速轮廓优先独立文字数字转矢量可在标注工具中改特殊字体保留文字层每条尺寸保留文字层写入较慢椭圆测量调节圆心直径半径正圆旋转重画交换长短轴拖动蓝点端点青色方向取消辅助轮廓不写入仅尺寸整组本条外翻端外居中引线跟随实心空心");
+    requireText("拖动此按钮只移动本条标注本块和关联基准体按住锁定方向松开完成快速轮廓优先独立文字数字转矢量可在标注工具中改特殊字体保留文字层每条尺寸保留文字层写入较慢椭圆测量调节圆心直径半径正圆旋转重画交换长短轴拖动蓝点端点青色方向取消辅助轮廓不写入仅尺寸整组本条外翻端外居中引线跟随实心空心");
     dimensionPlaceStage=0;
     dimensionDragKind=0;dimensionDragPending=false;
     dimensionToolMode=1;
@@ -496,7 +496,10 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
     const bool canInteract=pointerReady && !navigationGesture && !spacePan && !zZoom;
     if(dimensionModel.items.empty())dimensionPerspectiveMode=false;
     // A direct manipulation handle, separate from the pan tool and rig controls.
-    const bool showMove=(!dimensionModel.items.empty() || dimensionModel.hasRigs()) &&
+    const auto block=dimensionDragKind==9?dimensionMovingBlock:
+        dimensionModel.moveBlock(dimensionSelected,dimensionToolMode==0);
+    const bool hasMoveRig=block.rigId>0 && dimensionModel.findRig(block.rigId);
+    const bool showMove=(hasMoveRig || (block.rigId==0 && block.itemIndex>=0)) &&
         !dimensionPerspectiveMode && !dimensionEllipse.active && !dimensionPlaceStage &&
         (dimensionDragKind==0 || dimensionDragKind==9) && viewportSize.x>64*scale && viewportSize.y>64*scale;
     const float side=15.f*scale;
@@ -506,13 +509,15 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             const auto q=toScreen(v);
             first.x=std::min(first.x,q.x);first.y=std::min(first.y,q.y);
         };
-        for(const auto& it:dimensionModel.items){include(it.p1);include(it.p2);}
-        if(dimensionShowRig || dimensionModel.items.empty()){
-            for(const auto& rig:dimensionModel.rigs){
-                include(rig.origin);
-                for(const auto v:rig.axisEnd)include(v);
-                for(const auto v:rig.corner)include(v);
-            }
+        for(int i=0;i<int(dimensionModel.items.size());++i){
+            const auto& it=dimensionModel.items[i];
+            if(block.contains(it,i)){include(it.p1);include(it.p2);}
+        }
+        if(const auto* moveRig=hasMoveRig?dimensionModel.findRig(block.rigId):nullptr;
+           moveRig && (dimensionShowRig || first.x==FLT_MAX)){
+            include(moveRig->origin);
+            for(const auto v:moveRig->axisEnd)include(v);
+            for(const auto v:moveRig->corner)include(v);
         }
         const float margin=side+6*scale;
         return ImVec2{std::clamp(first.x-26*scale,p.x+margin,end.x-margin),
@@ -531,10 +536,12 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         return dx*dy>0?ImGuiMouseCursor_ResizeNWSE:ImGuiMouseCursor_ResizeNESW;
     };
     if(groupMode){
-        const bool ready=canInteract && !spacePan && !typing;
+        const bool ready=canInteract && mapped && !spacePan && !typing;
         if(ready && canvasOver && ImGui::IsMouseClicked(0) && !dimensionDragKind){
             dimensionDragKind=9;dimensionDragPending=true;
+            dimensionMovingBlock=block;
             dimensionDragOriginDoc=rawMouse;dimensionGroupDelta={};
+            dimensionDragPivotDoc=mouseDoc;
         }
         if(ready && (canvasOver || dimensionDragKind==9))canvasCursor=ImGuiMouseCursor_ResizeAll;
         if(dimensionDragKind==9){
@@ -543,17 +550,19 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
                 if(io.KeyShift){
                     if(std::abs(delta.x)>=std::abs(delta.y))delta.y=0;else delta.x=0;
                 }
-                if(dimensionDragPending && delta.length()*fit>=2.*scale){
-                    dimensionCheckpoint();dimensionDragPending=false;
+                DimensionMath::Vec2 cursor{};
+                if((!dimensionDragPending || delta.length()*fit>=2.*scale) &&
+                   perspective.inverse(dimensionDragOriginDoc+delta,cursor)){
+                    const auto shift=cursor-dimensionDragPivotDoc;
+                    const auto step=shift-dimensionGroupDelta;
+                    if(dimensionDragPending && !dimensionLastFrame)dimensionLastFrame=dimensionModel;
+                    if(step.lengthSq()>0. && dimensionModel.translateBlock(block,step)){
+                        dimensionDragPending=false;dimensionGroupDelta=shift;
+                    }
                 }
-                const auto step=delta-dimensionGroupDelta;
-                if(!dimensionDragPending && step.lengthSq()>0. && dimensionModel.translateGroup(step))
-                    dimensionGroupDelta=delta;
             }
-            if(!ready || !ImGui::IsMouseDown(0)){
-                if(!dimensionDragPending)dimensionMarkChanged();
-                dimensionDragKind=0;dimensionDragPending=false;
-            }
+            if(!ready || !ImGui::IsMouseDown(0))
+                finishDimensionMove(ready && ImGui::IsMouseReleased(0));
         }
     }
     DimensionMath::GroupPerspective frame;
@@ -660,6 +669,17 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         if(!dimensionModel.items.empty()){
             dimensionQA[12]=target(toScreen(dimensionModel.items.front().p1));
             dimensionQA[13]=target(toScreen(dimensionModel.items.back().p1));
+            if(dimensionSelected>=0 && dimensionSelected<int(dimensionModel.items.size())){
+                const auto& selected=dimensionModel.items[dimensionSelected];
+                dimensionQA[17]=target(toScreen(selected.p1));
+                dimensionQA[18]=target(toScreen(selected.p2));
+            }
+            if(dimensionModel.hasRigs()){
+                dimensionQA[22]=target(toScreen(dimensionModel.activeRig().origin));
+                const auto& items=dimensionModel.items;
+                if(items.size()>=3 && items[items.size()-3].rigId==dimensionModel.activeRigId)
+                    dimensionQA[23]=target(toScreen(items[items.size()-3].p2));
+            }
         }
         dimensionQA[14]=target({viewportCenter.x+canvasPan.x,viewportCenter.y+canvasPan.y});
     }
@@ -852,18 +872,16 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
     int hoveredItem=-1,hoveredPart=0; // part: 1=p1, 2=p2, 3=mainline(offset/shift=move), 4=angleHandle, 5=textLabel
     if(over && dimensionDragKind==0 && dimensionPlaceStage==0 && hoveredRig<0 && !hoveredRigDelete && hoveredRigBadge<0 && !hoveredRigScale && hoveredOtherRigId==0){
         double best=hitR+2.f*scale;
-        // Prioritize the selected item's diamond dashed face-angle handle so it is effortless to grab
+        // Resolve visible controls before scanning labels or lines underneath.
         if(dimensionSelected>=0 && dimensionSelected<int(dimensionModel.items.size())){
             const auto& sit=dimensionModel.items[dimensionSelected];
             const auto& srig=dimensionModel.rigForItem(sit);
             const auto sg=DimensionMath::computeGeometry(srig,sit,dimensionModel.style);
-            const ImVec2 ah=toScreen(sg.angleHandlePos);
-            const double da=std::hypot(ah.x-io.MousePos.x,ah.y-io.MousePos.y);
-            if(editRect(sg).Contains(io.MousePos)){hoveredItem=dimensionSelected;hoveredPart=6;}
-            else if(labelContains(sg)){hoveredItem=dimensionSelected;hoveredPart=5;}
-            else if(da<hitR+4.f*scale){best=da;hoveredItem=dimensionSelected;hoveredPart=4;}
+            hoveredPart=DimensionMath::selectedHitPart(io.MousePos,toScreen(sit.p1),toScreen(sit.p2),
+                toScreen(sg.angleHandlePos),scale,editRect(sg).Contains(io.MousePos),labelContains(sg));
+            if(hoveredPart)hoveredItem=dimensionSelected;
         }
-        if(hoveredPart!=4 && hoveredPart!=6 && hoveredPart!=5){
+        if(!hoveredPart){
             hitGeometry.reserve(dimensionModel.items.size());
             for(int i=0;i<int(dimensionModel.items.size());++i){
                 const auto& it=dimensionModel.items[i];
@@ -903,7 +921,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             dimensionContextPos=io.MousePos;
             dimensionContextOpen=true;
         }else if(hoveredOtherRigId>0){
-            dimensionModel.activeRigId=hoveredOtherRigId;
+            dimensionModel.activeRigId=hoveredOtherRigId;dimensionSelected=-1;
             dimensionContextKind=1;
             dimensionContextTarget=hoveredOtherRigId;
             dimensionContextPos=io.MousePos;
@@ -968,7 +986,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
                 dimensionDragRigSnapshot=rig;
                 dimensionDragItemsSnapshot=dimensionModel.items;
             }else if(hoveredOtherRigId>0){
-                dimensionModel.activeRigId=hoveredOtherRigId;
+                dimensionModel.activeRigId=hoveredOtherRigId;dimensionSelected=-1;
             }else if(hoveredItem>=0){
                 dimensionSelected=hoveredItem;
                 if(dimensionModel.items[hoveredItem].rigId>0 && dimensionModel.findRig(dimensionModel.items[hoveredItem].rigId))
@@ -1523,6 +1541,12 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
                 draw.AddCircle(sp,5.f*scale,ImGui::GetColorU32(ImGuiCol_CheckMark),16,1.8f*scale);
             }
             const bool draggingAngle=(dimensionDragKind==5 && dimensionDragIndex==dimensionSelected);
+            if(canInteract && !dimensionDragKind && !dimensionPlaceStage && !dimensionEllipse.active){
+                const auto at=toScreen(g.angleHandlePos);
+                if(at.x>=p.x+5 && at.y>=p.y+5 && at.x<end.x-5 && at.y<end.y-5)
+                    dimensionQA[16]={LONG(at.x)-4,LONG(at.y)-4,LONG(at.x)+4,LONG(at.y)+4};
+                if(hoveredPart==4 && labelContains(g))dimensionQA[24]=dimensionQA[16];
+            }
             drawFacePlaneGuides(itemRig,it,g,draggingAngle);
         }else if(preview){
             drawFacePlaneGuides(itemRig,it,g,true);
@@ -1751,7 +1775,8 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             draw.AddTriangleFilled(point(0,i*10),point(-3.5f,i*5),point(3.5f,i*5),white);
         }
         if(overMove && !dimensionDragKind)
-            MenuControls::tip("整组移动 · 拖动此按钮移动全部标注和基准体 · Shift 锁定方向",scale);
+            MenuControls::tip(hasMoveRig?"移动本块 · 只移动此基准体和关联标注 · Shift 锁定方向":
+                "移动本条 · 只移动此标注 · Shift 锁定方向",scale);
     }
     draw.PopClipRect();
 
@@ -1946,6 +1971,7 @@ inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool 
                 if(it.rigId>0 && dimensionModel.findRig(it.rigId))dimensionModel.activeRigId=it.rigId;
                 dimensionCustomLabelId=-1;
             }
+            if(i==0 || i==1)dimensionButtonBounds(i==0?19:25);
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip(rowLabel.c_str(),scale);
             if(sel)ImGui::PopStyleColor();
             ImGui::SameLine(0,menuDenseGap*scale);
@@ -2011,7 +2037,7 @@ inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool 
             requireText(label);
             if(isActive)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_Header));
             if(MenuControls::button(label.c_str(),scale,true,0.f,rowW)){
-                dimensionModel.activeRigId=r.id;
+                dimensionModel.activeRigId=r.id;dimensionSelected=-1;
             }
             if(isActive)ImGui::PopStyleColor();
             ImGui::SameLine(0,menuDenseGap*scale);
@@ -2798,6 +2824,7 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
                 requireText(dimensionModel.groupName);
                 dimensionToolMode=0;dimensionPlaceStage=0;
             }
+            dimensionButtonBounds(20);
             ImGui::EndGroup();
         }else{
             auto& activeRig=dimensionModel.activeRig();
@@ -2839,6 +2866,7 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
                 dimensionSelected=int(dimensionModel.items.size())-1;
                 dimensionToolMode=1;
             }
+            dimensionButtonBounds(21);
             ImGui::EndDisabled();
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
                 MenuControls::tip(!fits?"本组剩余条数不足，请新建标注组":isCyl?"根据当前圆柱一键生成底面直径 Ø 与高度 H 标注":"根据当前基准体一键生成长、宽、高三条标注",scale);
@@ -3044,7 +3072,7 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
         MenuControls::detailLine("正在静默读取 Photoshop 画布背景…",scale);
     }else{
         const bool isCyl=hasRigs && dimensionModel.activeRig().projection==DimensionMath::Projection::Cylinder;
-        const char* statusHint=dimensionDragKind==9?"整组移动 · Shift 锁定方向 · 松开完成 · Esc 取消":
+        const char* statusHint=dimensionDragKind==9?"移动本块 · Shift 锁定方向 · 松开完成 · Esc 取消":
             dimensionEllipse.active?"拖动圆心和轴端点贴合轮廓 · 在右侧选择 Ø 直径或 R 半径 · Esc 取消":
             dimensionPerspectiveMode?"拖动四角调整整组透视 · 实际尺寸不变 · Esc 退出调整":
             !hasRigs?

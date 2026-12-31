@@ -35,6 +35,11 @@ static void acceptGradientWindowEvent(const Json& event,const std::string& type)
             if(gradientPanel.offeredPaint.is_object() && !gradientPanel.offeredPaint.contains("opacity_stops"))
                 gradientPanel.offeredPaint["opacity_stops"]=Json::array();
             gradientPanel.refreshBar=true;
+        }else{
+            // A loading message without a visible matching invitation must
+            // never expose a swatch from an older menu.
+            gradientPanel.offeredPaint=nullptr;
+            gradientPanel.offeredStyle=nullptr;
         }
         // The invitation belongs to Caps until the pointer enters it.
         SetWindowLongPtrW(window,GWLP_HWNDPARENT,gradientAwaitingPointer?reinterpret_cast<LONG_PTR>(gradientAnchor):0);

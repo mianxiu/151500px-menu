@@ -287,6 +287,12 @@ static struct GradientOwner {
         if(current==pid)return foreground(front);
         return current==GetCurrentProcessId() && (front==editor || GetAncestor(front,GA_ROOTOWNER)==editor);
     }
+    bool returningToWorkspace(HWND front) const{
+        // The initial owner tick can land just after the first verified
+        // view. Only a real departure should suspend the newly drawn rail.
+        return (previousForeground || hidden) && front!=previousForeground &&
+            foreground(front) && !foreground(previousForeground);
+    }
     void update(HWND editor){
         const HWND front=GetForegroundWindow();
         const auto now=GetTickCount64();
@@ -325,12 +331,13 @@ static struct GradientOwner {
             // The backend saves this draft before checking its foreground write guard.
             gradientPanel.flush();
         }else if(!gradientPanel.terminal){
+            const bool returned=returningToWorkspace(front);
             if(hidden){
                 hidden=false;
                 SetWindowPos(editor,nullptr,0,0,0,0,
                     SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_SHOWWINDOW);
             }
-            if(front!=previousForeground && foreground(front) && !foreground(previousForeground) &&
+            if(returned &&
                gradientPanel.overlay && !gradientViewDirty && !gradientPanel.viewWaiting && !gradientRefreshAt){
                 gradientViewRetryUntil=now+gradientViewRetryWindow;
                 gradientRefreshAt=now+120;
