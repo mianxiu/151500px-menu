@@ -93,7 +93,7 @@ struct EditorColorPicker {
     float hexWidth() const {
         return ImGui::CalcTextSize("#FFFFFF").x+2*ImGui::GetStyle().FramePadding.x;
     }
-    bool draw(const char* id,float* rgb,const Target& scope,const char* mixed=nullptr,float hexWidthOverride=0.f,std::optional<RGB>* preview=nullptr,float dockWidth=0.f){
+    bool draw(const char* id,float* rgb,const Target& scope,const char* mixed=nullptr,float hexWidthOverride=0.f,std::optional<RGB>* preview=nullptr,float dockWidth=0.f,const char* swatchTip=nullptr){
         if(preview)preview->reset();
         ImGui::PushID(id);
         Target target=scope;target.id=ImGui::GetID("swatch");
@@ -138,6 +138,8 @@ struct EditorColorPicker {
                 popupTarget=target;draft=current;format(popupHex,draft);
                 ImGui::OpenPopup("选择颜色");
             }
+            if(swatchTip && *swatchTip && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+                MenuControls::tip(swatchTip,scale);
             if(ImGui::BeginPopup("选择颜色")){
                 if(!(popupTarget==target)||!enabled)ImGui::CloseCurrentPopup();
                 else{
@@ -174,6 +176,7 @@ struct EditorColorPicker {
                     *preview=draft;
             }
         }
+        if(hexWidthOverride>=0.f){
         ImGui::SameLine();
         if(inlineActive && inlineTarget.id==target.id && !(inlineTarget==target)){
             if(ImGui::GetActiveID()==ImGui::GetID("##hex"))ImGui::ClearActiveID();
@@ -195,6 +198,7 @@ struct EditorColorPicker {
         }else if(editing)inlineActive=false;
         if(entered || (editing && ImGui::IsItemDeactivatedAfterEdit() && !ImGui::IsKeyPressed(ImGuiKey_Escape,false))){
             const auto value=parse(display);if(value)accepted=value;
+        }
         }
         if(dockWidth>0){
             ImGui::SameLine();

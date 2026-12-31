@@ -1477,6 +1477,438 @@ static constexpr FigmaPathCommand styledPath128_4[] = {
     {'L', 7.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
     {'L', 6.00000000f, 6.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
 };
+static constexpr FigmaPathCommand styledPath130_0[] = {
+    {'M', 0.70000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 0.70000000f, 3.00000000f, 2.40000000f, 1.90000000f, 4.50000000f, 1.90000000f},
+    {'C', 6.60000000f, 1.90000000f, 8.30000000f, 3.00000000f, 8.30000000f, 4.50000000f},
+    {'C', 8.30000000f, 6.00000000f, 6.60000000f, 7.10000000f, 4.50000000f, 7.10000000f},
+    {'C', 2.40000000f, 7.10000000f, 0.70000000f, 6.00000000f, 0.70000000f, 4.50000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath130_1[] = {
+    {'M', 2.00000000f, 7.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.00000000f, 1.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath131_0[] = {
+    {'M', 2.00000000f, 1.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.00000000f, 1.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.10000000f, 7.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 0.90000000f, 7.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath132_0[] = {
+    {'M', 4.50000000f, 1.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 8.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath132_1[] = {
+    {'M', 1.00000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.00000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath132_2[] = {
+    {'M', 3.00000000f, 2.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 1.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.00000000f, 2.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath132_3[] = {
+    {'M', 3.00000000f, 6.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 8.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.00000000f, 6.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath132_4[] = {
+    {'M', 2.50000000f, 3.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 1.00000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 2.50000000f, 6.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath132_5[] = {
+    {'M', 6.50000000f, 3.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.00000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.50000000f, 6.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath133_0[] = {
+    {'M', 4.50000000f, 0.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.00000000f, 2.70000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.00000000f, 6.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 8.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 1.00000000f, 6.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 1.00000000f, 2.70000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath133_1[] = {
+    {'M', 1.00000000f, 2.70000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 4.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.00000000f, 2.70000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath133_2[] = {
+    {'M', 4.50000000f, 4.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 8.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath134_0[] = {
+    {'M', 1.50000000f, 2.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 1.50000000f, 1.50000000f, 2.80000000f, 1.00000000f, 4.50000000f, 1.00000000f},
+    {'C', 6.20000000f, 1.00000000f, 7.50000000f, 1.50000000f, 7.50000000f, 2.40000000f},
+    {'C', 7.50000000f, 3.30000000f, 6.20000000f, 3.80000000f, 4.50000000f, 3.80000000f},
+    {'C', 2.80000000f, 3.80000000f, 1.50000000f, 3.30000000f, 1.50000000f, 2.40000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath134_1[] = {
+    {'M', 1.50000000f, 2.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 1.50000000f, 6.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 1.50000000f, 7.50000000f, 2.80000000f, 8.00000000f, 4.50000000f, 8.00000000f},
+    {'C', 6.20000000f, 8.00000000f, 7.50000000f, 7.50000000f, 7.50000000f, 6.60000000f},
+    {'L', 7.50000000f, 2.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath135_0[] = {
+    {'M', 4.50000000f, 4.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 1.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath135_1[] = {
+    {'M', 3.20000000f, 2.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 1.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.80000000f, 2.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath135_2[] = {
+    {'M', 4.50000000f, 4.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.00000000f, 7.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath135_3[] = {
+    {'M', 6.50000000f, 7.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.00000000f, 7.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.50000000f, 5.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath135_4[] = {
+    {'M', 4.50000000f, 4.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 1.00000000f, 7.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath135_5[] = {
+    {'M', 1.50000000f, 5.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 1.00000000f, 7.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 2.50000000f, 7.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath136_0[] = {
+    {'M', 4.00000000f, 1.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.90000000f, 3.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.50000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.90000000f, 5.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.00000000f, 8.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 3.10000000f, 5.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 0.50000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 3.10000000f, 3.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath136_1[] = {
+    {'M', 7.30000000f, 0.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.70000000f, 1.90000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.80000000f, 2.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.70000000f, 2.70000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.30000000f, 3.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.90000000f, 2.70000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.80000000f, 2.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.90000000f, 1.90000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath137_0[] = {
+    {'M', 1.80000000f, 3.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.30000000f, 3.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 6.90000000f, 3.50000000f, 7.80000000f, 4.50000000f, 7.80000000f, 5.70000000f},
+    {'C', 7.80000000f, 6.90000000f, 6.80000000f, 7.80000000f, 5.20000000f, 7.80000000f},
+    {'L', 3.00000000f, 7.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath137_1[] = {
+    {'M', 3.60000000f, 1.70000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 1.60000000f, 3.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 3.60000000f, 5.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath138_0[] = {
+    {'M', 7.20000000f, 3.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 3.70000000f, 3.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 2.10000000f, 3.50000000f, 1.20000000f, 4.50000000f, 1.20000000f, 5.70000000f},
+    {'C', 1.20000000f, 6.90000000f, 2.20000000f, 7.80000000f, 3.80000000f, 7.80000000f},
+    {'L', 6.00000000f, 7.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath138_1[] = {
+    {'M', 5.40000000f, 1.70000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.40000000f, 3.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.40000000f, 5.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath139_0[] = {
+    {'M', 0.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.00000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath139_1[] = {
+    {'M', 8.40000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.20000000f, 2.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.20000000f, 7.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath140_0[] = {
+    {'M', 0.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath140_1[] = {
+    {'M', 4.60000000f, 1.90000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.60000000f, 7.10000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath141_0[] = {
+    {'M', 0.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.00000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath141_1[] = {
+    {'M', 7.00000000f, 1.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.00000000f, 7.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath142_0[] = {
+    {'M', 0.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.40000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath142_1[] = {
+    {'M', 4.60000000f, 7.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.90000000f, 1.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath143_0[] = {
+    {'M', 0.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath144_0[] = {
+    {'M', 0.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.40000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath144_1[] = {
+    {'M', 6.30000000f, 2.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.30000000f, 7.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.00000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath145_0[] = {
+    {'M', 0.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath145_1[] = {
+    {'M', 4.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 4.60000000f, 3.50000000f, 5.40000000f, 2.70000000f, 6.40000000f, 2.70000000f},
+    {'C', 7.40000000f, 2.70000000f, 8.20000000f, 3.50000000f, 8.20000000f, 4.50000000f},
+    {'C', 8.20000000f, 5.50000000f, 7.40000000f, 6.30000000f, 6.40000000f, 6.30000000f},
+    {'C', 5.40000000f, 6.30000000f, 4.60000000f, 5.50000000f, 4.60000000f, 4.50000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath146_0[] = {
+    {'M', 0.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.40000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath147_0[] = {
+    {'M', 0.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 2.50000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath147_1[] = {
+    {'M', 3.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.40000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath147_2[] = {
+    {'M', 6.50000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.40000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath148_0[] = {
+    {'M', 0.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 3.20000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath148_2[] = {
+    {'M', 5.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.40000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath149_0[] = {
+    {'M', 2.00000000f, 7.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 1.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.00000000f, 7.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath149_1[] = {
+    {'M', 2.90000000f, 5.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.10000000f, 5.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath150_0[] = {
+    {'M', 3.20000000f, 1.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 3.20000000f, 7.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath150_1[] = {
+    {'M', 5.80000000f, 1.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.80000000f, 7.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath150_2[] = {
+    {'M', 0.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 2.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath150_3[] = {
+    {'M', 6.20000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.40000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath151_0[] = {
+    {'M', 0.90000000f, 2.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 0.90000000f, 6.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath151_1[] = {
+    {'M', 4.50000000f, 2.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 6.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath151_2[] = {
+    {'M', 0.90000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath152_0[] = {
+    {'M', 0.80000000f, 6.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.20000000f, 6.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath152_1[] = {
+    {'M', 2.50000000f, 6.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.40000000f, 2.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.20000000f, 2.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath153_0[] = {
+    {'M', 0.80000000f, 2.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 0.80000000f, 6.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath153_1[] = {
+    {'M', 8.20000000f, 2.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.20000000f, 6.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath153_2[] = {
+    {'M', 0.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 2.70000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath153_3[] = {
+    {'M', 6.30000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.20000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath154_0[] = {
+    {'M', 3.60000000f, 5.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 2.40000000f, 6.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 1.60000000f, 7.60000000f, 0.80000000f, 6.80000000f, 1.60000000f, 6.00000000f},
+    {'L', 2.80000000f, 4.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 3.40000000f, 4.20000000f, 4.10000000f, 4.20000000f, 4.60000000f, 4.60000000f},
+};
+static constexpr FigmaPathCommand styledPath154_1[] = {
+    {'M', 5.40000000f, 3.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.60000000f, 2.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 7.40000000f, 1.40000000f, 8.20000000f, 2.20000000f, 7.40000000f, 3.00000000f},
+    {'L', 6.20000000f, 4.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 5.60000000f, 4.80000000f, 4.90000000f, 4.80000000f, 4.40000000f, 4.40000000f},
+};
+static constexpr FigmaPathCommand styledPath155_0[] = {
+    {'M', 1.00000000f, 7.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.00000000f, 7.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath155_1[] = {
+    {'M', 1.00000000f, 7.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 7.20000000f, 1.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath155_2[] = {
+    {'M', 5.00000000f, 7.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 5.00000000f, 5.80000000f, 4.30000000f, 4.50000000f, 3.40000000f, 3.80000000f},
+};
+static constexpr FigmaPathCommand styledPath156_0[] = {
+    {'M', 0.80000000f, 7.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.20000000f, 7.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath156_1[] = {
+    {'M', 2.80000000f, 7.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.60000000f, 1.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath157_0[] = {
+    {'M', 4.50000000f, 1.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 7.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath157_1[] = {
+    {'M', 2.60000000f, 3.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 1.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.40000000f, 3.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath157_2[] = {
+    {'M', 2.60000000f, 6.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 7.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.40000000f, 6.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath159_0[] = {
+    {'M', 0.80000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath159_1[] = {
+    {'M', 8.40000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 3.80000000f, 1.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 3.80000000f, 7.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath160_0[] = {
+    {'M', 0.80000000f, 5.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.20000000f, 5.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath160_1[] = {
+    {'M', 4.50000000f, 1.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 8.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath161_0[] = {
+    {'M', 0.60000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 2.70000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath161_1[] = {
+    {'M', 6.30000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.40000000f, 4.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath162_0[] = {
+    {'M', 2.40000000f, 1.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 2.40000000f, 7.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath162_1[] = {
+    {'M', 2.40000000f, 1.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.20000000f, 1.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 6.40000000f, 1.60000000f, 6.80000000f, 2.30000000f, 6.80000000f, 3.00000000f},
+    {'C', 6.80000000f, 3.80000000f, 6.20000000f, 4.30000000f, 5.20000000f, 4.30000000f},
+    {'L', 2.40000000f, 4.30000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath162_2[] = {
+    {'M', 2.40000000f, 4.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.60000000f, 4.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'C', 6.80000000f, 4.40000000f, 7.30000000f, 5.10000000f, 7.30000000f, 5.90000000f},
+    {'C', 7.30000000f, 6.80000000f, 6.60000000f, 7.40000000f, 5.50000000f, 7.40000000f},
+    {'L', 2.40000000f, 7.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath163_0[] = {
+    {'M', 1.00000000f, 7.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.00000000f, 7.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath163_1[] = {
+    {'M', 2.30000000f, 2.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.70000000f, 2.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath163_2[] = {
+    {'M', 4.50000000f, 2.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.50000000f, 5.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath164_0[] = {
+    {'M', 1.00000000f, 7.80000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.00000000f, 3.20000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath164_1[] = {
+    {'M', 2.00000000f, 4.60000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.80000000f, 2.10000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath164_2[] = {
+    {'M', 3.90000000f, 3.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 5.20000000f, 5.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath165_0[] = {
+    {'M', 1.20000000f, 6.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.60000000f, 1.50000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 8.10000000f, 2.90000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 4.70000000f, 7.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'Z', 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath165_1[] = {
+    {'M', 3.30000000f, 3.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 6.00000000f, 4.40000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
+static constexpr FigmaPathCommand styledPath165_2[] = {
+    {'M', 4.70000000f, 3.90000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+    {'L', 3.70000000f, 5.70000000f, 0.00000000f, 0.00000000f, 0.00000000f, 0.00000000f},
+};
 
 static void styledPath(ImDrawList* draw,const FigmaPathCommand* path,int count,ImVec2 at,float unit,ImU32 ink,float stroke) {
     auto point=[&](float x,float y){return ImVec2{at.x+x*unit,at.y+y*unit};};
@@ -2251,6 +2683,182 @@ static void drawStyledMenuIcon(ImDrawList* draw,int icon,ImVec2 at,float size,Im
         styledPath(draw,styledPath128_2,sizeof(styledPath128_2)/sizeof(*styledPath128_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
         styledPath(draw,styledPath128_3,sizeof(styledPath128_3)/sizeof(*styledPath128_3),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
         styledPath(draw,styledPath128_4,sizeof(styledPath128_4)/sizeof(*styledPath128_4),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 130:
+        styledPath(draw,styledPath130_0,sizeof(styledPath130_0)/sizeof(*styledPath130_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath130_1,sizeof(styledPath130_1)/sizeof(*styledPath130_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 131:
+        styledPath(draw,styledPath131_0,sizeof(styledPath131_0)/sizeof(*styledPath131_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        draw->AddRectFilled(p(1.20000000f,1.00000000f),p(2.80000000f,2.60000000f),color(0.00000000f),0.00000000f*unit);
+        draw->AddRectFilled(p(6.20000000f,1.00000000f),p(7.80000000f,2.60000000f),color(0.00000000f),0.00000000f*unit);
+        draw->AddRectFilled(p(7.20000000f,6.40000000f),p(8.80000000f,8.00000000f),color(0.00000000f),0.00000000f*unit);
+        draw->AddRectFilled(p(0.20000000f,6.40000000f),p(1.80000000f,8.00000000f),color(0.00000000f),0.00000000f*unit);
+        break;
+    case 132:
+        styledPath(draw,styledPath132_0,sizeof(styledPath132_0)/sizeof(*styledPath132_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath132_1,sizeof(styledPath132_1)/sizeof(*styledPath132_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath132_2,sizeof(styledPath132_2)/sizeof(*styledPath132_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath132_3,sizeof(styledPath132_3)/sizeof(*styledPath132_3),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath132_4,sizeof(styledPath132_4)/sizeof(*styledPath132_4),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath132_5,sizeof(styledPath132_5)/sizeof(*styledPath132_5),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 133:
+        styledPath(draw,styledPath133_0,sizeof(styledPath133_0)/sizeof(*styledPath133_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath133_1,sizeof(styledPath133_1)/sizeof(*styledPath133_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath133_2,sizeof(styledPath133_2)/sizeof(*styledPath133_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 134:
+        styledPath(draw,styledPath134_0,sizeof(styledPath134_0)/sizeof(*styledPath134_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath134_1,sizeof(styledPath134_1)/sizeof(*styledPath134_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 135:
+        styledPath(draw,styledPath135_0,sizeof(styledPath135_0)/sizeof(*styledPath135_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath135_1,sizeof(styledPath135_1)/sizeof(*styledPath135_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath135_2,sizeof(styledPath135_2)/sizeof(*styledPath135_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath135_3,sizeof(styledPath135_3)/sizeof(*styledPath135_3),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath135_4,sizeof(styledPath135_4)/sizeof(*styledPath135_4),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath135_5,sizeof(styledPath135_5)/sizeof(*styledPath135_5),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 136:
+        styledPath(draw,styledPath136_0,sizeof(styledPath136_0)/sizeof(*styledPath136_0),at,unit,color(0.00000000f),strokeWidth(0.00000000f));
+        styledPath(draw,styledPath136_1,sizeof(styledPath136_1)/sizeof(*styledPath136_1),at,unit,color(0.00000000f),strokeWidth(0.00000000f));
+        break;
+    case 137:
+        styledPath(draw,styledPath137_0,sizeof(styledPath137_0)/sizeof(*styledPath137_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath137_1,sizeof(styledPath137_1)/sizeof(*styledPath137_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 138:
+        styledPath(draw,styledPath138_0,sizeof(styledPath138_0)/sizeof(*styledPath138_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath138_1,sizeof(styledPath138_1)/sizeof(*styledPath138_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 139:
+        styledPath(draw,styledPath139_0,sizeof(styledPath139_0)/sizeof(*styledPath139_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath139_1,sizeof(styledPath139_1)/sizeof(*styledPath139_1),at,unit,color(0.00000000f),strokeWidth(0.00000000f));
+        break;
+    case 140:
+        styledPath(draw,styledPath140_0,sizeof(styledPath140_0)/sizeof(*styledPath140_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath140_1,sizeof(styledPath140_1)/sizeof(*styledPath140_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 141:
+        styledPath(draw,styledPath141_0,sizeof(styledPath141_0)/sizeof(*styledPath141_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath141_1,sizeof(styledPath141_1)/sizeof(*styledPath141_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 142:
+        styledPath(draw,styledPath142_0,sizeof(styledPath142_0)/sizeof(*styledPath142_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath142_1,sizeof(styledPath142_1)/sizeof(*styledPath142_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 143:
+        styledPath(draw,styledPath143_0,sizeof(styledPath143_0)/sizeof(*styledPath143_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        draw->AddCircleFilled(p(6.40000000f,4.50000000f),1.80000000f*unit,color(0.00000000f),32);
+        break;
+    case 144:
+        styledPath(draw,styledPath144_0,sizeof(styledPath144_0)/sizeof(*styledPath144_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath144_1,sizeof(styledPath144_1)/sizeof(*styledPath144_1),at,unit,color(0.00000000f),strokeWidth(0.00000000f));
+        break;
+    case 145:
+        styledPath(draw,styledPath145_0,sizeof(styledPath145_0)/sizeof(*styledPath145_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath145_1,sizeof(styledPath145_1)/sizeof(*styledPath145_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 146:
+        styledPath(draw,styledPath146_0,sizeof(styledPath146_0)/sizeof(*styledPath146_0),at,unit,color(0.00000000f),strokeWidth(1.10000000f));
+        break;
+    case 147:
+        styledPath(draw,styledPath147_0,sizeof(styledPath147_0)/sizeof(*styledPath147_0),at,unit,color(0.00000000f),strokeWidth(1.10000000f));
+        styledPath(draw,styledPath147_1,sizeof(styledPath147_1)/sizeof(*styledPath147_1),at,unit,color(0.00000000f),strokeWidth(1.10000000f));
+        styledPath(draw,styledPath147_2,sizeof(styledPath147_2)/sizeof(*styledPath147_2),at,unit,color(0.00000000f),strokeWidth(1.10000000f));
+        break;
+    case 148:
+        styledPath(draw,styledPath148_0,sizeof(styledPath148_0)/sizeof(*styledPath148_0),at,unit,color(0.00000000f),strokeWidth(1.10000000f));
+        draw->AddCircleFilled(p(4.50000000f,4.50000000f),0.65000000f*unit,color(0.00000000f),32);
+        styledPath(draw,styledPath148_2,sizeof(styledPath148_2)/sizeof(*styledPath148_2),at,unit,color(0.00000000f),strokeWidth(1.10000000f));
+        break;
+    case 149:
+        styledPath(draw,styledPath149_0,sizeof(styledPath149_0)/sizeof(*styledPath149_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath149_1,sizeof(styledPath149_1)/sizeof(*styledPath149_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 150:
+        styledPath(draw,styledPath150_0,sizeof(styledPath150_0)/sizeof(*styledPath150_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath150_1,sizeof(styledPath150_1)/sizeof(*styledPath150_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath150_2,sizeof(styledPath150_2)/sizeof(*styledPath150_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath150_3,sizeof(styledPath150_3)/sizeof(*styledPath150_3),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        draw->AddRectFilled(p(4.00000000f,3.60000000f),p(5.00000000f,5.40000000f),color(0.00000000f),0.00000000f*unit);
+        break;
+    case 151:
+        styledPath(draw,styledPath151_0,sizeof(styledPath151_0)/sizeof(*styledPath151_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath151_1,sizeof(styledPath151_1)/sizeof(*styledPath151_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath151_2,sizeof(styledPath151_2)/sizeof(*styledPath151_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        draw->AddRectFilled(p(5.60000000f,3.40000000f),p(8.30000000f,5.60000000f),color(0.00000000f),0.00000000f*unit);
+        break;
+    case 152:
+        styledPath(draw,styledPath152_0,sizeof(styledPath152_0)/sizeof(*styledPath152_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath152_1,sizeof(styledPath152_1)/sizeof(*styledPath152_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        draw->AddRectFilled(p(5.10000000f,1.10000000f),p(8.00000000f,2.20000000f),color(0.00000000f),0.00000000f*unit);
+        break;
+    case 153:
+        styledPath(draw,styledPath153_0,sizeof(styledPath153_0)/sizeof(*styledPath153_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath153_1,sizeof(styledPath153_1)/sizeof(*styledPath153_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath153_2,sizeof(styledPath153_2)/sizeof(*styledPath153_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath153_3,sizeof(styledPath153_3)/sizeof(*styledPath153_3),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        draw->AddRectFilled(p(3.30000000f,3.30000000f),p(5.70000000f,5.70000000f),color(0.00000000f),0.00000000f*unit);
+        break;
+    case 154:
+        styledPath(draw,styledPath154_0,sizeof(styledPath154_0)/sizeof(*styledPath154_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath154_1,sizeof(styledPath154_1)/sizeof(*styledPath154_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 155:
+        styledPath(draw,styledPath155_0,sizeof(styledPath155_0)/sizeof(*styledPath155_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath155_1,sizeof(styledPath155_1)/sizeof(*styledPath155_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath155_2,sizeof(styledPath155_2)/sizeof(*styledPath155_2),at,unit,color(0.45000000f),strokeWidth(1.00000000f));
+        break;
+    case 156:
+        styledPath(draw,styledPath156_0,sizeof(styledPath156_0)/sizeof(*styledPath156_0),at,unit,color(0.45000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath156_1,sizeof(styledPath156_1)/sizeof(*styledPath156_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        draw->AddCircleFilled(p(5.60000000f,1.80000000f),0.95000000f*unit,color(0.00000000f),32);
+        break;
+    case 157:
+        styledPath(draw,styledPath157_0,sizeof(styledPath157_0)/sizeof(*styledPath157_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath157_1,sizeof(styledPath157_1)/sizeof(*styledPath157_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath157_2,sizeof(styledPath157_2)/sizeof(*styledPath157_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 158:
+        bar(0.80000000f,1.30000000f,7.40000000f,0.90000000f,0.00000000f);
+        draw->AddRectFilled(p(0.80000000f,3.60000000f),p(8.20000000f,5.10000000f),color(0.00000000f),0.00000000f*unit);
+        draw->AddRectFilled(p(0.80000000f,6.20000000f),p(8.20000000f,8.20000000f),color(0.00000000f),0.00000000f*unit);
+        break;
+    case 159:
+        styledPath(draw,styledPath159_0,sizeof(styledPath159_0)/sizeof(*styledPath159_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath159_1,sizeof(styledPath159_1)/sizeof(*styledPath159_1),at,unit,color(0.00000000f),strokeWidth(0.00000000f));
+        break;
+    case 160:
+        styledPath(draw,styledPath160_0,sizeof(styledPath160_0)/sizeof(*styledPath160_0),at,unit,color(0.45000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath160_1,sizeof(styledPath160_1)/sizeof(*styledPath160_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        bar(3.00000000f,1.10000000f,3.00000000f,1.00000000f,0.00000000f);
+        break;
+    case 161:
+        styledPath(draw,styledPath161_0,sizeof(styledPath161_0)/sizeof(*styledPath161_0),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath161_1,sizeof(styledPath161_1)/sizeof(*styledPath161_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        draw->AddRectFilled(p(3.60000000f,2.80000000f),p(5.40000000f,6.20000000f),color(0.45000000f),0.00000000f*unit);
+        break;
+    case 162:
+        styledPath(draw,styledPath162_0,sizeof(styledPath162_0)/sizeof(*styledPath162_0),at,unit,color(0.00000000f),strokeWidth(1.40000000f));
+        styledPath(draw,styledPath162_1,sizeof(styledPath162_1)/sizeof(*styledPath162_1),at,unit,color(0.00000000f),strokeWidth(1.20000000f));
+        styledPath(draw,styledPath162_2,sizeof(styledPath162_2)/sizeof(*styledPath162_2),at,unit,color(0.00000000f),strokeWidth(1.20000000f));
+        break;
+    case 163:
+        styledPath(draw,styledPath163_0,sizeof(styledPath163_0)/sizeof(*styledPath163_0),at,unit,color(0.45000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath163_1,sizeof(styledPath163_1)/sizeof(*styledPath163_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath163_2,sizeof(styledPath163_2)/sizeof(*styledPath163_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 164:
+        styledPath(draw,styledPath164_0,sizeof(styledPath164_0)/sizeof(*styledPath164_0),at,unit,color(0.45000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath164_1,sizeof(styledPath164_1)/sizeof(*styledPath164_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath164_2,sizeof(styledPath164_2)/sizeof(*styledPath164_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        break;
+    case 165:
+        styledPath(draw,styledPath165_0,sizeof(styledPath165_0)/sizeof(*styledPath165_0),at,unit,color(0.45000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath165_1,sizeof(styledPath165_1)/sizeof(*styledPath165_1),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
+        styledPath(draw,styledPath165_2,sizeof(styledPath165_2)/sizeof(*styledPath165_2),at,unit,color(0.00000000f),strokeWidth(1.00000000f));
         break;
     }
 }

@@ -134,6 +134,8 @@ def publish(directory, notes):
         check_asset(asset, asset['name'], local[asset['name']])
     (directory / 'public-release.json').write_text(json.dumps(latest, ensure_ascii=False, indent=2), 'utf-8')
     print(latest['html_url'], flush=True)
+    from tools.dist_retention import clean_dist
+    clean_dist(published_from=directory)
 
 
 if __name__ == '__main__':

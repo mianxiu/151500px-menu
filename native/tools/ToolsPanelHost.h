@@ -198,6 +198,10 @@ struct MenuToolsPanel {
     void dimensionPlaceEllipse(int kind);
     int dimensionSelected=-1,dimensionToolMode=1,dimensionAxisLock=0,dimensionPlaceStage=0;
     int dimensionDragKind=0,dimensionDragIndex=-1,dimensionEditingGroupId=0,dimensionCustomLabelId=-1;
+    int dimensionLeftDrawer=-1; // -1 auto, 0 collapsed, 1 expanded
+    int dimensionNarrowTab=0; // 0 properties, 1 layers (narrow window dock)
+    bool dimensionScaleExpanded=false,dimensionPresetsExpanded=false;
+    std::set<int> dimensionCollapsedRigs;
     bool dimensionShowRig=true,dimensionDirty=false;
     DimensionMath::Vec2 dimensionDragOriginDoc{},dimensionDragPivotDoc{};
     DimensionMath::Rig dimensionDragRigSnapshot{};
@@ -248,7 +252,8 @@ struct MenuToolsPanel {
     void dimensionSwitchTargetGroup(int groupId);
     void dimensionReceiveRead(const Json& result);
     void drawDimensionCanvas(float scale,ImU32 pasteboard,bool available);
-    void drawDimensionLeftPanel(float scale,float width,bool canEdit);
+    void drawDimensionToolRail(float scale,float width,float height,bool available,bool hostForeground,bool canEdit);
+    void drawDimensionLeftPanel(float scale,float width,float height,bool canEdit);
     void drawDimensionRightPanel(float scale,float width,bool canEdit);
     void drawStandaloneDimension(float scale,float gap,float h,ImU32 pasteboardColor,bool available,bool hostForeground,
                                  bool toolbarInTitle,ImVec2 titleStart,float windowButtonsX,float titleHeight);
@@ -420,10 +425,10 @@ struct MenuToolsPanel {
     std::string tableEditOriginal,tablePasteStatus;
 
     void captureTable();
-    bool editorColor(const char* id,float* rgb,bool character=false,const char* mixed=nullptr,float hexWidthOverride=0.f,float dockWidth=0.f){
+    bool editorColor(const char* id,float* rgb,bool character=false,const char* mixed=nullptr,float hexWidthOverride=0.f,float dockWidth=0.f,const char* swatchTip=nullptr){
         const EditorColorPicker::Target target{0,menuEpoch,revision,character?propertyRange("color"):std::array<int,2>{}};
         std::optional<EditorColorPicker::RGB> preview;
-        const bool accepted=editorColors.draw(id,rgb,target,mixed,hexWidthOverride,character?&preview:nullptr,dockWidth);
+        const bool accepted=editorColors.draw(id,rgb,target,mixed,hexWidthOverride,character?&preview:nullptr,dockWidth,swatchTip);
         if(character)setInkPreview(preview,target.range);
         return accepted;
     }

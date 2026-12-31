@@ -137,6 +137,27 @@ struct PropertyRowSpacing {
     explicit PropertyRowSpacing(float scale){ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{menuPanelGap*scale,menuCompactGap*scale});}
     ~PropertyRowSpacing(){ImGui::PopStyleVar();}
 };
+struct CompactInspectorStyle {
+    explicit CompactInspectorStyle(float scale){
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{5.f*scale,std::max(0.f,(22.f*scale-ImGui::GetFontSize())*.5f)});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{6.f*scale,5.f*scale});
+    }
+    ~CompactInspectorStyle(){ImGui::PopStyleVar(2);}
+};
+struct CompactToolRailStyle {
+    explicit CompactToolRailStyle(float scale){
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{3.f*scale,4.f*scale});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{4.f*scale,4.f*scale});
+    }
+    ~CompactToolRailStyle(){ImGui::PopStyleVar(2);}
+};
+struct LayerListStyle {
+    LayerListStyle(){
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0.f,0.f});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0.f,0.f});
+    }
+    ~LayerListStyle(){ImGui::PopStyleVar(2);}
+};
 struct CharacterRibbonStyle {
     explicit CharacterRibbonStyle(float scale){
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{8.f*scale,7.f*scale});
@@ -442,6 +463,351 @@ inline void sectionHeading(const char* label,float scale,bool spaceBefore=true){
             ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
     }
     ImGui::NewLine();
+}
+inline void compactHeading(const char* label,float scale,bool spaceBefore=true){
+    if(spaceBefore)ImGui::Dummy({0.f,5.f*scale});
+    const auto origin=ImGui::GetCursorScreenPos();
+    const float avail=ImGui::GetContentRegionAvail().x;
+    MenuTextStyle text(MenuTextRole::Secondary);
+    const auto size=ImGui::CalcTextSize(label);
+    const float h=size.y;
+    auto* draw=ImGui::GetWindowDrawList();
+    draw->AddText(origin,ImGui::GetColorU32(ImGuiCol_PlotLines),label);
+    const float lineStart=origin.x+size.x+6.f*scale;
+    const float lineEnd=origin.x+avail;
+    if(lineEnd>lineStart){
+        const float y=std::round(origin.y+h*.5f);
+        draw->AddLine({lineStart,y},{lineEnd,y},ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
+    }
+    ImGui::Dummy({avail,h});
+}
+inline bool toolRailLabeledButton(const char* id,int icon,const char* label,float scale,float width,bool selected=false,const char* tipText=nullptr){
+    const float h=std::round(26.f*scale);
+    const auto a=ImGui::GetCursorScreenPos();
+    const ImVec2 b={a.x+width,a.y+h};
+    const bool clicked=ImGui::InvisibleButton(id,{width,h},ImGuiButtonFlags_EnableNav);
+    const bool disabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
+    if(!disabled)buttonCursor();
+    auto* draw=ImGui::GetWindowDrawList();
+    const bool active=!disabled && ImGui::IsItemActive();
+    const bool hovered=!disabled && ImGui::IsItemHovered();
+    const ImGuiCol fillRole=active?ImGuiCol_ButtonActive:selected?ImGuiCol_Header:hovered?ImGuiCol_ButtonHovered:ImGuiCol_WindowBg;
+    if(!disabled && (selected || hovered || active)){
+        draw->AddRectFilled(a,b,ImGui::GetColorU32(fillRole),ImGui::GetStyle().FrameRounding);
+        if(selected){
+            const float barW=std::max(2.f,2.5f*scale);
+            draw->AddRectFilled({a.x+scale,a.y+4.f*scale},{a.x+scale+barW,b.y-4.f*scale},
+                ImGui::GetColorU32(ImGuiCol_CheckMark),barW*.5f);
+            outline(draw,a,b,scale);
+        }
+    }
+    const float padL=6.f*scale;
+    const float glyph=std::min(13.f*scale,h-10.f*scale);
+    const auto ink=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text);
+    drawControlIcon(draw,icon,{a.x+padL,a.y+(h-glyph)*.5f},glyph,ink,ImGui::GetColorU32(fillRole));
+    if(label && *label){
+        const float textX=a.x+padL+glyph+5.f*scale;
+        const float textY=std::round(a.y+(h-ImGui::GetTextLineHeight())*.5f);
+        draw->PushClipRect({textX,a.y},{b.x-3.f*scale,b.y},true);
+        draw->AddText({textX,textY},ink,label);
+        draw->PopClipRect();
+    }
+    ImGui::RenderNavCursor(ImRect(a,b),ImGui::GetItemID());
+    if(tipText && *tipText && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+        tip(tipText,scale);
+    return clicked && !disabled;
+}
+inline bool toolRailButton(const char* id,int icon,float scale,float side,bool selected=false,const char* tipText=nullptr,int badgeCount=0){
+    const auto a=ImGui::GetCursorScreenPos();
+    const ImVec2 b={a.x+side,a.y+side};
+    const bool clicked=ImGui::InvisibleButton(id,{side,side},ImGuiButtonFlags_EnableNav);
+    const bool disabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
+    if(!disabled)buttonCursor();
+    auto* draw=ImGui::GetWindowDrawList();
+    const bool active=!disabled && ImGui::IsItemActive();
+    const bool hovered=!disabled && ImGui::IsItemHovered();
+    const ImGuiCol fillRole=active?ImGuiCol_ButtonActive:selected?ImGuiCol_Header:hovered?ImGuiCol_ButtonHovered:ImGuiCol_Button;
+    if(!disabled && (selected || hovered || active)){
+        draw->AddRectFilled(a,b,ImGui::GetColorU32(fillRole),ImGui::GetStyle().FrameRounding);
+        if(selected){
+            const float barW=std::max(2.f,2.f*scale);
+            draw->AddRectFilled({a.x+scale,a.y+4.f*scale},{a.x+scale+barW,b.y-4.f*scale},
+                ImGui::GetColorU32(ImGuiCol_CheckMark),barW*.5f);
+            outline(draw,a,b,scale);
+        }
+    }
+    const float glyph=std::max(scale,std::min(figmaDisplayIconSize*scale,side-8.f*scale));
+    const auto ink=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text);
+    drawControlIcon(draw,icon,{a.x+(side-glyph)*.5f,a.y+(side-glyph)*.5f},glyph,ink,ImGui::GetColorU32(fillRole));
+    if(badgeCount>0 && !disabled){
+        char buf[12];
+        std::snprintf(buf,sizeof(buf),"%d",std::min(badgeCount,99));
+        MenuTextStyle sec(MenuTextRole::Shortcut);
+        const auto ts=ImGui::CalcTextSize(buf);
+        const ImVec2 bp{b.x-ts.x-1.f*scale,b.y-ts.y};
+        draw->AddText(bp,ImGui::GetColorU32(ImGuiCol_CheckMark),buf);
+    }
+    ImGui::RenderNavCursor(ImRect(a,b),ImGui::GetItemID());
+    if(tipText && *tipText && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+        tip(tipText,scale);
+    return clicked && !disabled;
+}
+inline void toolRailDivider(float width,float scale){
+    const auto p=ImGui::GetCursorScreenPos();
+    const float pad=2.f*scale;
+    const float y=std::round(p.y+pad);
+    ImGui::GetWindowDrawList()->AddLine({p.x+pad,y},{p.x+width-pad,y},ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
+    ImGui::Dummy({width,2.f*pad});
+}
+struct PsLayerRowSpec {
+    const char* id="##row";
+    const char* title="";
+    const char* tag="";
+    int thumbIcon=128;
+    ImU32 colorTag=0;
+    int indentLevel=0;
+    bool isGroup=false;
+    bool expanded=true;
+    bool hasEye=false;
+    bool visible=true;
+    bool selected=false;
+    const char* tooltip=nullptr;
+};
+struct PsLayerRowResult {
+    bool clicked=false;
+    bool doubleClicked=false;
+    bool rightClicked=false;
+    bool eyeToggled=false;
+    bool expandToggled=false;
+};
+inline PsLayerRowResult psLayerRow(const PsLayerRowSpec& spec,float width,float scale){
+    PsLayerRowResult res{};
+    const float h=std::round(26.f*scale);
+    const float eyeW=std::round(24.f*scale);
+    const float borderW=menuControlBorder*scale;
+    const auto origin=ImGui::GetCursorScreenPos();
+    const ImVec2 end={origin.x+width,origin.y+h};
+    auto* draw=ImGui::GetWindowDrawList();
+    const bool disabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
+
+    ImGui::PushID(spec.id);
+    // 1. Left PS Eye / Color-label column
+    const ImVec2 eyeEnd={origin.x+eyeW,end.y};
+    if(spec.hasEye){
+        ImGui::SetCursorScreenPos(origin);
+        if(ImGui::InvisibleButton("##eye",{eyeW,h},ImGuiButtonFlags_EnableNav) && !disabled)res.eyeToggled=true;
+        if(!disabled)buttonCursor();
+        const bool eyeHover=!disabled && ImGui::IsItemHovered();
+        if(eyeHover){
+            draw->AddRectFilled(origin,eyeEnd,ImGui::GetColorU32(ImGuiCol_ButtonHovered));
+            tip(spec.visible?"隐藏此基准体":"显示此基准体",scale);
+        }
+        if(spec.visible || eyeHover){
+            const float g=std::min(12.f*scale,eyeW-8.f*scale);
+            const ImU32 eyeInk=ImGui::GetColorU32(spec.visible?(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text):ImGuiCol_PlotLines);
+            drawControlIcon(draw,spec.visible?123:124,{origin.x+(eyeW-g)*.5f,origin.y+(h-g)*.5f},g,eyeInk,ImGui::GetColorU32(ImGuiCol_WindowBg));
+        }
+    }else if(spec.colorTag!=0){
+        // Subtle PS layer color-label bar inside the eye gutter
+        const float barW=std::max(3.f,3.5f*scale),barH=std::round(h-8.f*scale);
+        const float bx=std::round(origin.x+(eyeW-barW)*.5f),by=std::round(origin.y+(h-barH)*.5f);
+        draw->AddRectFilled({bx,by},{bx+barW,by+barH},spec.colorTag,1.5f*scale);
+    }
+
+    // 2. Main row area (click / double-click / right-click)
+    const float bodyX=origin.x+eyeW;
+    const float indent=spec.indentLevel*12.f*scale;
+    const float triW=spec.isGroup?14.f*scale:0.f;
+    if(spec.isGroup){
+        ImGui::SetCursorScreenPos({bodyX+indent,origin.y});
+        if(ImGui::InvisibleButton("##exp",{triW,h},ImGuiButtonFlags_EnableNav) && !disabled)res.expandToggled=true;
+        if(!disabled)buttonCursor();
+    }
+    const float mainX=bodyX+indent+triW;
+    const float mainW=std::max(1.f,end.x-mainX);
+    ImGui::SetCursorScreenPos({mainX,origin.y});
+    if(ImGui::InvisibleButton("##body",{mainW,h},ImGuiButtonFlags_EnableNav) && !disabled)res.clicked=true;
+    if(!disabled)buttonCursor();
+    const bool rowHover=!disabled && ImGui::IsMouseHoveringRect({bodyX,origin.y},end) && ImGui::IsWindowHovered();
+    const bool rowActive=!disabled && ImGui::IsItemActive();
+    if(!disabled && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))res.doubleClicked=true;
+    if(!disabled && rowHover && ImGui::IsMouseClicked(ImGuiMouseButton_Right))res.rightClicked=true;
+
+    // Row selection / hover fill (PS full-bleed flat highlight right of eye divider)
+    const ImGuiCol fillRole=rowActive?ImGuiCol_ButtonActive:spec.selected?ImGuiCol_Header:rowHover?ImGuiCol_ButtonHovered:ImGuiCol_WindowBg;
+    if(spec.selected || rowHover || rowActive)
+        draw->AddRectFilled({bodyX,origin.y},end,ImGui::GetColorU32(fillRole));
+    if(spec.selected){
+        const float markW=std::max(2.f,2.f*scale);
+        draw->AddRectFilled({bodyX,origin.y},{bodyX+markW,end.y},ImGui::GetColorU32(ImGuiCol_CheckMark));
+    }
+
+    // Disclosure triangle for group rows
+    const ImU32 ink=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text);
+    const ImU32 mutedInk=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_PlotLines);
+    if(spec.isGroup){
+        const float cx=bodyX+indent+triW*.5f,cy=origin.y+h*.5f,r=3.2f*scale;
+        if(spec.expanded){
+            draw->AddTriangleFilled({cx-r,cy-r*.55f},{cx+r,cy-r*.55f},{cx,cy+r*.75f},mutedInk);
+        }else{
+            draw->AddTriangleFilled({cx-r*.55f,cy-r},{cx+r*.75f,cy},{cx-r*.55f,cy+r},mutedInk);
+        }
+    }
+
+    // Framed PS mini-thumbnail box (18x18)
+    const float thumbSide=std::round(18.f*scale);
+    const float thumbX=std::round(mainX+3.f*scale);
+    const float thumbY=std::round(origin.y+(h-thumbSide)*.5f);
+    const ImVec2 tMin{thumbX,thumbY},tMax{thumbX+thumbSide,thumbY+thumbSide};
+    draw->AddRectFilled(tMin,tMax,ImGui::GetColorU32(ImGuiCol_FrameBg),2.f*scale);
+    const float glyph=std::max(scale,thumbSide-6.f*scale);
+    drawControlIcon(draw,spec.thumbIcon,{tMin.x+(thumbSide-glyph)*.5f,tMin.y+(thumbSide-glyph)*.5f},glyph,ink,ImGui::GetColorU32(ImGuiCol_FrameBg));
+    if(!spec.isGroup && spec.colorTag!=0){
+        draw->AddRectFilled({tMin.x+scale,tMax.y-2.5f*scale},{tMax.x-scale,tMax.y-scale},spec.colorTag);
+    }
+    draw->AddRect(tMin,tMax,ImGui::GetColorU32(ImGuiCol_Border),2.f*scale,0,borderW);
+
+    // Right-aligned subtle axis/type tag
+    float tagSpace=4.f*scale;
+    if(spec.tag && *spec.tag){
+        MenuTextStyle sec(MenuTextRole::Secondary);
+        const auto ts=ImGui::CalcTextSize(spec.tag);
+        const float tx=end.x-ts.x-5.f*scale;
+        const float ty=std::round(origin.y+(h-ts.y)*.5f);
+        if(tx>tMax.x+16.f*scale){
+            draw->AddText({tx,ty},mutedInk,spec.tag);
+            tagSpace=ts.x+10.f*scale;
+        }
+    }
+
+    // Layer title text with clean ellipsis
+    const float textX=tMax.x+6.f*scale;
+    const float textMaxX=std::max(textX+4.f*scale,end.x-tagSpace);
+    const float textY=std::round(origin.y+(h-ImGui::GetTextLineHeight())*.5f);
+    const char* titleEnd=spec.title+std::strlen(spec.title);
+    const auto measured=ImGui::CalcTextSize(spec.title,titleEnd);
+    ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text));
+    ImGui::RenderTextEllipsis(draw,{textX,textY},{textMaxX,end.y},textMaxX,spec.title,titleEnd,&measured);
+    ImGui::PopStyleColor();
+
+    // PS hairline gridlines (eye vertical divider + bottom horizontal divider)
+    const ImU32 sepCol=ImGui::GetColorU32(ImGuiCol_Separator);
+    draw->AddLine({bodyX,origin.y},{bodyX,end.y},sepCol,borderW);
+    draw->AddLine({origin.x,end.y-borderW*.5f},{end.x,end.y-borderW*.5f},sepCol,borderW);
+    ImGui::RenderNavCursor(ImRect({bodyX,origin.y},end),ImGui::GetItemID());
+
+    if(spec.tooltip && *spec.tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        tip(spec.tooltip,scale);
+
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy({width,h});
+    return res;
+}
+inline bool psCollapsibleBar(const char* id,const char* label,bool& expanded,float width,float scale){
+    const float h=std::round(20.f*scale);
+    const auto origin=ImGui::GetCursorScreenPos();
+    const ImVec2 end={origin.x+width,origin.y+h};
+    auto* draw=ImGui::GetWindowDrawList();
+    const bool clicked=ImGui::InvisibleButton(id,{width,h},ImGuiButtonFlags_EnableNav);
+    const bool disabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
+    if(!disabled)buttonCursor();
+    const bool hovered=!disabled && ImGui::IsItemHovered();
+    if(hovered)draw->AddRectFilled(origin,end,ImGui::GetColorU32(ImGuiCol_ButtonHovered));
+    const ImU32 sepCol=ImGui::GetColorU32(ImGuiCol_Border);
+    draw->AddLine(origin,{end.x,origin.y},sepCol,menuControlBorder*scale);
+    const float cx=origin.x+7.f*scale,cy=origin.y+h*.5f,r=2.8f*scale;
+    const ImU32 muted=ImGui::GetColorU32(ImGuiCol_PlotLines);
+    if(expanded)draw->AddTriangleFilled({cx-r,cy-r*.55f},{cx+r,cy-r*.55f},{cx,cy+r*.75f},muted);
+    else draw->AddTriangleFilled({cx-r*.55f,cy-r},{cx+r*.75f,cy},{cx-r*.55f,cy+r},muted);
+    {
+        MenuTextStyle sec(MenuTextRole::Secondary);
+        const auto ts=ImGui::CalcTextSize(label);
+        draw->AddText({origin.x+15.f*scale,std::round(origin.y+(h-ts.y)*.5f)},muted,label);
+    }
+    ImGui::RenderNavCursor(ImRect(origin,end),ImGui::GetItemID());
+    if(clicked && !disabled){expanded=!expanded;return true;}
+    return false;
+}
+inline bool psFooterIconButton(const char* id,int icon,float scale,const char* tipText=nullptr){
+    const float side=std::round(menuShortcutHeight*scale);
+    const auto a=ImGui::GetCursorScreenPos();
+    const ImVec2 b={a.x+side,a.y+side};
+    const bool clicked=ImGui::InvisibleButton(id,{side,side},ImGuiButtonFlags_EnableNav);
+    const bool disabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
+    if(!disabled)buttonCursor();
+    auto* draw=ImGui::GetWindowDrawList();
+    const bool active=!disabled && ImGui::IsItemActive();
+    const bool hovered=!disabled && ImGui::IsItemHovered();
+    const ImGuiCol fillRole=active?ImGuiCol_ButtonActive:hovered?ImGuiCol_ButtonHovered:ImGuiCol_WindowBg;
+    if(!disabled && (hovered || active))
+        draw->AddRectFilled(a,b,ImGui::GetColorU32(fillRole),ImGui::GetStyle().FrameRounding);
+    const float glyph=std::min(12.f*scale,side-6.f*scale);
+    const ImU32 ink=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text);
+    drawControlIcon(draw,icon,{a.x+(side-glyph)*.5f,a.y+(side-glyph)*.5f},glyph,ink,ImGui::GetColorU32(fillRole));
+    ImGui::RenderNavCursor(ImRect(a,b),ImGui::GetItemID());
+    if(tipText && *tipText && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+        tip(tipText,scale);
+    return clicked && !disabled;
+}
+template<size_t N,class ItemAt,class Activate>
+bool stretchedIconStrip(const char* id,float scale,float width,const ItemAt& itemAt,const Activate& activate){
+    const auto origin=ImGui::GetCursorScreenPos();
+    const float h=std::max(menuShortcutHeight*scale,ImGui::GetFrameHeight());
+    const float total=std::max(width,float(N)*14.f*scale);
+    const ImVec2 end={origin.x+total,origin.y+h};
+    auto* draw=ImGui::GetWindowDrawList();
+    surface(draw,origin,end,scale,false);
+    bool changed=false;
+    ImGui::PushID(id);
+    const float cellW=std::floor(total/float(N));
+    float x=origin.x;
+    for(size_t i=0;i<N;++i){
+        const auto item=itemAt(int(i));
+        const float w=(i+1==N)?(end.x-x):cellW;
+        const bool left=i==0,right=i+1==N;
+        const ImVec2 a={x,origin.y},b={x+w,origin.y+h};
+        ImGui::PushID(int(i));
+        ImGui::SetCursorScreenPos(a);
+        ImGui::BeginDisabled(!item.enabled);
+        const bool clicked=ImGui::InvisibleButton(item.id,{w,h},ImGuiButtonFlags_EnableNav);
+        const bool disabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
+        const float mouse=ImGui::GetIO().MousePos.x;
+        const bool seam=(!left && mouse<a.x+scale) || (!right && mouse>=b.x-scale);
+        if(!seam && !disabled)buttonCursor();
+        const bool active=!disabled && ImGui::IsItemActive();
+        const bool hovered=!disabled && !seam && ImGui::IsItemHovered();
+        const ImGuiCol fillRole=active?ImGuiCol_ButtonActive:item.selected?ImGuiCol_Header:hovered?ImGuiCol_ButtonHovered:ImGuiCol_Button;
+        segment(draw,a,b,left,right,!disabled && (hovered || item.selected || active),scale,false,fillRole);
+        const auto ink=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text);
+        if(item.glyph>=0 && item.text && *item.text){
+            const float glyph=std::min(11.f*scale,std::min(w,h)-6.f*scale);
+            const auto ts=ImGui::CalcTextSize(item.text);
+            const float gap=menuDenseGap*scale;
+            const float contentW=glyph+gap+ts.x;
+            const float sx=a.x+std::max(2.f*scale,(w-contentW)*.5f);
+            drawControlIcon(draw,item.glyph,{sx,a.y+(h-glyph)*.5f},glyph,ink,ImGui::GetColorU32(fillRole));
+            draw->AddText({sx+glyph+gap,a.y+(h-ts.y)*.5f},ink,item.text);
+        }else if(item.text && *item.text){
+            const auto ts=ImGui::CalcTextSize(item.text);
+            draw->AddText({a.x+(w-ts.x)*.5f,a.y+(h-ts.y)*.5f},ink,item.text);
+        }else if(item.glyph>=0){
+            const float glyph=std::min(12.f*scale,std::min(w,h)-6.f*scale);
+            drawControlIcon(draw,item.glyph,{a.x+(w-glyph)*.5f,a.y+(h-glyph)*.5f},glyph,ink,ImGui::GetColorU32(fillRole));
+        }
+        ImGui::RenderNavCursor(ImRect(a,b),ImGui::GetItemID());
+        if(!seam && item.tip && *item.tip && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+            tip(item.tip,scale);
+        if(clicked && !disabled && (!seam || !ImGui::IsMouseReleased(ImGuiMouseButton_Left))){activate(int(i));changed=true;}
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        x=b.x;
+    }
+    outline(draw,origin,end,scale);
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy({total,h});
+    return changed;
 }
 inline bool section(const char* label,bool expanded=true){return ImGui::CollapsingHeader(label,expanded?ImGuiTreeNodeFlags_DefaultOpen:0);}
 inline bool multiline(const char* id,char* value,size_t capacity,ImVec2 size,ImGuiInputTextCallback callback,void* user,bool wrap,bool draftUndo=false) {

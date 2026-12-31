@@ -26,6 +26,11 @@ try {
     "$menuDigest  151500px-menu.exe" | Set-Content -LiteralPath (Join-Path $OutputDirectory '151500px-menu.exe.sha256') -Encoding ascii
     Write-Host "Built: $menuExe"
 
+    if ((Resolve-Path -LiteralPath $OutputDirectory).Path -eq (Join-Path $PSScriptRoot 'dist')) {
+        & $menuPython (Join-Path $PSScriptRoot 'tools\dist_retention.py')
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not clean old dist packages.' }
+    }
+
     # Automatically sync and launch the newly built dist into PS-QA-22 (when running, or when -StartVm is passed)
     $vmScript = Join-Path $PSScriptRoot 'tools\test-vm.ps1'
     if (-not $SkipVmDeploy -and $OutputDirectory -eq 'dist' -and (Test-Path -LiteralPath $vmScript)) {

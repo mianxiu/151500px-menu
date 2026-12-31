@@ -118,3 +118,6 @@ with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as bundle:
     for source,target in ((ROOT/'native/fonts/OFL-1.1.txt','licenses/fonts-OFL-1.1.txt'),(ROOT/'native/fonts/COPYRIGHT.txt','licenses/fonts-COPYRIGHT.txt'),(ROOT/'native/vendor/imgui/LICENSE.txt','licenses/imgui.txt'),(ROOT/'native/vendor/json/LICENSE.MIT','licenses/json.txt'),(ROOT/'native/vendor/manifest.json','licenses/native-manifest.json')):bundle.write(source,target)
 output.with_suffix('.zip.sha256').write_text(sha(output)+'  '+output.name+'\n','ascii')
 print('Built unified backend:',output)
+if output_dir == ROOT / 'dist' and (output_dir / 'public-release.json').is_file():
+    from tools.dist_retention import clean_dist
+    clean_dist()

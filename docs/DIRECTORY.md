@@ -13,7 +13,7 @@
 | `tools/`、`tests/` | 维护工具与自动回归 |
 | `jsx/legacy_shape_preview.jsx`、`backend/legacy_preview.py` | 当前旧版独立预览执行端，打包进入主程序；不是未知结果后的COM回退，也不在菜单唤出时加载 |
 | `legacy/` | 早期独立实验，不属于当前运行入口 |
-| `dist/` | 当前本机EXE及最近正式版的ZIP、校验与更新清单；本机候选与公开附件可能不同，按RELEASES／Wiki Versions区分，不把候选EXE当作已分发安装包 |
+| `dist/` | 本机程序与发布清单。构建成功后，顶层的 Backend、UXP 压缩包及其校验文件只保留版本号最高的完整候选和当前发布版。两者同版时只保留一套。 |
 | 应用数据目录 `version-health/` | 自动版本自检摘要及最多20份脱敏报告，不随发行包提交 |
 | 应用数据目录 `stability-reports/` | 207新增一键稳定性测试的逐次JSON及最新部分报告；只保存在本机，不随发行包提交 |
 | `backend/color_native_acceptance.py`、应用数据目录 `stability-reports/color-originals-*/` | 固定原生颜色维护验收；后者为正常重载所需的用户分层原稿备份，只留本机，禁止随包或提交 |
@@ -25,6 +25,8 @@
 | `.local/recovery/releases/` | 实际运行入口及配置的版本回退副本（保留144-before145及145-before146） |
 | `.local/recovery/sample-documents/` | 原实验 PSD |
 | `.local/recovery/git-history/private-history-backup.git` | 公开前的原始 Git 历史备份 |
+
+发布工具核验公开附件后，会把发布记录和更新清单同步到项目的 `dist/`。清单不一致或保留包校验失败时暂停清理。从隔离构建目录手动复制完整候选包后，可运行 `Scripts\python.exe tools\dist_retention.py --dry-run` 预览，去掉 `--dry-run` 执行清理。子目录和自定义输出目录不参与清理。
 
 ## 2026-10-12历史整理记录
 
