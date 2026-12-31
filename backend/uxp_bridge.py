@@ -447,6 +447,10 @@ class UxpTransport:
                     raise RuntimeError('两层续排需要正常重启 Photoshop 加载 UXP 0.3.316 或更新版本')
                 if (payload.get('arrangement_inspect') or payload.get('command')=='layer.arrange') and version(heartbeat.get('probe_version'))<(0,3,313):
                     raise RuntimeError('混合与阵列需要正常重启 Photoshop 加载 UXP 0.3.313 或更新版本')
+                if (payload.get('command')=='dimension.apply' and version(heartbeat.get('probe_version'))<(0,3,357)
+                        and isinstance(payload.get('dimension'),dict)
+                        and len(payload['dimension'].get('rendered') or ())>64):
+                    raise RuntimeError('超过 64 条标注需要重启 Photoshop 加载 UXP 0.3.357 或更新版本')
                 if (payload.get('command')=='dimension.apply' and version(heartbeat.get('probe_version'))<(0,3,328)
                         and isinstance(payload.get('dimension'),dict)
                         and any(isinstance(item,dict) and ('font_ps' in item or 'arrow_color' in item)
@@ -757,7 +761,11 @@ class UxpTransport:
                 self.notify_plugin(heartbeat,'!')
                 interactive=operation=='set_label' and (payload.get('command') in ('editStyle','renameLayer','shape.preview','shape.legacy.preview') or payload.get('command')=='layer.frame' and payload.get('frame_preview') is True)
                 started=time.monotonic()
-                response_timeout=self.response_timeout if timeout is None else min(timeout,self.response_timeout)
+                response_limit=self.response_timeout
+                if (payload.get('command')=='dimension.apply' and isinstance(payload.get('dimension'),dict)
+                        and len(payload['dimension'].get('rendered') or ())>64):
+                    response_limit=PhotoshopBridge.large_dimension_timeout
+                response_timeout=response_limit if timeout is None else min(timeout,response_limit)
                 deadline=None if interactive else started+(min(response_timeout,30) if text_read else response_timeout)
                 if task_deadline is not None:
                     deadline=min(task_deadline,deadline) if deadline is not None else task_deadline
@@ -1751,7 +1759,7 @@ class UxpBridge(PhotoshopBridge):
                 return json.dumps(response['result'])
             finally:self._uxp_worker_active=False
         allow_empty=not target.get('layer_ids')
-        return await self._execute_task('dimension.apply',before_dispatch,
+        return await self._execute_task('dimension.apply',before_dispatch,dimension_count=len(params['rendered']),
             capture=lambda:self._bind_menu_target(target,multi_layers=len(target.get('layer_ids',[]))>1,creation=allow_empty),execute=write)
 
     async def execute_text_object(self,target,params,before_dispatch=None,proof_scale=None,proof_history=None,proof_isolated=False,*,in_place_fixture=None,_fixture_guard=None,_migrate_legacy=False,_published_list_control=None,_require_native_list=False,progress=None,table_layout=None):

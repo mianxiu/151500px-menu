@@ -3,6 +3,9 @@ const XMP_MARKER = 'https://15100px.menu/ns/dimension/1.0/';
 
 module.exports = function createDimensionTools(ps, session, captureSelection, options = {}) {
   let snapshot = null;
+  // One completed write in this UXP session. Never use this to discover or
+  // authorize a target. It only avoids rebuilding an unchanged vector layout.
+  let lastLayout = null;
   const reference = options.canvasReference || require('./canvas-reference.js')(ps, options);
   const { readLayerIndex } = reference;
   let revisionSeq = 0;
@@ -147,12 +150,22 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     collect(doc.layers);
     const candidates = size.concat(other).slice(0, 64);
     if (size.length > candidates.length) complete = false;
-    await metadata.load(candidates.map(({ layer }) => layer.id));
+    const primary = [];
+    for (const entry of candidates) {
+      entry.children = Array.from(entry.layer.layers || []);
+      const top = entry.children[0];
+      primary.push(entry.layer.id);
+      if (top && top.kind !== kGroup) {
+        entry.top = top.id;
+        primary.push(top.id);
+      }
+    }
+    await metadata.load(primary);
     const lookups = [];
     for (const entry of candidates) {
-      entry.xmp = await metadata.read(entry.layer.id);
-      if (!entry.container && entry.xmp) continue;
-      entry.children = Array.from(entry.layer.layers || []);
+      const top = entry.top && await metadata.read(entry.top);
+      entry.owner = isStep(top) ? entry.top : entry.layer.id;
+      entry.xmp = await metadata.read(entry.owner);
       if (entry.xmp) continue;
       const leaves = (entry.container ? entry.children : entry.children.slice(0, 32)).filter(l => l.kind !== kGroup);
       entry.ids = leaves.slice(0, 256 - candidates.length - lookups.length).map(l => l.id);
@@ -160,8 +173,8 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       lookups.push(...entry.ids);
     }
     await metadata.load(lookups);
-    for (const { layer, container, children, ids, truncated, xmp: own } of candidates) {
-      let owner = layer.id, xmp = own;
+    for (const { layer, container, children, ids, truncated, xmp: own, owner: sourceId } of candidates) {
+      let owner = sourceId, xmp = own;
       if (!own) {
         for (const id of ids) {
           xmp = await metadata.read(id);
@@ -204,6 +217,10 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     const candName = typeof candidate.name === 'string' ? candidate.name.trim() : '';
     const groupXmp = await metadata.read(candidate.id);
     const children = candidate.layers ? Array.from(candidate.layers) : [];
+    if (children.length && children[0].kind !== kGroup) {
+      const top = await metadata.read(children[0].id);
+      if (isStep(top)) return { groupId: candidate.id, groupName: candName, xmp: top, candidate, owner: children[0].id };
+    }
     if (groupXmp) return { groupId: candidate.id, groupName: candName, xmp: groupXmp, candidate, owner: candidate.id };
     const limit = Math.min(children.length, 64);
     await metadata.load(children.slice(0, limit).filter(child => child.kind !== kGroup).map(child => child.id));
@@ -290,6 +307,9 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       revision,
       target,
       document: [w, h, res],
+      // Photoshop recycles numeric document IDs after restart. Return the
+      // live name with this observation, even when the Caps context is gone.
+      document_name: typeof doc.name === 'string' ? doc.name : '',
       canvas_history: hist,
       canvas_reference_available: canvasRefAvailable,
       read_metrics: metrics,
@@ -324,6 +344,15 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     const doc = ps.app.activeDocument;
     async function withOptionalHiddenGroup(context, fn) {
       if (excludeGroupId <= 0) return fn(false);
+      // Even a rolled-back visibility change can destroy a redo branch in PS 24.
+      // At a non-terminal or unconfirmed state read the composite without edits.
+      let atTip = false;
+      try {
+        const states = doc.historyStates, n = states.length;
+        atTip = Number.isSafeInteger(n) && n > 0 && states[n - 1].id === expected.history &&
+          states.length === n && doc.activeHistoryState.id === expected.history;
+      } catch (_) {}
+      if (!atTip) return fn(false);
       let targetGroup;
       try {
         const [row] = await batch([{
@@ -395,8 +424,8 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     };
   }
 
-  async function setWorkPath(subpaths) {
-    const [res] = await batch([{
+  function queuePath(commands, subpaths) {
+    commands.push({
       _obj: 'set',
       _target: [{ _ref: 'path', _property: 'workPath' }],
       to: [{
@@ -405,19 +434,18 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         subpathListKey: subpaths
       }],
       _options: silent
-    }]);
-    if (res?.message) throw Error(`矢量路径失败: ${res.message}`);
+    });
   }
 
-  async function createStrokedShapeLayer(doc, name, segments, color, strokeWidth, lineStyle = 'solid') {
+  function queueStroke(commands, doc, name, segments, color, strokeWidth, lineStyle = 'solid') {
     const subpaths = segments.map(seg => makeSubpath(doc, [seg[0], seg[1]], false));
     const dashPattern = lineStyle === 'dashed'
       ? [4, 2.5].map(_value => ({ _unit: 'noneUnit', _value }))
       : lineStyle === 'dashdot'
         ? [6, 2.2, 1.2, 2.2].map(_value => ({ _unit: 'noneUnit', _value }))
         : [];
-    await setWorkPath(subpaths);
-    const [made] = await batch([{
+    queuePath(commands, subpaths);
+    commands.push({
       _obj: 'make',
       _target: [{ _ref: 'contentLayer' }],
       using: {
@@ -445,21 +473,19 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         }
       },
       _options: silent
-    }]);
-    if (made?.message) throw Error(`矢量线层失败: ${made.message}`);
-    const id = Number.isSafeInteger(made?.layerID) && made.layerID > 0
-      ? made.layerID : (doc.activeLayers?.[0]?.id ?? 0);
-    if (!Number.isSafeInteger(id) || id <= 0) {
-      throw Error(`矢量线层ID无效: ${JSON.stringify(made).slice(0, 120)}`);
-    }
-    return id;
+    }, activeLayerIdCommand());
   }
 
-  async function createFilledShapeLayer(doc, name, polygons, color, strokeColor = null, strokeWidth = 1) {
-    const subpaths = polygons.map(poly => makeSubpath(doc, poly, true));
+  function activeLayerIdCommand() {
+    return { _obj: 'get', _target: [{ _ref: 'property', _property: 'layerID' },
+      { _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }], _options: silent };
+  }
+
+  function queueFill(commands, doc, name, polygons, color, strokeColor = null, strokeWidth = 1, contours = null) {
+    const subpaths = contours || polygons.map(poly => makeSubpath(doc, poly, true));
     const hasStroke = Array.isArray(strokeColor) && strokeColor.length === 3;
-    await setWorkPath(subpaths);
-    const [made] = await batch([{
+    queuePath(commands, subpaths);
+    commands.push({
       _obj: 'make',
       _target: [{ _ref: 'contentLayer' }],
       using: {
@@ -487,17 +513,10 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         }
       },
       _options: silent
-    }]);
-    if (made?.message) throw Error(`矢量箭头层失败: ${made.message}`);
-    const id = Number.isSafeInteger(made?.layerID) && made.layerID > 0
-      ? made.layerID : (doc.activeLayers?.[0]?.id ?? 0);
-    if (!Number.isSafeInteger(id) || id <= 0) {
-      throw Error(`矢量箭头层ID无效: ${JSON.stringify(made).slice(0, 120)}`);
-    }
-    return id;
+    }, activeLayerIdCommand());
   }
 
-  async function createTextLayer(doc, item, face) {
+  function textDescriptor(doc, item, face) {
     const text = String(item.text);
     const fontPx = Math.max(4, item.font_pt * doc.resolution / 72);
     const character = {
@@ -600,35 +619,306 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     if (isNonIdentity) {
       using.transform = { _obj: 'transform', xx, xy, yx, yy, tx: 0, ty: 0 };
     }
-    const [made] = await batch([{
-      _obj: 'make',
-      _target: [{ _ref: 'textLayer' }],
-      using,
-      _options: { dialogOptions: 'silent' }
-    }]);
-    if (!Number.isSafeInteger(made?.layerID) || made.layerID <= 0) {
-      throw Error('标注文字图层创建失败');
-    }
-    return made.layerID;
+    return using;
   }
 
-  async function selectLayerIds(ids) {
+  function queueText(commands, doc, item, face) {
+    commands.push({
+      _obj: 'make',
+      _target: [{ _ref: 'textLayer' }],
+      using: textDescriptor(doc, item, face),
+      _options: { dialogOptions: 'silent' }
+    });
+  }
+
+  // Build a bounded number of Photoshop commands at a time. The work path and
+  // its make must stay adjacent, and each ID must come from that exact make.
+  function queueVectors(commands, doc, item) {
+    const name = item.name;
+    queueStroke(commands, doc, name + ' · 线', item.stroke_segments, item.color,
+      item.stroke_width, item.line_style);
+    if (item.arrow_segments?.length) {
+      queueStroke(commands, doc, name + ' · 箭头', item.arrow_segments, item.arrow_color,
+        item.stroke_width, item.line_style);
+    }
+    if (item.fill_polygons?.length) {
+      queueFill(commands, doc, name + ' · 箭头', item.fill_polygons, item.arrow_color || item.color);
+    }
+  }
+
+  function queueLabel(commands, doc, item, face) {
+    if (item.badge_polygon?.length >= 3 && Array.isArray(item.badge_fill)) {
+      queueFill(commands, doc, item.name + ' · 底框', [item.badge_polygon], item.badge_fill,
+        item.badge_stroke, Math.max(1, item.stroke_width * 0.85));
+    }
+    queueText(commands, doc, item, face);
+  }
+
+  // Keep the original per-item layer layout for groups up to 64. In larger
+  // groups, collect compatible vector subpaths within this batch only. Every
+  // label retains its own text layer, transform, face, badge and source ID.
+  function queueVectorBatch(commands, doc, chunk, offset) {
+    const styles = new Map();
+    for (const item of chunk) {
+      const key = JSON.stringify([item.color, item.stroke_width, item.line_style,
+        item.arrow_color || item.color]);
+      let paths = styles.get(key);
+      if (!paths) {
+        paths = { ...item, name: '标注 ' + (offset + 1) + '–' + (offset + chunk.length),
+          stroke_segments: [], arrow_segments: [], fill_polygons: [] };
+        styles.set(key, paths);
+      }
+      paths.stroke_segments.push(...item.stroke_segments);
+      if (item.arrow_segments) paths.arrow_segments.push(...item.arrow_segments);
+      if (item.fill_polygons) paths.fill_polygons.push(...item.fill_polygons);
+    }
+    for (const paths of styles.values()) queueVectors(commands, doc, paths);
+  }
+
+  // Glyphs use em units, with incoming cubic handles stored after the endpoint.
+  // Keep both inner and outer contours in the same component (counter holes).
+  function outlineLabel(doc, item, atlas) {
+    const prefix = item.text_bold ? 'b' : 'r';
+    const glyphs = Array.from(item.text, c => atlas[prefix + c]);
+    const em = Math.max(4, item.font_pt * doc.resolution / 72);
+    const rad = (item.text_angle || 0) * Math.PI / 180;
+    const [xx, xy, yx, yy] = item.text_matrix ||
+      [Math.cos(rad), Math.sin(rad), -Math.sin(rad), Math.cos(rad)];
+    let pen = -glyphs.reduce((width, g) => width + g[0], 0) / 2;
+    const path = [], k = 72 / doc.resolution;
+    function map(x, y) {
+      x = (pen + x) * em;
+      y = (0.36 + y) * em;
+      return { _obj: 'paint', horizontal: pt((item.text_pos[0] + x * xx + y * yx) * k),
+        vertical: pt((item.text_pos[1] + x * xy + y * yy) * k) };
+    }
+    for (const [advance, loops] of glyphs) {
+      for (const loop of loops) {
+        const points = [];
+        for (const p of loop) {
+          const anchor = map(p[0], p[1]);
+          const point = { _obj: 'pathPoint', anchor, backward: anchor, forward: anchor, smooth: false };
+          if (p.length === 6) {
+            points[points.length - 1].forward = map(p[2], p[3]);
+            point.backward = map(p[4], p[5]);
+          }
+          points.push(point);
+        }
+        const last = loop[loop.length - 1];
+        if (last[0] === loop[0][0] && last[1] === loop[0][1]) {
+          points[0].backward = points.pop().backward;
+        }
+        path.push({ _obj: 'subpathListKey', closedSubpath: true, points });
+      }
+      pen += advance;
+    }
+    if (!path.length) throw Error('标注轮廓为空，已取消写入');
+    return path;
+  }
+
+  function queueOutlines(commands, doc, chunk, offset) {
+    const labels = new Map(), badges = new Map();
+    for (const item of chunk) {
+      if (item.badge_polygon) {
+        const key = JSON.stringify([item.badge_fill, item.badge_stroke, item.stroke_width]);
+        if (!badges.has(key)) badges.set(key, { item, polygons: [] });
+        badges.get(key).polygons.push(item.badge_polygon);
+      }
+      const color = item.text_color || item.color;
+      const key = color.join(',');
+      if (!labels.has(key)) labels.set(key, { color, paths: [] });
+      labels.get(key).paths.push(...outlineLabel(doc, item, doc.outlines));
+    }
+    const name = '标注 ' + (offset + 1) + '–' + (offset + chunk.length);
+    for (const { item, polygons } of badges.values()) {
+      queueFill(commands, doc, name + ' · 底框', polygons, item.badge_fill, item.badge_stroke,
+        Math.max(1, item.stroke_width * 0.85));
+    }
+    for (const { color, paths } of labels.values()) {
+      queueFill(commands, doc, name + ' · 数值', [], color, null, 1, paths);
+    }
+  }
+
+  async function checkedBatch(commands) {
+    const rows = await batch(commands);
+    if (!Array.isArray(rows) || rows.length !== commands.length) throw Error('标注批处理返回不完整');
+    for (const row of rows) {
+      if (!row || row._obj === 'error' || row.message) throw Error(row?.message || '标注批处理失败');
+    }
+    return rows;
+  }
+
+  // Larger documents spend most of the write indexing newly added layers.
+  // Group compatible paths more densely while keeping native type by default.
+  const batchSize = count => count > 128 ? 16 : 8;
+
+  async function createLayers(context, bounds, items, faces, start = 0, end = items.length) {
+    const createdIds = [], textIds = [], fontChecks = [], seen = new Set();
+    const step = batchSize(items.length);
+    for (let offset = start; offset < end; offset += step) {
+      if (context.isCancelled) throw Error('尺寸标注操作已取消');
+      const commands = [], chunk = items.slice(offset, Math.min(end, offset + step));
+      if (items.length > 64) queueVectorBatch(commands, bounds, chunk, offset);
+      if (bounds.outlines) queueOutlines(commands, bounds, chunk, offset);
+      else for (const item of chunk) {
+        if (items.length <= 64) queueVectors(commands, bounds, item);
+        queueLabel(commands, bounds, item, faces.get(item.font_ps));
+      }
+      const rows = await checkedBatch(commands);
+      let itemIndex = 0;
+      for (let i = 0; i < commands.length; ++i) {
+        const command = commands[i];
+        if (command._obj !== 'make') continue;
+        // Some versions omit layerID for contentLayer. Read the active ID
+        // immediately after that make, never after the rest of the batch.
+        const text = command._target[0]._ref === 'textLayer';
+        const id = text ? rows[i].layerID : rows[i + 1].layerID;
+        if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id) ||
+            (!text && Number.isSafeInteger(rows[i].layerID) && rows[i].layerID !== id)) {
+          throw Error('标注图层身份核验失败');
+        }
+        seen.add(id);
+        createdIds.push(id);
+        if (text) {
+          textIds.push(id);
+          const font = chunk[itemIndex++].font_ps;
+          if (font) fontChecks.push({ id, font });
+        }
+      }
+      if (bounds.outlines) {
+        // A terminal layer per chunk serves as the local replacement anchor.
+        for (let i = 0; i < chunk.length; ++i) textIds.push(createdIds[createdIds.length - 1]);
+      } else if (itemIndex !== chunk.length) throw Error('标注文字数量核验失败');
+      if (items.length > 8) context.reportProgress?.({
+        value: 0.9 * (offset + chunk.length - start) / (end - start),
+        commandName: '写入标注 ' + (offset + chunk.length - start) + ' / ' + (end - start)
+      });
+    }
+    return { createdIds, textIds, fontChecks };
+  }
+
+  function layoutKeys(items) {
+    // Above 64, vector names use chunk numbers. Badge names still use item.name.
+    return items.map(({ text, name, ...rest }) =>
+      JSON.stringify(rest.badge_polygon ? { ...rest, name } : rest));
+  }
+
+  async function matchingLayout(doc, groupId, history, children, items, compact) {
+    const step = batchSize(items.length);
+    const prior = lastLayout;
+    if (!prior || prior.doc !== doc.id || prior.group !== groupId || prior.history !== history ||
+        items.length <= 64 || prior.compact !== compact || batchSize(prior.textIds.length) !== step ||
+        Math.ceil(prior.textIds.length / step) !== Math.ceil(items.length / step) ||
+        children.length !== prior.createdIds.length ||
+        children.some((id, i) => id !== prior.createdIds[children.length - 1 - i])) return null;
+    const keys = layoutKeys(items);
+    let change = -1, geometry = false;
+    for (let i = 0; i < Math.max(keys.length, prior.keys.length); ++i) {
+      const layoutChanged = keys[i] !== prior.keys[i];
+      if (!layoutChanged && items[i].text === prior.labels[i]) continue;
+      if (layoutChanged || compact) geometry = true;
+      const chunk = Math.floor(i / step) * step;
+      if (change === -1) change = chunk;
+      if (change !== chunk) change = -2;
+    }
+    // Each batch ends with its last text layer. A local drag or a change to
+    // the final partial batch only invalidates that batch's shared paths.
+    let slice = null;
+    if (geometry) {
+      if (change < 0) return null;
+      const end = Math.min(items.length, change + step);
+      const first = change ? prior.createdIds.indexOf(prior.textIds[change - 1]) + 1 : 0;
+      const last = prior.createdIds.indexOf(prior.textIds[Math.min(change + step, prior.textIds.length) - 1]) + 1;
+      if ((change && !first) || last <= first) return null;
+      slice = { start: change, end, first, last };
+    }
+    const source = await readLayerXmp(doc.id, prior.owner);
+    return sourceToken(source) === prior.token ? { prior, slice } : null;
+  }
+
+  async function replaceSlice(context, bounds, items, faces, { prior, slice }) {
+    const { start, end, first, last } = slice;
+    const part = await createLayers(context, bounds, items, faces, start, end);
+    const createdIds = prior.createdIds.slice(0, first).concat(part.createdIds, prior.createdIds.slice(last));
+    const textIds = prior.textIds.slice(0, start).concat(part.textIds, prior.textIds.slice(start + batchSize(items.length)));
+    if (new Set(createdIds).size !== createdIds.length || textIds.length !== items.length) {
+      throw Error('局部更新标注图层身份不符，已取消写入');
+    }
+    return { createdIds, textIds, fontChecks: part.fontChecks };
+  }
+
+  async function updateLabels(context, bounds, items, faces, prior) {
+    const { createdIds, textIds } = prior;
+    const fontChecks = [];
+    for (let i = 0; i < items.length; ++i) {
+      const item = items[i];
+      if (prior.labels[i] !== item.text) fontChecks.push({ id: textIds[i], font: item.font_ps, item });
+    }
+    for (let i = 0; i < fontChecks.length; i += 16) {
+      if (context.isCancelled) throw Error('尺寸标注操作已取消');
+      const chunk = fontChecks.slice(i, i + 16);
+      await checkedBatch(chunk.map(({ id, item, font }) => {
+        // The click point, warp and transform are already in place.
+        const { textKey, textStyleRange, paragraphStyleRange } = textDescriptor(bounds, item, faces.get(font));
+        return { _obj: 'set', _target: [{ _ref: 'textLayer', _id: id }],
+          to: { _obj: 'textLayer', textKey, textStyleRange, paragraphStyleRange }, _options: silent };
+      }));
+      if (fontChecks.length > 16) context.reportProgress?.({
+        value: 0.9 * (i + chunk.length) / fontChecks.length,
+        commandName: '更新标注 ' + (i + chunk.length) + ' / ' + fontChecks.length
+      });
+    }
+    return { createdIds: createdIds.slice(), textIds: textIds.slice(), fontChecks };
+  }
+
+  function selectionCommand(id, modifier) {
+    return {
+      _obj: 'select', _target: [{ _ref: 'layer', _id: id }],
+      ...(modifier ? { selectionModifier: choice('selectionModifierType', modifier) } : {}),
+      makeVisible: false, _options: { dialogOptions: 'dontDisplay' }
+    };
+  }
+
+  async function selectLayerIds(ids, verifySingle = false) {
     if (!ids.length) return;
-    await batch([{
-      _obj: 'select',
-      _target: [{ _ref: 'layer', _id: ids[0] }],
-      makeVisible: false,
+    if (ids.length === 1 && !verifySingle) {
+      await checkedBatch([selectionCommand(ids[0])]);
+      return;
+    }
+    const expected = new Set(ids);
+    if (expected.size !== ids.length) throw Error('标注图层编号重复');
+    const verify = async () => {
+      const [chosen] = await batch([{
+        _obj: 'get', _target: [{ _ref: 'property', _property: 'targetLayersIDs' },
+          { _ref: 'document', _id: ps.app.activeDocument.id }], _options: silent
+      }]);
+      const refs = chosen?.targetLayersIDs;
+      const current = Array.isArray(refs) ? refs.map(r => r._id) :
+        Array.from(ps.app.activeDocument.activeLayers, layer => layer.id);
+      return current.length === expected.size && new Set(current).size === expected.size &&
+        current.every(id => expected.has(id));
+    };
+    if (ids.length > 8) {
+      // A contiguous range usually covers the generated layers. Older hosts
+      // and nested groups may select a different range. Never delete it.
+      const result = await batch([selectionCommand(ids[0]),
+        selectionCommand(ids[ids.length - 1], 'addToSelectionContinuous')]);
+      if (result.length === 2 && result.every(r => r && !r.message && r._obj !== 'error') && await verify()) return;
+    }
+    for (let i = 0; i < ids.length; i += 64) {
+      await checkedBatch(ids.slice(i, i + 64).map((id, j) => selectionCommand(id, i + j ? 'addToSelection' : '')));
+    }
+    if (!await verify()) throw Error('标注图层选区核验失败，已取消写入');
+  }
+
+  async function removeChildren(context, ids) {
+    await selectLayerIds(ids, true);
+    if (context.isCancelled) throw Error('尺寸标注操作已取消');
+    await checkedBatch([{
+      _obj: 'delete',
+      _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }],
       _options: { dialogOptions: 'dontDisplay' }
     }]);
-    for (let i = 1; i < ids.length; i++) {
-      await batch([{
-        _obj: 'select',
-        _target: [{ _ref: 'layer', _id: ids[i] }],
-        selectionModifier: choice('selectionModifierType', 'addToSelection'),
-        makeVisible: false,
-        _options: { dialogOptions: 'dontDisplay' }
-      }]);
-    }
   }
 
   function findTopLevelGroupByName(doc, name) {
@@ -641,18 +931,16 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     return null;
   }
 
+  function lockCommand(docId, layerId) {
+    return { _obj: 'get', _target: [{ _ref: 'property', _property: 'layerLocking' },
+      { _ref: 'layer', _id: layerId }, { _ref: 'document', _id: docId }],
+      _options: { dialogOptions: 'dontDisplay' } };
+  }
+
   async function getLayerLocking(docId, layerId) {
     if (!Number.isSafeInteger(layerId) || layerId <= 0) return null;
     try {
-      const [res] = await batch([{
-        _obj: 'get',
-        _target: [
-          { _ref: 'property', _property: 'layerLocking' },
-          { _ref: 'layer', _id: layerId },
-          { _ref: 'document', _id: docId }
-        ],
-        _options: { dialogOptions: 'dontDisplay' }
-      }]);
+      const [res] = await batch([lockCommand(docId, layerId)]);
       return res?.layerLocking && typeof res.layerLocking === 'object' ? res.layerLocking : null;
     } catch (_) {
       return null;
@@ -719,35 +1007,48 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     return match ? match[1].replace(/\s+/g, '') : '';
   }
 
-  async function writeXmpWithVerify(docId, candidateIds, xmp) {
+  // Photoshop can keep a surviving layer's latest XMP even after Undo.
+  // Store each revision on a newly created top child, so undo/redo restores
+  // the matching owner. Unmarked legacy child data still yields to the group.
+  function isStep(xmp) {
+    return !!xmp && /m15100:dimensionStep(?:="1"|>1<)/.test(xmp);
+  }
+
+  async function renewOwner(context, group, createdIds, textIds) {
+    const id = createdIds[createdIds.length - 1];
+    const top = group.layers[0];
+    if (!top || top.id !== id) throw Error('标注源图层顺序已改变');
+    await selectLayerIds([id], true);
+    const [, row] = await checkedBatch([{
+      _obj: 'duplicate', _target: [{ _ref: 'layer', _id: id }],
+      name: top.name, _options: silent
+    }, activeLayerIdCommand()]);
+    const next = row.layerID;
+    if (!Number.isSafeInteger(next) || next <= 0 || createdIds.includes(next) ||
+        group.layers[0]?.id !== next || group.layers[1]?.id !== id) {
+      throw Error('标注源图层身份核验失败');
+    }
+    await removeChildren(context, [id]);
+    createdIds[createdIds.length - 1] = next;
+    for (let i = 0; i < textIds.length; ++i) if (textIds[i] === id) textIds[i] = next;
+  }
+
+  async function writeXmpWithVerify(docId, layerId, xmp) {
     const token = sourceToken(xmp);
     if (!token) throw Error('无法识别待保存的尺寸标注源数据');
-    const attempt = async layerId => {
-      if (!Number.isSafeInteger(layerId) || layerId <= 0) return false;
-      try {
-        await selectLayerIds([layerId]);
-        await batch([{
-          _obj: 'set',
-          _target: [
-            { _ref: 'property', _property: 'XMPMetadataAsUTF8' },
-            { _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }
-          ],
-          to: { _obj: 'layer', XMPMetadataAsUTF8: xmp },
-          _options: silent
-        }]);
-        const back = await readLayerXmp(docId, layerId);
-        return sourceToken(back) === token;
-      } catch (_) {
-        return false;
-      }
-    };
-    const seen = new Set();
-    for (const id of candidateIds) {
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      if (await attempt(id)) return id;
-    }
-    return 0;
+    await selectLayerIds([layerId], true);
+    await checkedBatch([{
+      _obj: 'set',
+      _target: [
+        { _ref: 'property', _property: 'XMPMetadataAsUTF8' },
+        { _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }
+      ],
+      to: { _obj: 'layer', XMPMetadataAsUTF8: xmp.replace('m15100:dimensionSource=', 'm15100:dimensionStep="1" m15100:dimensionSource=') },
+      _options: silent
+    }]);
+    const back = await readLayerXmp(docId, layerId);
+    if (!isStep(back) || sourceToken(back) !== token) throw Error('标注源写入后无法核验，已取消本次标注操作');
+    return layerId;
   }
 
   async function apply(request) {
@@ -759,6 +1060,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
     if (!Array.isArray(params.rendered) || !params.rendered.length) {
       throw Error('没有可写入的尺寸标注');
     }
+    if (params.rendered.length > 512) throw Error('每组最多写入 512 条尺寸标注');
     const requestedGroupName = String(params.group_name || '尺寸标注').trim() || '尺寸标注';
     const parentGroupName = typeof params.parent_group_name === 'string' ? params.parent_group_name.trim() : '';
     const lockGroup = params.lock_group !== false;
@@ -823,11 +1125,15 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
       const groupName = existingGroupId > 0
         ? requestedGroupName
         : deduplicateGroupName(requestedGroupName, collectGroupNames(doc));
+      // expires_at_ms governs admission. A verified modal transaction can run
+      // past that deadline. Photoshop cancellation still rolls back all layers.
+      if (context.isCancelled || Date.now() > request.expires_at_ms) throw Error('尺寸标注操作已取消');
       const history = await context.hostControl.suspendHistory({
         documentID: doc.id,
         name: `尺寸标注 · ${groupName}`
       });
       let commit = false;
+      let nextLayout = null;
       try {
         // Track any temporarily unlocked ancestor groups (e.g. SIZE if user locked it) to restore afterward.
         const restoreLocks = [];
@@ -835,6 +1141,7 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         let createdInsideParent = false;
 
         const oldChildIds = [];
+        let retained = null;
         if (reuseGroup) {
           // Unlock reuseGroup and any locked parent groups (e.g. SIZE) before modifying children or XMP
           const unlocked = await unlockAncestorChain(doc.id, reuseGroup);
@@ -842,12 +1149,33 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
             if (entry.id !== reuseGroup.id || !saved.sizeProofs.has(reuseGroup.id)) restoreLocks.push(entry);
           }
           const children = reuseGroup.layers ? Array.from(reuseGroup.layers) : [];
-          for (const ch of children) {
-            oldChildIds.push(ch.id);
-            const chLock = await getLayerLocking(doc.id, ch.id);
-            if (isLockingActive(chLock)) {
-              await setLayerLocking(ch.id, { protectNone: true });
+          for (const ch of children) oldChildIds.push(ch.id);
+          retained = await matchingLayout(doc, reuseGroup.id, saved.history, oldChildIds, params.rendered, !!params.outlines);
+          for (let i = 0; i < oldChildIds.length; i += 64) {
+            if (context.isCancelled) throw Error('尺寸标注操作已取消');
+            const ids = oldChildIds.slice(i, i + 64);
+            const locks = await checkedBatch(ids.map(id => lockCommand(doc.id, id)));
+            for (let j = 0; j < ids.length; ++j) {
+              if (isLockingActive(locks[j].layerLocking)) {
+                retained = null;
+                await setLayerLocking(ids[j], { protectNone: true });
+              }
             }
+          }
+          // Creating hundreds of text layers gets progressively slower as the
+          // document grows. Keep one insertion anchor in the verified group.
+          // Removal, creation and verification share the same suspended history.
+          if (retained?.slice) {
+            const { first, last } = retained.slice;
+            oldChildIds.length = 0;
+            oldChildIds.push(...retained.prior.createdIds.slice(first, last).reverse());
+          } else if (!retained && oldChildIds.length > 96 && params.rendered.length > 64 &&
+              Number.isSafeInteger(saved.history)) {
+            await removeChildren(context, oldChildIds.slice(1));
+            if (reuseGroup.layers.length !== 1 || reuseGroup.layers[0]?.id !== oldChildIds[0]) {
+              throw Error('标注组定位层核验失败，已取消写入');
+            }
+            oldChildIds.length = 1;
           }
           // Select an existing child INSIDE reuseGroup so every newly created layer
           // lands directly inside reuseGroup natively (immune to itemIndex offsets).
@@ -892,61 +1220,27 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           }
         }
 
-        const createdIds = [];
-        let firstTextId = 0;
-        const fontChecks = [];
-        for (const item of params.rendered) {
-          if (context.isCancelled || Date.now() > request.expires_at_ms) throw Error('尺寸标注操作已取消');
-          const lineId = await createStrokedShapeLayer(
-            doc,
-            `${item.name} · 线`,
-            item.stroke_segments,
-            item.color,
-            item.stroke_width,
-            item.line_style || 'solid'
-          );
-          createdIds.push(lineId);
-          if (item.arrow_segments?.length) {
-            createdIds.push(await createStrokedShapeLayer(doc, `${item.name} · 箭头`,
-              item.arrow_segments, item.arrow_color, item.stroke_width, item.line_style || 'solid'));
-          }
-          if (Array.isArray(item.fill_polygons) && item.fill_polygons.length) {
-            const arrowId = await createFilledShapeLayer(
-              doc,
-              `${item.name} · 箭头`,
-              item.fill_polygons,
-              item.arrow_color || item.color
-            );
-            createdIds.push(arrowId);
-          }
-          if (Array.isArray(item.badge_polygon) && item.badge_polygon.length >= 3 && Array.isArray(item.badge_fill)) {
-            const badgeId = await createFilledShapeLayer(
-              doc,
-              `${item.name} · 底框`,
-              [item.badge_polygon],
-              item.badge_fill,
-              item.badge_stroke || null,
-              Math.max(1, item.stroke_width * 0.85)
-            );
-            createdIds.push(badgeId);
-          }
-          const textId = await createTextLayer(doc, item, faces.get(item.font_ps));
-          if (item.font_ps) fontChecks.push({ id: textId, font: item.font_ps });
-          if (!firstTextId) firstTextId = textId;
-          createdIds.push(textId);
-        }
+        const bounds = { width: doc.width, height: doc.height, resolution: doc.resolution, outlines: params.outlines };
+        const { createdIds, textIds, fontChecks } = !retained
+          ? await createLayers(context, bounds, params.rendered, faces)
+          : retained.slice ? await replaceSlice(context, bounds, params.rendered, faces, retained)
+            : await updateLabels(context, bounds, params.rendered, faces, retained.prior);
 
-        if (fontChecks.length) {
-          const readback = await batch(fontChecks.map(({ id }) => ({
+        for (let cursor = 0; cursor < fontChecks.length; cursor += 64) {
+          if (context.isCancelled) throw Error('尺寸标注操作已取消');
+          const checks = fontChecks.slice(cursor, cursor + 64);
+          const readback = await batch(checks.map(({ id }) => ({
             _obj: 'get', _target: [{ _ref: 'property', _property: 'textKey' },
               { _ref: 'layer', _id: id }, { _ref: 'document', _id: doc.id }]
           })));
-          if (readback.length !== fontChecks.length || fontChecks.some(({ font }, i) => {
+          if (readback.length !== checks.length || checks.some(({ font, item }, i) => {
+            if (item && readback[i]?.textKey?.textKey !== item.text) return true;
             const runs = readback[i]?.textKey?.textStyleRange;
             return !Array.isArray(runs) || !runs.length ||
-              runs.some(run => run.textStyle?.fontPostScriptName !== font);
-          })) throw Error('标注字体读回不符，请确认字体可用');
+              (font && runs.some(run => run.textStyle?.fontPostScriptName !== font));
+          })) throw Error('标注字体读回不符或文字已改变，请确认字体可用');
         }
+        if (context.isCancelled) throw Error('尺寸标注操作已取消');
         let groupId = 0;
         let resolvedParentId = 0;
         let resolvedParentName = '';
@@ -959,13 +1253,8 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
                 node.move(reuseGroup, placeInside);
               }
             }
-          } else {
-            await selectLayerIds(oldChildIds);
-            await batch([{
-              _obj: 'delete',
-              _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }],
-              _options: { dialogOptions: 'dontDisplay' }
-            }]);
+          } else if (!retained || retained.slice) {
+            await removeChildren(context, oldChildIds);
           }
           await batch([{
             _obj: 'set',
@@ -973,8 +1262,12 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
             to: { _obj: 'layer', name: groupName },
             _options: { dialogOptions: 'dontDisplay' }
           }]);
+          if (retained && params.xmp && retained.prior.owner === createdIds[createdIds.length - 1]) {
+            await renewOwner(context, reuseGroup, createdIds, textIds);
+          }
           const refreshed = findGroupById(doc.layers, reuseGroup.id);
-          if (!refreshed || !refreshed.layers || refreshed.layers.length !== createdIds.length) {
+          if (!refreshed || !refreshed.layers || refreshed.layers.length !== createdIds.length ||
+              (retained && Array.from(refreshed.layers, l => l.id).some((id, i) => id !== createdIds[createdIds.length - 1 - i]))) {
             throw Error('原位更新标注图层组子层核验失败');
           }
           groupId = reuseGroup.id;
@@ -1062,16 +1355,8 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
 
         // Write XMP while group is unlocked so Photoshop persists metadata cleanly
         const xmpLayerId = params.xmp
-          ? await writeXmpWithVerify(doc.id, [groupId, firstTextId, createdIds[0]], params.xmp)
+          ? await writeXmpWithVerify(doc.id, createdIds[createdIds.length - 1], params.xmp)
           : 0;
-
-        if (params.xmp && !xmpLayerId) throw Error('标注源写入后无法核验，已取消本次标注操作');
-        if (reuseGroup && xmpLayerId !== groupId && params.xmp &&
-            saved.sizeProofs.get(groupId)?.owner === groupId) {
-          // A stale group property would shadow a successful child fallback on reopen.
-          const current = await readLayerXmp(doc.id, groupId);
-          if (sourceToken(current) !== sourceToken(params.xmp)) throw Error('原标注组的源数据未更新，请重新读取');
-        }
 
         // Existing locks outside this edit belong to the user. Never apply
         // an automatic lock to the subgroup or to an arbitrary containing folder.
@@ -1113,6 +1398,12 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
         }
         await selectLayerIds([groupId]);
 
+        if (context.isCancelled) throw Error('尺寸标注操作已取消');
+        if (params.rendered.length > 64 && xmpLayerId) {
+          nextLayout = { doc: doc.id, group: groupId, owner: xmpLayerId, token: sourceToken(params.xmp),
+            createdIds: createdIds.slice(), textIds, compact: !!params.outlines, keys: layoutKeys(params.rendered),
+            labels: params.rendered.map(item => item.text) };
+        }
         commit = true;
         snapshot = null;
         return {
@@ -1125,11 +1416,17 @@ module.exports = function createDimensionTools(ps, session, captureSelection, op
           locked_parent_id: lockParentId,
           layer_ids: createdIds,
           count: params.rendered.length,
+          compact_labels: !!params.outlines,
           xmp_layer_id: xmpLayerId,
           updated: !!reuseGroup
         };
       } finally {
+        lastLayout = null;
         await context.hostControl.resumeHistory(history, commit);
+        if (commit && nextLayout) {
+          const current = await historyID(doc.id);
+          if (Number.isSafeInteger(current)) lastLayout = { ...nextLayout, history: current };
+        }
       }
     }, { commandName: `尺寸标注 · ${requestedGroupName}`, timeOut: 0 });
   }

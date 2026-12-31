@@ -97,6 +97,28 @@ class TextObjectTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _embedded_payload_digest(pdf().replace(b'<xmp:ModifyDate>',b'<xmp:CreateDate>'))
 
+    def test_pdf_marker_waits_only_for_read_access(self):
+        from threading import Event
+        from backend.text_object_native import _read_pdf_marker
+        marker=Mock()
+        stop=Event()
+        marker.open.side_effect=[PermissionError(),BytesIO('{"id":"ok"}'.encode('utf-8-sig'))]
+        self.assertEqual(_read_pdf_marker(marker,stop),{'id':'ok'})
+        self.assertEqual(marker.open.call_count,2)
+        marker.open.assert_called_with('rb')
+        for payload in [b'{}'+b' '*4095,b'{bad json',b'\xff']:
+            marker.open.reset_mock()
+            marker.open.side_effect=[BytesIO(payload)]
+            with self.assertRaises(ValueError):_read_pdf_marker(marker,stop)
+            marker.open.assert_called_once_with('rb')
+        marker.open.side_effect=PermissionError()
+        with patch('backend.text_object_native.time.monotonic',side_effect=[0,.26]):
+            with self.assertRaises(PermissionError):_read_pdf_marker(marker,stop)
+        stop.set()
+        marker.open.reset_mock()
+        self.assertIsNone(_read_pdf_marker(marker,stop))
+        marker.open.assert_not_called()
+
     def test_embedded_pdf_digest_is_bound_to_placement_and_holds_read_lease(self):
         for suffix,prefix in [('render','text-object-hash-'),('before','text-object-before-hash-')]:
             with self.subTest(suffix=suffix):

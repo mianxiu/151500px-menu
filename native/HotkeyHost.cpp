@@ -65,7 +65,7 @@ struct Config {
     HWND shapeDrawOwner=nullptr;
     ULONGLONG shapeDrawEpoch=0;
     bool shapeDrawReady=false;
-    bool transformTab=false,capsTextInput=false;
+    bool transformTab=false,capsTextInput=false,dimensionOpen=false;
     bool enabled=false, textInput=false,colorEditor=false,menuTools=false,diagnostic=false,remoteCompatibility=false,searchAllowed=false,editorInput=false,typesetOpen=false,imeHook=true,shortcutCornerTip=true; HWND overlay=nullptr,gradient=nullptr,gradientOwner=nullptr,textToolOwner=nullptr,guardOwner=nullptr,guardPanel=nullptr,searchRoot=nullptr,searchFocus=nullptr; ULONGLONG sequence=0,searchEpoch=0,menuAck=0; bool openingEscape=false; std::array<Binding,20> bindings{}; bool layerMoveActive=false; HWND layerMoveOwner=nullptr; ULONGLONG layerMoveEpoch=0; bool evidenceFresh=true,frameThread=false,capsMenuKeys=false; TextThumbnailObserver::Request thumbnail{}; };
 static TextThumbnailGesture::Clicks thumbnailClicks;
 static TextThumbnailObserver::Observer thumbnailObserver;
@@ -369,6 +369,9 @@ struct KeyMachine {
             if (!menuKeys && ((hasCapsPrefix ? cfg.editorInput : cfg.textInput) || (cfg.colorEditor && visible)) &&
                 ((b.action>=Select && b.action<=Bottom) || b.action>=SelectAbove)) continue;
             if (b.action==CutMove && !menuKeys && (!cfg.searchAllowed || !cfg.evidenceFresh || cfg.textInput || cfg.editorInput))continue;
+            // The dimension canvas has its own Esc hierarchy. Only its foreground
+            // window may own the plain key. Keep custom closing chords intact.
+            if (visible && cfg.dimensionOpen && b.action==Hide && b.count==1 && key==VK_ESCAPE) continue;
             if (!b.count || (!visible && b.action==Hide &&
                 !(cfg.openingEscape && key==VK_ESCAPE && b.count==1))) continue;
             for (int i=0;i<b.count-1;++i) if (b.keys[i]==9) tabPrefix=true;
@@ -2419,6 +2422,8 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         const bool visible=interactiveMenu(config.overlay);
         localConfig.colorEditor=evidence.colorEditor && (menuWindow(foreground) || visible);
         localConfig.menuTools=evidence.menuTools && visible;
+        localConfig.dimensionOpen=localConfig.menuTools && evidence.dimensionOpen &&
+            foreground==config.overlay && evidence.overlay==foreground;
         localConfig.capsMenuKeys=down && commandScope && foreground==config.overlay &&
             GetPropW(foreground,capsMenuKeysProperty)!=nullptr;
         // The hook never waits for the host. A publication authorises a
@@ -3188,6 +3193,7 @@ static Config parse(const std::string& line) {
     next.capsTextInput = data.value("caps_text_input",false);
     next.colorEditor = data.value("color_editor",false);
     next.menuTools = data.value("menu_tools",false);
+    next.dimensionOpen = next.menuTools && data.value("dimension_open",false);
     next.diagnostic = data.value("diagnostic_trace",false);
     next.remoteCompatibility = data.value("remote_compatibility",false);
     next.typesetOpen = data.value("typeset_open",false);
@@ -3865,6 +3871,15 @@ static int selfTest() {
         Config cfg;cfg.enabled=true;cfg.overlay=HWND(3);
         cfg.bindings[0]={Toggle,{VK_TAB},1};
         cfg.bindings[1]={Hide,{VK_ESCAPE},1};
+        {
+            auto dim=cfg;dim.menuTools=true;dim.dimensionOpen=true;
+            KeyMachine canvas;Action result=None;
+            check(!canvas.event(VK_ESCAPE,true,true,dim,true,result,61) && result==None);
+            check(!canvas.event(VK_ESCAPE,true,true,cfg,true,result,62) && result==None);
+            check(!canvas.event(VK_ESCAPE,false,true,cfg,true,result,63));
+            check(canvas.event(VK_ESCAPE,true,true,cfg,true,result,64) && result==Hide);
+            check(canvas.event(VK_ESCAPE,false,true,dim,true,result,65));
+        }
         const ULONGLONG id=(1ull<<38)+9;
         OpeningMenu opening{id,100,7,HWND(1),HWND(2),cfg.overlay};
         check(opening.accepts(cfg,HWND(1),HWND(2),7,101));

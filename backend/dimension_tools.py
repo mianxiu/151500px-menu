@@ -13,7 +13,7 @@ from .settings import atomic_json
 
 DIMENSION_XMP_NS = 'https://15100px.menu/ns/dimension/1.0/'
 DIMENSION_MIN_UXP = (0, 3, 285)
-_MAX_ITEMS = 64
+_MAX_ITEMS = 512
 _MAX_SEGMENTS = 32
 _MAX_POLYGONS = 8
 _MAX_POLY_POINTS = 32
@@ -136,11 +136,12 @@ def validate_dimension_payload(params):
     source = params.get('source')
     if not _valid_source_version(source):
         raise ValueError('缺少有效的标注源数据')
-    xmp = encode_dimension_xmp(source)
-
     raw_items = params.get('rendered')
     if not isinstance(raw_items, list) or not (1 <= len(raw_items) <= _MAX_ITEMS):
-        raise ValueError('请先添加 1 至 64 条尺寸标注')
+        raise ValueError(f'请先添加 1 至 {_MAX_ITEMS} 条尺寸标注')
+    if not isinstance(source.get('items'), list) or len(source['items']) != len(raw_items):
+        raise ValueError('标注源与写入条数不一致，请重新读取')
+    xmp = encode_dimension_xmp(source)
 
     rendered = []
     for index, item in enumerate(raw_items):
@@ -244,6 +245,14 @@ def validate_dimension_payload(params):
         'rendered': rendered,
         'xmp': xmp,
     }
+    if source.get('compact_labels') is True and len(rendered) > 128:
+        try:
+            from .dimension_outlines import label_outlines
+            outlines = label_outlines(rendered)
+            if outlines:
+                result['outlines'] = outlines
+        except (ImportError, OSError, ValueError):
+            logging.info('Using live text for dimension labels', exc_info=True)
     if group_uid is not None:
         result['group_uid'] = group_uid
     if existing_group_id is not None:
@@ -411,6 +420,8 @@ def save_dimension_draft(path, doc_key, group_key, source, *, tool_mode=1, show_
         raise ValueError('无效的标注组草稿标识')
     if not _valid_source_version(source):
         raise ValueError('标注草稿数据格式无效')
+    if not isinstance(source.get('items'), list) or len(source['items']) > _MAX_ITEMS:
+        raise ValueError(f'每组最多保存 {_MAX_ITEMS} 条尺寸标注')
     encoded_len = len(json.dumps(source, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
     if encoded_len > _MAX_SOURCE_BYTES:
         raise ValueError('标注草稿超出存储上限')

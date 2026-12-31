@@ -36,6 +36,10 @@ def load_scripts(folder=None):
 
 
 class PhotoshopBridge:
+    # 512 editable labels plus vector shapes and optional badges. Bound the
+    # receipt wait independently of the ordinary pre-dispatch capture timeout.
+    large_dimension_timeout = 300
+
     def __init__(self, task_history=None):
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="photoshop-com")
         self.scripts = load_scripts()
@@ -279,7 +283,7 @@ class PhotoshopBridge:
     async def _check_dispatch_history(self, channel):
         await self.tasks.flush()
 
-    async def _execute_task(self, action, before_dispatch=None, task_id=None, binding=None, capture=None, execute=None, interactive=False, result_target=None, channel=None):
+    async def _execute_task(self, action, before_dispatch=None, task_id=None, binding=None, capture=None, execute=None, interactive=False, result_target=None, channel=None, dimension_count=0):
         command = validate_command(action)
         if self.closed:
             raise RuntimeError("服务正在退出")
@@ -288,8 +292,10 @@ class PhotoshopBridge:
         capture_timeout = self.operation_timeout if self.capture_timeout is None else self.capture_timeout
         # A layer.arrange request can legitimately spend 90 s inside the modal
         # after entry. Leave time for entry, verification and the terminal receipt.
-        batch = action in ('text.split','text.object','text.proof','layer.arrange')
+        batch = action in ('text.split','text.object','text.proof','layer.arrange','dimension.apply')
         execution_timeout = self.batch_timeout if batch else self.operation_timeout
+        if action == 'dimension.apply' and dimension_count > 64:
+            execution_timeout = self.large_dimension_timeout
         if action=='editStyle' or interactive:
             execution_timeout = None
         self.busy = True

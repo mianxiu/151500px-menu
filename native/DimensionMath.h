@@ -174,6 +174,41 @@ struct Item {
     Vec2 customExtDir{0.0, -1.0};
     std::string customLabel;
     std::optional<LabelFit> labelFit; // unset follows group
+    double ellipseRatio = 0; // Perpendicular radius / measured radius. Zero for ordinary dimensions.
+};
+
+// An ellipse is a construction aid. Only its measured segment is rendered in
+// Photoshop. The second axis survives round trips without duplicating endpoints.
+struct EllipseGuide {
+    Vec2 center{}, radius{1,0};
+    double depth = 1;
+
+    Vec2 crossRadius() const { return radius.normalized().perp() * depth; }
+    Vec2 point(double t) const { return center + radius * std::cos(t) + crossRadius() * std::sin(t); }
+    bool contains(Vec2 p) const {
+        const auto d = p - center, unit = radius.normalized();
+        return std::hypot(d.dot(unit) / std::max(1.0, radius.length()),
+                          d.dot(unit.perp()) / std::max(1.0, depth)) <= 1.0;
+    }
+    void fitBox(Vec2 a, Vec2 b, bool circle) {
+        center = (a + b) * .5;
+        const double w = std::max(1.0, std::abs(b.x-a.x) * .5);
+        const double h = std::max(1.0, std::abs(b.y-a.y) * .5);
+        radius = h > w && !circle ? Vec2{0,h} : Vec2{std::max(w,h),0};
+        depth = circle ? radius.length() : std::min(w,h);
+    }
+    static EllipseGuide fromItem(const Item& item) {
+        const auto c = item.measureKind == 2 ? item.p1 : (item.p1 + item.p2) * .5;
+        return {c, item.p2-c, (item.p2-c).length() * item.ellipseRatio};
+    }
+    void measure(Item& item, int kind) const {
+        item.rigId = 0;
+        item.axis = item.extAxis = 3;
+        item.measureKind = kind;
+        item.p1 = kind == 2 ? center : center - radius;
+        item.p2 = center + radius;
+        item.ellipseRatio = depth / std::max(1.0, radius.length());
+    }
 };
 
 struct Rig {
@@ -1422,6 +1457,10 @@ struct GroupPerspective {
 };
 
 struct DocumentModel {
+    static constexpr size_t maxItems = 512;
+    bool canAdd(size_t count = 1) const {
+        return items.size() <= maxItems && count <= maxItems - items.size();
+    }
     GroupPerspective perspective;
     GroupPerspective perspectiveFrame()const{
         if(perspective.enabled || items.empty())return perspective;
@@ -1465,6 +1504,30 @@ struct DocumentModel {
     std::string groupName = "尺寸标注 · 透视盒";
     std::vector<std::string> existingGroupNames;
     bool groupNameUserEdited = false;
+    bool compactLabels = false;
+
+    // Shift the source and destination of the perspective transform together.
+    // Moving only the inputs would change the projected dimensions and angles.
+    bool translateGroup(Vec2 delta) {
+        const auto valid=[](Vec2 p){return std::abs(p.x)<=1e6 && std::abs(p.y)<=1e6;};
+        if(!valid(delta))return false;
+        for(const auto& it:items)if(!valid(it.p1+delta) || !valid(it.p2+delta))return false;
+        for(const auto& rig:rigs){
+            if(!valid(rig.origin+delta))return false;
+            for(auto v:rig.axisEnd)if(!valid(v+delta))return false;
+            for(auto v:rig.corner)if(!valid(v+delta))return false;
+        }
+        if(perspective.enabled){
+            auto next=perspective;
+            next.origin=next.origin+delta;
+            for(auto& v:next.corners)v=v+delta;
+            if(!next.solve())return false;
+            perspective=next;
+        }
+        for(auto& rig:rigs)rig.translate(delta);
+        for(auto& it:items){it.p1=it.p1+delta;it.p2=it.p2+delta;}
+        return true;
+    }
 
     DocumentModel() : groupUid(generateUid()) {
         setDirectScale(Unit::mm, 1, defaultPxPerUnit(Unit::mm, 72.0));
@@ -1628,11 +1691,13 @@ struct DocumentModel {
                 {"custom_label", it.customLabel}
             });
             if (it.labelFit) jItems.back()["label_fit"] = it.labelFit->json();
+            if (it.ellipseRatio > 0) jItems.back()["ellipse_ratio"] = it.ellipseRatio;
         }
         Json out{
             {"schema", 2},
             {"group_uid", groupUid},
             {"group_name", groupName},
+            {"compact_labels", compactLabels},
             {"active_rig_id", rigs.empty() ? 0 : activeRigId},
             {"rigs", std::move(jRigs)},
             {"direct_unit", unitLabel(directRig.unit)},
@@ -1788,17 +1853,23 @@ struct DocumentModel {
         std::vector<Item> nextItems;
         int maxId = 0;
         if (j.contains("items") && j["items"].is_array()) {
+            if (j["items"].size() > maxItems) return false;
+            nextItems.reserve(j["items"].size());
             for (const auto& row : j["items"]) {
-                if (!row.is_object() || nextItems.size() >= 128) break;
+                if (!row.is_object()) return false;
                 Item it;
                 it.id = row.value("id", maxId + 1);
                 it.rigId = row.value("rig_id", defaultRigId);
                 if (it.rigId > 0 && !validRigIds.count(it.rigId)) it.rigId = 0;
-                if (!readPt(row.value("p1", Json()), it.p1) || !readPt(row.value("p2", Json()), it.p2)) continue;
+                if (!readPt(row.value("p1", Json()), it.p1) || !readPt(row.value("p2", Json()), it.p2)) return false;
                 it.axis = std::clamp(row.value("axis", it.rigId == 0 ? 3 : 0), 0, 3);
                 it.extAxis = std::clamp(row.value("ext_axis", it.rigId == 0 ? 3 : 2), 0, 3);
                 it.offset = row.value("offset", 48.0);
                 it.measureKind = std::clamp(row.value("measure_kind", 0), 0, 2);
+                if (!it.rigId && it.measureKind && row.contains("ellipse_ratio")) {
+                    it.ellipseRatio = row.value("ellipse_ratio", 0.);
+                    if (!std::isfinite(it.ellipseRatio) || it.ellipseRatio <= 0 || it.ellipseRatio > 200000.) return false;
+                }
                 it.customExt = row.value("custom_ext", false);
                 if (row.contains("custom_ext_dir")) readPt(row["custom_ext_dir"], it.customExtDir);
                 it.customLabel = row.value("custom_label", std::string());
@@ -1822,6 +1893,7 @@ struct DocumentModel {
         groupName = j.value("group_name", std::string());
         if (groupName.empty()) groupName = suggestUniqueGroupName();
         groupNameUserEdited = true;
+        compactLabels = j.contains("compact_labels") && j["compact_labels"] == true;
         return true;
     }
 

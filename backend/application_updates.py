@@ -49,7 +49,8 @@ OFFICIAL_HEAD_START = 1.0
 STALL_CHECK_SECONDS = 5.0
 STALL_MIN_BPS = 150 * 1024
 MAX_DOWNLOAD = 128 * 1024 * 1024
-CHECK_INTERVAL = 5 * 60
+CHECK_INTERVAL = 60
+CHECK_RETRY_INTERVAL = 5 * 60
 HASH = re.compile(r'[0-9a-f]{64}')
 
 
@@ -1057,7 +1058,8 @@ class ApplicationUpdates:
             return 0
         # Time successful checks from completion and failures from the last
         # attempt, including when the installed build predates publication.
-        return max(0, max(last, checked) + CHECK_INTERVAL - now)
+        interval = CHECK_RETRY_INTERVAL if last > checked else CHECK_INTERVAL
+        return max(0, max(last, checked) + interval - now)
 
     async def periodic(self):
         while not self.closing.is_set():

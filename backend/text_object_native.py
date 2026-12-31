@@ -168,6 +168,23 @@ def _embedded_payload_digest(data):
     return hashlib.sha256(result).hexdigest()
 
 
+def _read_pdf_marker(request,stop):
+    # Windows can expose Photoshop's renamed marker before the first open is
+    # allowed. Wait only for read access, never retry parsing or publishing.
+    deadline=time.monotonic()+.25
+    while not stop.is_set():
+        try:
+            with request.open('rb') as source:
+                raw=source.read(4097)
+        except PermissionError:
+            if time.monotonic()>=deadline:raise
+            stop.wait(.005)
+            continue
+        if len(raw)>4096:raise ValueError('Oversized PDF marker')
+        return json.loads(raw.decode('utf-8-sig'))
+    return None
+
+
 def _hash_placed_pdf(folder, identity, nonce, stop, suffix='render', canvas=None):
     # Photoshop exports the placed content inside its existing undo step.
     # The COM caller is blocked until that step returns, so hash on a separate
@@ -183,8 +200,9 @@ def _hash_placed_pdf(folder, identity, nonce, stop, suffix='render', canvas=None
                 response=folder/(prefix+'response-'+request_id+'.txt')
                 while not request.is_file():
                     if stop.wait(.005):return
-                if request.stat().st_size>4096 or response.exists():return
-                value=json.loads(request.read_text('utf-8-sig'))
+                if response.exists():return
+                value=_read_pdf_marker(request,stop)
+                if not isinstance(value,dict) or stop.is_set():return
                 expected={**identity,'schema':1,'nonce':nonce}
                 size=value.get('size')
                 group=stage.startswith('group-') and canvas is not None
@@ -251,8 +269,9 @@ def _crop_inside_call(folder, identity, nonce, stop, canvas, original_digest):
         if stop.wait(.005):return
     expected={**identity,'schema':1,'nonce':nonce}
     try:
-        if stop.is_set() or response.exists() or staging.exists() or request.stat().st_size>4096:return
-        value=json.loads(request.read_text('utf-8-sig'))
+        if stop.is_set() or response.exists() or staging.exists():return
+        value=_read_pdf_marker(request,stop)
+        if not isinstance(value,dict) or stop.is_set():return
         size=value.get('size')
         if (set(value) not in (set(expected)|{'size','bounds'},set(expected)|{'size','bounds','workspace'}) or any(value[k]!=v for k,v in expected.items()) or
                 type(size) is not int or not 100<=size<=16777216):

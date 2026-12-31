@@ -172,6 +172,22 @@ struct MenuToolsPanel {
     double dimensionAutoSaveChangedAt=0.0;
     std::string dimensionAutoSaveStatus;
     int dimensionInspector=0;
+    struct EllipseEditor {
+        bool active=false;
+        int index=-1, drag=-1;
+        DimensionMath::EllipseGuide guide;
+        DimensionMath::Vec2 origin;
+    } dimensionEllipse;
+    bool dimensionDragPending=false;
+    DimensionMath::Vec2 dimensionGroupDelta{};
+    std::array<RECT,15> dimensionQA{};
+    void dimensionButtonBounds(int slot){
+        const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+        if(ImGui::IsItemVisible() && !(ImGui::GetItemFlags() & ImGuiItemFlags_Disabled))
+            dimensionQA[slot]={LONG(a.x),LONG(a.y),LONG(b.x),LONG(b.y)};
+    }
+    void dimensionStartEllipse(int index);
+    void dimensionPlaceEllipse(int kind);
     int dimensionSelected=-1,dimensionToolMode=1,dimensionAxisLock=0,dimensionPlaceStage=0;
     int dimensionDragKind=0,dimensionDragIndex=-1,dimensionEditingGroupId=0,dimensionCustomLabelId=-1;
     bool dimensionShowRig=true,dimensionDirty=false;
@@ -181,7 +197,17 @@ struct MenuToolsPanel {
     DimensionMath::Item dimensionDragFaceStart{};
     std::vector<DimensionMath::Item> dimensionDragItemsSnapshot;
     double dimensionDragStartDist=1.0;
-    bool dimensionZoomScrub=false;
+    bool dimensionZoomScrub=false,dimensionWaitRelease=true;
+    int dimensionPanButton=-1;
+    void cancelDimensionNavigation(){
+        if(canvasPanning || dimensionZoomScrub){
+            canvasPan=panBefore;
+            if(dimensionZoomScrub)canvasZoom=dimensionZoomScrubStart;
+        }
+        canvasPanning=dimensionZoomScrub=dragging=false;
+        dimensionPanButton=-1;
+        dimensionWaitRelease=true;
+    }
     float dimensionZoomScrubStart=1.f;
     ImVec2 dimensionZoomScrubPos{};
     ImGuiID dimensionEditNumberId=0;
@@ -1015,6 +1041,10 @@ struct MenuToolsPanel {
             writeProgress=event.value("message",std::string());requireText(writeProgress);return;
         }
         pending=false;
+        // Photoshop may activate its document while preparing the measurement background.
+        // Restore only this visible request's editor, and only from its own PS workspace.
+        if(standaloneDimension && (pendingAction=="dimension.read" || pendingAction=="text.canvas"))
+            focusFromPhotoshop();
         if(pendingAction=="text.find"){
             const bool replacing=findReplacing;findReplacing=false;
             if(requestedFindEpoch!=findEpoch || findDraft!=draftGeneration || findTracked!=find ||
@@ -1541,10 +1571,18 @@ struct MenuToolsPanel {
                 applyFormatPainter();
             }
             if(keyboard && !io.KeyCtrl && !io.KeyShift && !(standaloneDimension && dimensionPopupWasOpen) && ImGui::IsKeyPressed(ImGuiKey_Escape,false)){
-                if(standaloneDimension && dimensionPerspectiveMode){
+                if(standaloneDimension && (canvasPanning || dimensionZoomScrub || dragging)){
+                    cancelDimensionNavigation();ImGui::ClearActiveID();
+                }else if(standaloneDimension && dimensionEllipse.active){
+                    dimensionEllipse={};ImGui::ClearActiveID();
+                }else if(standaloneDimension && dimensionDragKind==9){
+                    if(!dimensionDragPending)dimensionUndoRedo(false);
+                    dimensionDragPending=false;dimensionDragKind=0;
+                    ImGui::ClearActiveID();
+                }else if(standaloneDimension && dimensionPerspectiveMode){
                     dimensionPerspectiveMode=false;dimensionCorner=-1;dimensionCornerChanged=false;
                 }else if(standaloneDimension && (dimensionPlaceStage>0 || dimensionDragKind>0 || dimensionEditNumberId!=0)){
-                    dimensionPlaceStage=0;dimensionDragKind=0;dimensionEditNumberId=0;ImGui::ClearActiveID();
+                    dimensionPlaceStage=0;dimensionDragKind=0;dimensionDragPending=false;dimensionEditNumberId=0;ImGui::ClearActiveID();
                 }else if(formatPainterArmed){formatPainterArmed=false;formatPainterLocked=false;formatPainterStatus="已取消格式刷";ImGui::ClearActiveID();}
                 else if(tableHeaderDrag.snapshot){tableHeaderDrag={};ImGui::ClearActiveID();}
                 else if(tableCellDrag.snapshot){tableCellDrag={};ImGui::ClearActiveID();}

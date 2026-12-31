@@ -22,7 +22,7 @@ function fixture({bg=false, legacy=false, partial=false, selected=43, change='',
   roots.forEach(emit);
   if(bg){const l={id:9999,kind:'pixel'};roots.push(l);emit(l);}
   rows.reverse().forEach((row,i)=>row.itemIndex=i+1);
-  const doc={id:8,width:4,height:3,resolution:72,activeLayers:selected===null?[]:[roots.find(l=>l.id===selected)||inner.layers[selected-3]],
+  const doc={id:8,width:4,height:3,resolution:72,historyStates:[{id:33}],activeHistoryState:{id:33},activeLayers:selected===null?[]:[roots.find(l=>l.id===selected)||inner.layers[selected-3]],
     get layers(){if(!legacy)throw Error('unexpected host tree walk');return roots;}};
   let history=33,hidden=false,disposed=0;
   const lookups=[],events=[],stored=new Map([[43,marker+'child']]);
@@ -61,7 +61,7 @@ function fixture({bg=false, legacy=false, partial=false, selected=43, change='',
       resumeHistory:async(id,commit)=>{assert.equal(id,14);assert.equal(commit,false);events.push('restore');}
     }})},
     imaging:{getPixels:async opts=>{
-      assert.equal(hidden,true);assert.equal(opts.historyStateID,undefined);
+      assert.equal(hidden,doc.historyStates?.length===1);assert.equal(opts.historyStateID,undefined);
       return {sourceBounds:{left:1,top:1,right:3,bottom:2},imageData:{
         width:2,height:1,components:4,componentSize:8,getData:async()=>Uint8Array.of(3,4,5,0,6,7,8,127),
         dispose(){disposed++;}
@@ -186,21 +186,44 @@ async function sizeDiscovery(){
   }
 }
 
-async function updateSize({stale=false, auto=true, locked=false, fail=false, cascade=false}={}){
-  const f=fixture({selected:820,legacy:true,count:5,prepare(roots,outer){
+async function updateSize({stale=false, auto=true, locked=false, fail=false, cascade=false,
+                           large=false, stopAfterRemoval=false, failAfterRemoval=false, repeat=''}={}){
+  const f=fixture({selected:820,legacy:true,count:large?102:5,prepare(roots,outer){
     outer.name='SIZE';roots.push({id:820,kind:'pixel',name:'Photo'});
   }});
   const group=f.roots[0].layers[0];
   const xml=token=>marker+' m15100:dimensionSource="'+token+'"';
+  const step=token=>xml(token).replace('m15100:dimensionSource=', 'm15100:dimensionStep="1" m15100:dimensionSource=');
   f.stored.set(2,xml('YQ=='));
   const r=await f.api.inspect();
   assert.equal(r.existing_group_id,2);
   const before=f.ps.action.batchPlay;
   const locks=new Map([[2,{protectAll:true}],[820,{protectPosition:true}]]);
   if(locked)locks.set(1,{protectAll:true});
-  let selected=[],id=100;
+  const prior=group.layers.slice(),removed=[];
+  const partial=['local','append','trim','localFirst'].includes(repeat);
+  let selected=[],id=1000, history=33;
+  const updates=new Map();
   f.ps.action.batchPlay=async(commands,options)=>{
+    if(commands.length>1){
+      const rows=[];
+      for(const command of commands)rows.push(...await f.ps.action.batchPlay([command],options));
+      return rows;
+    }
     const c=commands[0],p=c._target?.[0];
+    if(c._obj==='get' && p._property==='ID')return [{ID:history}];
+    if(c._obj==='set' && p._ref==='textLayer'){
+      assert.equal(group.layers.find(l=>l.id===p._id)?.kind,'text');
+      assert.equal(c.to.textStyleRange[0].to,c.to.textKey.length+1);
+      updates.set(p._id,c.to.textKey);
+      return [{}];
+    }
+    if(c._obj==='get' && p._property==='textKey'){
+      const value=updates.get(c._target[1]._id);
+      return [{textKey:{textKey:repeat==='bad-read'?'stale':value,textStyleRange:[{}]}}];
+    }
+    if(c._obj==='get' && p._property==='layerID')return [{layerID:id}];
+    if(c._obj==='get' && p._property==='targetLayersIDs')return [{targetLayersIDs:selected.map(_id=>({_id}))}];
     if(c._obj==='get' && p._property==='layerLocking')return [{layerLocking:locks.get(c._target[1]._id)||{}}];
     assert.notEqual(c._obj,'applyLocking','Photoshop propagates this action to all descendants');
     if(c._obj==='set' && c.to.layerLocking){
@@ -218,46 +241,241 @@ async function updateSize({stale=false, auto=true, locked=false, fail=false, cas
       f.ps.app.activeDocument.activeLayers=selected.map(id=>({id}));
     }
     else if(c._obj==='make'){
-      const layer={id:++id,kind:'pixel',parent:group};
-      group.layers.unshift(layer);
+      if(large && id===1000){
+        assert.deepEqual(group.layers.map(l=>l.id),[3]);
+        if(failAfterRemoval)return [{_obj:'error',message:'make failed'}];
+      }
+      const layer={id:++id,kind:p._ref==='textLayer'?'text':'pixel',parent:group};
+      const position=partial && removed.length===2 ? group.layers.findIndex(l=>l.id===selected[0]) : 0;
+      assert.ok(position>=0);
+      group.layers.splice(position,0,layer);
+      if(partial)selected=[layer.id];
       return [{layerID:layer.id}];
+    }else if(c._obj==='duplicate'){
+      assert.equal(p._id,group.layers[0].id);
+      group.layers.unshift({...group.layers[0],id:++id});
     }else if(c._obj==='delete'){
-      assert.deepEqual(selected,[3,4,5]);
+      if(selected.length===1 && selected[0]>1000 && selected[0]===group.layers[1].id){
+        group.layers.splice(1,1);
+        return [{}];
+      }
+      if(partial && removed.length===2){
+        assert.equal(selected.length,repeat==='localFirst'?9:repeat==='trim'?3:2);
+        removed.push(selected.length);
+        group.layers=group.layers.filter(l=>!selected.includes(l.id));
+        return [{}];
+      }
+      if(repeat && removed.length===2)throw Error('full replacement');
+      const expected=large?(removed.length?[3]:prior.slice(1).map(l=>l.id)):[3,4,5];
+      assert.deepEqual(selected,expected);
+      removed.push(selected.length);
       group.layers=group.layers.filter(l=>!selected.includes(l.id));
     }else if(c._obj==='set' && p._property==='XMPMetadataAsUTF8'){
-      if(!stale || selected[0]!==2)f.stored.set(selected[0],c.to.XMPMetadataAsUTF8);
+      if(!stale)f.stored.set(selected[0],c.to.XMPMetadataAsUTF8);
     }else assert.equal(c._obj,'set');
     return [{}];
   };
   const commits=[];
-  f.ps.core.executeAsModal=fn=>fn({hostControl:{
+  f.ps.core.executeAsModal=fn=>fn({get isCancelled(){return stopAfterRemoval && removed.length>0;},hostControl:{
     suspendHistory:async()=>17,
-    resumeHistory:async(h,commit)=>{assert.equal(h,17);commits.push(commit);}
+    resumeHistory:async(h,commit)=>{assert.equal(h,17);commits.push(commit);if(!commit)group.layers=prior.slice();else history++;}
   }});
   const item={name:'2D',color:[3,4,5],stroke_width:1,stroke_segments:[[[0,1],[4,1]]],
     font_pt:12,text:'123 mm',text_pos:[2,1],text_matrix:[1,0,0,1]};
   const apply=()=>f.api.apply({target:r.target,expires_at_ms:Date.now()+5000,dimension:{
     existing_group_id:r.existing_group_id,group_name:r.existing_group_name,revision:r.revision,
-    lock_group:auto,xmp:xml('Yg=='),rendered:[item]}});
-  if(stale || fail || cascade){
-    await assert.rejects(apply,cascade?/子组仍被锁定/:fail?/父组锁定核验失败/:/原标注组的源数据未更新/);
+    lock_group:auto,xmp:xml('Yg=='),rendered:Array(large?(repeat==='trim'?66:65):1).fill(item)}});
+  if(stopAfterRemoval || failAfterRemoval){
+    await assert.rejects(apply,stopAfterRemoval?/已取消/:/make failed/);
+    assert.deepEqual(commits,[false]);
+    assert.deepEqual(removed,[99]);
+    assert.deepEqual(group.layers,prior);
+  }else if(stale || fail || cascade){
+    await assert.rejects(apply,cascade?/子组仍被锁定/:fail?/父组锁定核验失败/:/标注源写入后无法核验/);
     assert.deepEqual(commits,[false]);
   }else{
     const result=await apply();
+    if(large)assert.deepEqual(removed,[99,1]);
     assert.equal(result.group_id,2);assert.equal(result.parent_group_id,1);
     assert.equal(result.locked_parent_id,auto?1:0);
     assert.equal(Boolean(locks.get(1)?.protectAll),auto||locked);
     assert.equal(locks.has(2),false);
     assert.deepEqual(locks.get(820),{protectPosition:true});
     assert.equal(f.roots.length,2);assert.equal(f.roots[0].layers.length,1);
-    assert.equal(f.roots[1].id,820);assert.equal(f.stored.get(2),xml('Yg=='));
+    assert.equal(f.roots[1].id,820);assert.equal(f.stored.get(2),xml('YQ=='));
+    assert.equal(f.stored.get(group.layers[0].id),step('Yg=='));
     assert.deepEqual(commits,[true]);
     f.ps.app.activeDocument.activeLayers=[f.roots[1]];
-    assert.equal((await f.api.inspect()).xmp,xml('Yg=='));
+    if(repeat==='history')history++;
+    if(repeat==='order')group.layers.reverse();
+    if(repeat==='xmp')f.stored.set(group.layers[0].id,step('Yw=='));
+    if(repeat){
+      const read=await f.api.inspect();
+      const items=Array.from({length:65},(_,i)=>i===64?{...item,text:'9999 mm',name:'new'}:item);
+      if(repeat==='geometry')items[0]={...item,text_pos:[1,2]};
+      if(repeat==='local')items[64]={...item,text_pos:[2,3]};
+      if(repeat==='append')items.push(item);
+      if(repeat==='localFirst'){items[0]={...item,text_pos:[0,2]};items[64]=item;}
+      const run=()=>f.api.apply({target:read.target,expires_at_ms:Date.now()+5000,dimension:{
+        existing_group_id:2,group_name:read.existing_group_name,revision:read.revision,
+        lock_group:auto,xmp:xml('ZA=='),rendered:items}});
+      if(partial){
+        const again=await run();
+        const unchanged=repeat==='localFirst'?result.layer_ids.slice(9,-1):result.layer_ids.slice(0,72);
+        assert.deepEqual(again.layer_ids.filter(id=>result.layer_ids.includes(id)),unchanged);
+        assert.deepEqual(again.layer_ids.slice().reverse(),group.layers.map(l=>l.id));
+        assert.equal(again.count,items.length);
+        assert.deepEqual(commits,[true,true]);
+      }else if(repeat==='label'){
+        const again=await run();
+        assert.deepEqual(again.layer_ids.slice(0,-1),result.layer_ids.slice(0,-1));
+        assert.notEqual(again.xmp_layer_id,result.xmp_layer_id);
+        assert.deepEqual([...updates],[[result.layer_ids.at(-1),'9999 mm']]);
+        assert.deepEqual(commits,[true,true]);
+        assert.equal(f.stored.get(again.xmp_layer_id),step('ZA=='));
+        assert.equal(f.stored.get(result.xmp_layer_id),step('Yg=='));
+        f.ps.app.activeDocument.activeLayers=[group];
+        const after=group.layers[0];
+        group.layers[0]={...after,id:result.xmp_layer_id};
+        assert.equal((await f.api.inspect()).xmp,step('Yg=='));
+        group.layers[0]=after;
+        assert.equal((await f.api.inspect()).xmp,step('ZA=='));
+      }else{
+        await assert.rejects(run,repeat==='bad-read'?/读回不符/:/full replacement/);
+        assert.deepEqual(commits,[true,false]);
+        if(repeat!=='bad-read')assert.equal(updates.size,0);
+      }
+      return;
+    }
+    assert.equal((await f.api.inspect()).xmp,step('Yg=='));
   }
 }
 
+
+async function largeGroup(n, fault='', mixed=false, compact=false) {
+  const layerCount=compact?3*Math.ceil(n/16):mixed?n*2+6*Math.ceil(n/8):n<=64?n*3:n+2*Math.ceil(n/(n>128?16:8));
+  let paths=0,texts=0,strokes=0,arrows=0,badges=0;
+  const {api,ps,stored}=fixture({legacy:true});
+  const saved=await api.inspect();
+  const commits=[],progress=[];
+  let selected=[],next=2000,calls=0,cancel=false,ran=0;
+  const now=Date.now;
+  let tick=now();
+  const doc=ps.app.activeDocument;
+  const request={target:saved.target,expires_at_ms:tick+5000,dimension:{
+    revision:saved.revision,group_name:'qa',lock_group:false,
+    xmp:marker+' m15100:dimensionSource="YQ=="',
+    rendered:Array.from({length:n},(_,i)=>({name:'line'+i,color:[6,7,8],
+      stroke_width:1,stroke_segments:[[[0,0],[10,10]]],fill_polygons:[[[0,0],[0,1],[1,0]]],
+      text:String(i),font_pt:12,text_pos:[5,5],text_matrix:[1,0,0,1]}))
+  }};
+  if(compact){
+    request.dimension.outlines=Object.fromEntries(Array.from('0123456789',c=>
+      ['r'+c,[.5,[[[0,0],[.5,0],[.5,-.7,.5,-.2,.5,-.45],[0,-.7],[0,0]]]]]));
+  }
+  if(mixed){
+    for(const [i,entry] of request.dimension.rendered.entries()){
+      Object.assign(entry,{line_style:i%2?'solid':'dashed',stroke_width:i%2?1:2,
+        arrow_color:[99,7,9],arrow_segments:[[[10,10],[8,7]]],
+        badge_polygon:[[0,0],[5,1],[0,1]],badge_fill:[41,9,3]});
+    }
+  }
+  ps.core.executeAsModal=fn=>fn({
+    get isCancelled(){return cancel;},
+    reportProgress:({value})=>{progress.push(value);if(fault==='cancel')cancel=true;},
+    hostControl:{suspendHistory:async()=>7,resumeHistory:async(id,ok)=>{assert.equal(id,7);commits.push(ok);}}
+  });
+  ps.action.batchPlay=async commands=>{
+    ++calls;
+    assert.ok(commands.length<=104);
+    if(commands.some(c=>c.using?._obj==='textLayer'||c.using?.name?.endsWith('数值'))){tick+=6000;ran++;}
+    return commands.map(c=>{
+      const p=c._target?.[0];
+      if(c._obj==='selectNoLayers')return {};
+      if(c._obj==='select'){
+        if(c.selectionModifier?._value==='addToSelectionContinuous'){
+          selected=fault==='range'||fault==='selection'?[1]:Array.from({length:p._id-selected[0]+1},(_,i)=>selected[0]+i);
+        }else selected=c.selectionModifier?[...selected,p._id]:[p._id];
+        return {};
+      }
+      if(c._obj==='make'){
+        if(p._ref==='layerSection'){
+          assert.deepEqual(selected,Array.from({length:layerCount},(_,i)=>2001+i));
+          doc.layers.unshift({id:next+1,kind:'group',name:'qa',layers:[]});
+        }
+        ++next;
+        if(p._ref==='textLayer')assert.equal(c.using.textKey,String(texts++));
+        if(mixed && p._ref==='contentLayer'){
+          const style=c.using.strokeStyle;
+          if(c.using.name.endsWith('底框')){
+            ++badges;
+            assert.equal(c.using.type.color.red,41);
+          }else if(c.using.name.endsWith('箭头')){
+            ++arrows;
+            assert.equal(c.using.type.color.red,99);
+          }else{
+            ++strokes;
+            assert.equal(c.using.type.color.red,6);
+            assert.equal(style.strokeStyleLineDashSet.length,style.strokeStyleLineWidth._value===1?0:2);
+          }
+        }
+        if(fault==='partial' && next===2031)return {_obj:'error',message:'shape failed'};
+        return p._ref==='contentLayer'?{}:{layerID:next};
+      }
+      if(c._obj==='get'){
+        if(p._property==='layerID')return {layerID:fault==='wrong-id'?2001:next};
+        if(p._property==='targetLayersIDs')return {targetLayersIDs:(fault==='selection'?[1]:selected).map(_id=>({_id}))};
+        if(p._property==='XMPMetadataAsUTF8')return {XMPMetadataAsUTF8:stored.get(c._target[1]._id)};
+      }
+      assert.equal(c._obj,'set');
+      if(p._property==='workPath')paths+=c.to[0].subpathListKey.length;
+      if(p._property==='XMPMetadataAsUTF8')stored.set(selected[0],c.to.XMPMetadataAsUTF8);
+      return {};
+    });
+  };
+  if(fault==='expired')tick+=5001;
+  try{
+    Date.now=()=>tick;
+    const apply=()=>api.apply(request);
+    if(n>512||fault==='expired'){
+      await assert.rejects(apply,n>512?/512/:/已取消/);
+      assert.equal(calls,0);assert.deepEqual(commits,[]);
+    }else if(fault && fault!=='range'){
+      const error={cancel:/已取消/,partial:/shape failed/,'wrong-id':/身份核验/,selection:/选区核验/};
+      await assert.rejects(apply,error[fault]);
+      assert.deepEqual(commits,[false]);
+      if(fault==='cancel')assert.equal(ran,1);
+    }else{
+      const result=await apply();
+      assert.equal(result.count,n);
+      assert.equal(new Set(result.layer_ids).size,layerCount);
+      assert.equal(result.compact_labels,compact);
+      assert.equal(texts,compact?0:n);
+      assert.equal(paths,n*(mixed?4:2)+(compact?request.dimension.rendered.reduce((v,it)=>v+it.text.length,0):0));
+      if(mixed)assert.deepEqual([badges,strokes,arrows],[n,n/4,n/2]);
+      assert.equal(ran,Math.ceil(n/(n>128?16:8)));
+      if(n>8)assert.ok(Math.abs(progress.at(-1)-.9)<1e-10);
+      assert.deepEqual(commits,[true]);
+      if(n===512)assert.ok(calls<90,'excess round trips '+calls);
+    }
+  }finally{Date.now=now;}
+}
+
 async function run(){
+  {
+    const {ps,api}=fixture({legacy:true});
+    const doc=ps.app.activeDocument;
+    doc.name='First.psb';
+    assert.equal((await api.inspect()).document_name,'First.psb');
+    doc.name='Second.psb';
+    assert.equal((await api.inspect()).document_name,'Second.psb');
+  }
+  for(const n of [1,8,9,32,33,64,65,127,128,129,256,511,512,513])await largeGroup(n);
+  await largeGroup(128,'',true);
+  for(const n of [129,256,511,512])await largeGroup(n,'',false,true);
+  for(const fault of ['cancel','partial','wrong-id'])await largeGroup(512,fault,false,true);
+  for(const fault of ['expired','cancel','partial','wrong-id','selection','range'])await largeGroup(33,fault);
+  console.log('PASS dimension: batch boundaries through 512, expiry, cancellation, partial batch, wrong IDs, selection fallback');
   await sizeDiscovery();
   await updateSize();
   await updateSize({locked:true});
@@ -266,11 +484,17 @@ async function run(){
   await updateSize({fail:true});
   await updateSize({cascade:true});
   await updateSize({stale:true});
+  await updateSize({large:true,locked:true});
+  await updateSize({large:true,stopAfterRemoval:true});
+  await updateSize({large:true,failAfterRemoval:true});
+  for(const repeat of ['label','bad-read','geometry','history','order','xmp','local','append','trim','localFirst'])
+    await updateSize({large:true,locked:true,repeat});
   {
     const {api,ps,events}=fixture({legacy:true});
     const s=await api.inspect(), made=[];
     ps.app.fonts={getByName:()=>({postScriptName:'ArialMT',family:'Arial',style:'Regular'})};
     ps.action.batchPlay=async cmds=>cmds.map(c=>{
+      if(c._target?.[0]?._property==='layerID')return {layerID:500+made.length};
       if(c._obj==='make'){
         made.push(c.using);
         return {layerID:500+made.length};
@@ -401,6 +625,12 @@ async function run(){
     await assert.rejects(f.api.canvas(request,async()=>{throw Error('output closed');}),/output closed/);
     assert.equal(f.disposed(),2);
     assert.deepEqual(f.events.slice(4),['suspend','hide','show','restore']);
+    for(const states of [[{id:33},{id:34}],undefined]){
+      f.ps.app.activeDocument.historyStates=states;
+      const result=await f.api.canvas(request,p=>assert.deepEqual(p,expected));
+      assert.equal(result.encoding,'rgba');
+      assert.equal(f.events.length,8,'reading a redo branch must not touch history or visibility');
+    }
   }
   for(const change of ['history','selection'])await assert.rejects(fixture({change}).api.inspect(),/已改变/);
   const empty=fixture({selected:8});

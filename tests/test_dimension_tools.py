@@ -80,6 +80,90 @@ def _sample_rendered():
 
 
 class DimensionToolsTests(unittest.TestCase):
+    def test_large_message_only_for_matching_dimension_editor(self):
+        from unittest.mock import AsyncMock, Mock
+        from backend.main import WSHandler
+
+        async def check():
+            socket = object.__new__(WSHandler)
+            socket.application = SimpleNamespace(settings={'websocket_max_message_size': 65536},
+                                                 dispatch=AsyncMock(return_value={}))
+            socket.ws_connection = True
+            socket.write_message = AsyncMock()
+            socket.close = Mock()
+            socket._requests = set()
+            args = {'menu_epoch': 20, 'params': {'action': 'dimension.apply', 'request': 1,
+                                                 'args': {'data': '测' * 24000}}}
+            message = json.dumps({'id': 'test', 'action': 'menu.tools.request', 'args': args}, ensure_ascii=False)
+            self.assertEqual(socket.max_message_size, 65536)
+            socket.on_message(message)
+            socket.close.assert_called_once()
+            socket.application.menu_tools = SimpleNamespace(dimension_only=True, epoch=20)
+            self.assertEqual(socket.max_message_size, 2 * 1024 * 1024)
+            for other in (message.replace('dimension.apply', 'text.apply'),
+                          message.replace('menu.tools.request', 'menu.tools.preferences'),
+                          message.replace('"menu_epoch": 20', '"menu_epoch": 19')):
+                socket.on_message(other)
+                await asyncio.gather(*socket._requests)
+                socket.application.dispatch.assert_not_called()
+            socket.on_message(message)
+            await asyncio.gather(*socket._requests)
+            socket.application.dispatch.assert_awaited_once_with('menu.tools.request', args)
+
+        asyncio.run(check())
+
+    @unittest.skipUnless(__import__('sys').platform == 'win32', 'Requires Windows font APIs')
+    def test_dimension_outline_mode_preserves_source_and_falls_back(self):
+        src = _sample_source()
+        src['items'] *= 512
+        src['compact_labels'] = True
+        item = dict(_sample_rendered()[0], text='200.0 mm')
+        item.pop('font_ps', None)
+        args = dict(source=src, rendered=[item] * 512)
+        compact = validate_dimension_payload(args)
+        self.assertEqual(decode_dimension_xmp(compact['xmp']), src)
+        outlines = compact['outlines']
+        self.assertEqual(len(outlines['r0'][1]), 2)
+        self.assertGreater(outlines['r '][0], 0)
+        self.assertTrue(any(len(pt) == 6 for ring in outlines['r0'][1] for pt in ring))
+        for change in (dict(font_ps='OtherFace'), dict(text='עברית'), dict(text='1234' * 9)):
+            args['rendered'][-1] = dict(item, **change)
+            self.assertNotIn('outlines', validate_dimension_payload(args))
+        args['rendered'][-1] = item
+        src['compact_labels'] = False
+        self.assertNotIn('outlines', validate_dimension_payload(args))
+        src['compact_labels'] = True
+        src['items'] = src['items'][:128]
+        args['rendered'] = args['rendered'][:128]
+        self.assertNotIn('outlines', validate_dimension_payload(args))
+
+    def test_large_group_round_trip_and_limits(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from backend.dimension_tools import save_dimension_draft, list_document_drafts
+
+        source = _sample_source()
+        item, shape = source['items'][0], _sample_rendered()[0]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'drafts.json'
+            for count in (1, 32, 33, 64, 65, 128, 129, 256, 511, 512):
+                with self.subTest(count=count):
+                    source['items'] = [dict(item, id=i, custom_label=f'第{i}条') for i in range(1, count + 1)]
+                    rendered = [dict(shape, id=i, text=f'第{i}条') for i in range(1, count + 1)]
+                    checked = validate_dimension_payload(dict(source=source, rendered=rendered))
+                    self.assertEqual(decode_dimension_xmp(checked['xmp']), source)
+                    self.assertEqual(len(checked['rendered']), count)
+                    save_dimension_draft(path, 'doc', 'new', source)
+                    self.assertEqual(list_document_drafts(path, 'doc')['new']['source'], source)
+            with self.assertRaisesRegex(ValueError, '条数不一致'):
+                validate_dimension_payload(dict(source=source, rendered=rendered[:-1]))
+            source['items'].append(dict(item, id=513))
+            with self.assertRaisesRegex(ValueError, '512'):
+                validate_dimension_payload(dict(source=source, rendered=rendered + [dict(shape, id=513)]))
+            with self.assertRaisesRegex(ValueError, '512'):
+                save_dimension_draft(path, 'doc', 'new', source)
+            self.assertEqual(len(list_document_drafts(path, 'doc')['new']['source']['items']), 512)
+
     def test_xmp_round_trip_attribute_and_element(self):
         src = _sample_source()
         xmp = encode_dimension_xmp(src)

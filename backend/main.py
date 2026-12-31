@@ -97,6 +97,16 @@ class ServiceHandler(LocalHandler):
 
 
 class WSHandler(websocket.WebSocketHandler):
+    # Large annotation groups carry both the editable model and rendered paths.
+    # Keep the normal 64 KiB limit unless the connection opens during an
+    # active dimension session. Recheck the epoch/action before dispatch.
+    @property
+    def max_message_size(self):
+        tools = getattr(self.application, 'menu_tools', None)
+        if getattr(tools, 'dimension_only', False):
+            return 2 * 1024 * 1024
+        return super().max_message_size
+
     def check_origin(self, origin):
         return allowed_origin(origin, self.application.port)
 
@@ -116,7 +126,13 @@ class WSHandler(websocket.WebSocketHandler):
         if len(self._requests)>=64:
             self.close(1013,'Too many concurrent requests')
             return
-        task=asyncio.create_task(self._dispatch_message(message))
+        large = len(message if isinstance(message, bytes) else message.encode('utf-8')) > 65536
+        if large:
+            tools = getattr(self.application, 'menu_tools', None)
+            if not getattr(tools, 'dimension_only', False) or self._requests:
+                self.close(1009, 'Large message outside dimension editor')
+                return
+        task=asyncio.create_task(self._dispatch_message(message, large))
         self._requests.add(task)
         task.add_done_callback(self._request_finished)
 
@@ -125,7 +141,7 @@ class WSHandler(websocket.WebSocketHandler):
         if not task.cancelled() and task.exception():
             logging.error('WebSocket response delivery failed',exc_info=task.exception())
 
-    async def _dispatch_message(self, message):
+    async def _dispatch_message(self, message, large=False):
         request_id = None
         try:
             data = json.loads(message)
@@ -135,6 +151,13 @@ class WSHandler(websocket.WebSocketHandler):
             args = data.get("args", {})
             if not isinstance(args, dict):
                 raise ValueError("参数必须为对象")
+            if large:
+                tools = getattr(self.application, 'menu_tools', None)
+                params = args.get('params')
+                if (data['action'] != 'menu.tools.request' or not isinstance(params, dict)
+                        or params.get('action') != 'dimension.apply' or not getattr(tools, 'dimension_only', False)
+                        or args.get('menu_epoch') != tools.epoch):
+                    raise ValueError('仅接受当前尺寸标注窗口的大批量写入')
             result = await self.application.dispatch(data["action"], args)
             if self.ws_connection:
                 await self.write_message({"type": "response", "id": request_id, "ok": True, "data": result})

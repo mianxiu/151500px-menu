@@ -227,6 +227,7 @@ class Desktop:
         self.visible = False
         self.hold_active = False
         self.menu_tools_active = False
+        self.dimension_open = False
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
         self.restore_pending = False
@@ -381,6 +382,7 @@ class Desktop:
                                callable(reader) and (search.get('state')=='input' or not self.visible and search.get('state')!='non-input')),
             "color_editor": bool(self.visible and (getattr(self,'color_editor_active',False) or getattr(self,'menu_tools_active',False))),
             "menu_tools": bool(self.visible and getattr(self,'menu_tools_active',False)),
+            "dimension_open": bool(self.visible and getattr(self,'dimension_open',False)),
             "search_non_input":search.get('state')=='non-input',
             "editor_input":bool(search.get('state')=='input' or (self.panel_context and (self.panel_context.current['kind'] == 'text' or self.panel_context.current.get('input_focused')))),
             "focus_input":search.get('state')=='input',
@@ -1720,6 +1722,7 @@ class Desktop:
                         raise RuntimeError('请单选未锁定的文字图层或文字对象，或多选未锁定的文字图层后打开文本工具')
                     if selected_text is not None:self.menu_layer_context=dict(value)
                 self.hold_active=False;self.menu_tools_active=True
+                self.dimension_open=mode=='dimension'
                 self.text_tool_owner=self.target if mode in ('split','typeset','table','new-text','dimension','arrange') else None
                 self.text_tool_foreground=None
                 self.typeset_open=mode in ('typeset','table','new-text','dimension')
@@ -2300,6 +2303,7 @@ class Desktop:
         if self.gui.GetForegroundWindow() != foreground or not self._is_photoshop(hwnd):
             raise RuntimeError("Photoshop 焦点已改变，已取消唤出")
         self.menu_tools_active = False
+        self.dimension_open = False
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
         context_ready = time.perf_counter()
@@ -3184,6 +3188,7 @@ class Desktop:
             self.color_editor_active = False
         self.layer_wake.set()
         self.menu_tools_active = False
+        self.dimension_open = False
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
         if getattr(self,'canvas_shape_epoch',None)==self.menu_epoch:

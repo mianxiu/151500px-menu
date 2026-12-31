@@ -28,7 +28,7 @@ def release(v='0.4.120'):
 
 
 class UpdateValidationTests(unittest.TestCase):
-    def test_five_minute_check_uses_running_version_and_retries_failed_checks(self):
+    def test_minute_check_uses_running_version_and_retries_failed_checks(self):
         with tempfile.TemporaryDirectory() as directory:
             updater=ApplicationUpdates(directory,'0.4.120')
             record=select_release(release(),updater.current)
@@ -36,8 +36,8 @@ class UpdateValidationTests(unittest.TestCase):
             self.assertTrue(updater.check_due(1010))
             updater.change(checked_for=updater.current)
             self.assertFalse(updater.check_due(1010))
-            self.assertFalse(updater.check_due(1001+299))
-            self.assertTrue(updater.check_due(1001+300))
+            self.assertFalse(updater.check_due(1001+59))
+            self.assertTrue(updater.check_due(1001+60))
             updater.change(last_attempt=1200,phase='error')
             self.assertFalse(updater.check_due(1200+299))
             self.assertTrue(updater.check_due(1200+300))
@@ -51,7 +51,7 @@ class UpdateValidationTests(unittest.TestCase):
             self.assertTrue(upgraded.check_due(1202))
             upgraded.change(checked_for=upgraded.current)
             self.assertFalse(upgraded.check_due(1202))
-            self.assertTrue(upgraded.check_due(1201+300))
+            self.assertTrue(upgraded.check_due(1201+60))
             self.assertTrue(upgraded.check_due(1199))
 
     def test_retired_zip_refreshes_once_without_reusing_checksum_or_etag(self):
@@ -770,7 +770,7 @@ class UpdateAsyncTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(updater,'download') as download:
                 await updater.periodic()
                 download.assert_not_called()
-            self.assertEqual(requests,[(1000,None),(1302,'0.4.120'),(1604,'0.4.121')])
+            self.assertEqual(requests,[(1000,None),(1062,'0.4.120'),(1124,'0.4.121')])
             self.assertEqual([c.args[0] for c in updater.on_checked.call_args_list],['','0.4.121','0.4.121'])
             self.assertEqual(updater.snapshot()['available_version'],'0.4.121')
 

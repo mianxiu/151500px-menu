@@ -571,6 +571,12 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(wp==18)r=shapeEditor.strokeRowBounds;
             if(wp==19)r=shapeEditor.fillRowBounds;
         }
+        if(!gradientWindow && wp==35 && !menuToolsVisible() && pieReady && !pieAnimating &&
+           !holdFinished && canExecute())r=dimensionToolRow;
+        if(!gradientWindow && wp>=20 && wp<20+menuTools.dimensionQA.size() &&
+           menuToolsVisible() && menuTools.standaloneDimension && !menuTools.pending &&
+           !menuTools.revision.empty() && !taskBusy && !busyFeedback)
+            r=menuTools.dimensionQA[wp-20];
         if(gradientWindow && !gradientPanel.terminal){
             if(wp==3 && gradientLoadingEpoch)r=gradientPanel.invitationBounds;
             if(!gradientLoadingEpoch && gradientPanel.editable()){
@@ -588,6 +594,9 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(IsRectEmpty(&r))return 0;
         return MAKELRESULT(lp?r.right:r.left,lp?r.bottom:r.top);
     }
+    if(menuToolsVisible() && menuTools.standaloneDimension &&
+       (msg==WM_CANCELMODE || msg==WM_KILLFOCUS || (msg==WM_CAPTURECHANGED && lp)))
+        menuTools.cancelDimensionNavigation();
     if(menuToolsVisible() && (msg==WM_LBUTTONUP || msg==WM_CAPTURECHANGED))menuTools.finishTableColumnDrag();
     const bool inspection=msg==WM_APP+11 || msg==WM_APP+18 || msg==WM_APP+19 || msg==WM_APP+24 ||
         msg==WM_APP+27 || msg==WM_APP+28 || msg==WM_APP+29 || msg==WM_APP+36;
