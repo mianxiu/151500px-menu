@@ -2063,8 +2063,22 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             editor.restoreDraft(false);ImGui::ClearActiveID();
             if(!editor.tablePlaced || std::string(editor.draft)!="Text frame contents")
                 throw std::runtime_error("Undoing frame input: "+Json{{"placed",editor.tablePlaced},{"draft",editor.draft}}.dump());
-            editor.pending=false;editor.textDirty=false;editor.tidyMode=4;
-            editor.applyToTextFrame(2);
+            editor.pending=false;editor.textDirty=false;
+            activateIcon(options,"##tidy-case",2,"单位大写");
+            if(!editor.pending || testedMenuToolRequest.at("args").at("operation")!="unit-upper")
+                throw std::runtime_error("The unit button did not request a draft-only transformation");
+            const auto unitRequest=editor.request;
+            activateIcon(options,"##tidy-case",0,"大写");
+            if(editor.request!=unitRequest || editor.tidyMode!=9)
+                throw std::runtime_error("A pending tidy operation was replaced");
+            editor.receive(Json{{"type","menu.tools.result"},{"epoch",menuEpoch},{"request",unitRequest},{"action","text.preview"},{"ok",true},
+                {"result",{{"plan_id","inline-units"},{"preview","Text frame contents"},{"value","Text frame contents"},{"kind","replace"},{"count",0}}}});
+            ImGui::ClearActiveID();boxFrame();boxFrame();
+            if(editor.pending || editor.directTextTool!=-1 || editor.textTab!=0 || std::string(editor.draft)!="Text frame contents")
+                throw std::runtime_error("Completing unchanged units must leave the draft ready");
+            activateIcon(options,"##tidy-case",0,"大写");
+            if(!editor.pending || testedMenuToolRequest.at("args").at("operation")!="upper")
+                throw std::runtime_error("Uppercase did not apply in one click: "+testedMenuToolRequest.dump());
             const auto tidyRequest=editor.request;
             const Json tidyReply={{"type","menu.tools.result"},{"epoch",menuEpoch},{"request",tidyRequest},{"action","text.preview"},{"ok",true},
                 {"result",{{"plan_id","inline-tidy"},{"preview","TEXT FRAME CONTENTS"},{"value","TEXT FRAME CONTENTS"},{"kind","replace"},{"count",1}}}};

@@ -1069,9 +1069,11 @@ class Application(web.Application):
                 command=details['command']
                 cancelled=details.get('cancelled') is True
                 if not cancelled and hasattr(desktop,'note_clipboard_command'):
-                    desktop.note_clipboard_command(command)
+                    desktop.note_clipboard_command('text.format' if details.get('text_format') is True else command)
                 message='已取消剪贴板操作' if cancelled else (
                     '已'+PAINT_CLIPBOARD[command]['label'] if command in PAINT_CLIPBOARD else messages[command])
+                if not cancelled and details.get('text_format') is True:
+                    message='已复制文字样式' if command=='copyStyle' else f"已粘贴文字样式到 {details['count']} 个图层"
                 await finish(message,close=not cancelled or choice is not None,
                              layer_context=layer_context)
             else:

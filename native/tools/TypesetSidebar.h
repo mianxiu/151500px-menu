@@ -534,7 +534,11 @@ inline Json MenuToolsPanel::textParams()const {
     Json args={{"revision",revision},{"draft",draft},{"operation","edit"}};
     if(!findSourceOrigins.empty() && localListRange[0]<0)args["source_origins"]=findSourceOrigins;
     if(textTab==1 && !editingCanvasResult){args["operation"]="replace";args["find"]=find;args["replacement"]=replacement;args["regex"]=replaceMode==1;args["ignore_case"]=caseMode==1;}
-    if(textTab==2 && !editingCanvasResult){const char* operations[]={"trim","remove-empty","space","join","upper","lower","cjk-space","punct-half","dedupe-lines"};args["operation"]=operations[tidyMode];if(tidyMode==3)args["separator"]=joiner;}
+    if(textTab==2 && !editingCanvasResult){
+        static constexpr const char* operations[]={"trim","remove-empty","space","join","upper","lower","cjk-space","punct-half","dedupe-lines","unit-upper"};
+        args["operation"]=operations[tidyMode];
+        if(tidyMode==3)args["separator"]=joiner;
+    }
     if(textTab==3){const char* modes[]={"lines","literal","regex"};args["operation"]="split";args["mode"]=modes[splitMode];args["groups"]=grouping[0]?std::string(grouping):menuDefaultGroups(draft);args["separator"]=separator;args["layout"]=splitLayout==0?"original":"lines";}
     if(textTab==4){args["operation"]="list";args["kind"]=listKinds[listMode];args["marker"]=listMarkers[listMarker];args["custom_marker"]=listMarker==6?listCustom:"";args["numbering"]=listStyles[listNumbering];args["start"]=listMode==1?listStart:"1";}
     else if(textTab!=3 && draftListChanged)args["list_options"]=draftList;
@@ -622,13 +626,6 @@ inline void MenuToolsPanel::applyToTextFrame(int tool){
     showCanvasSource=true;editingCanvasResult=false;
     changedText();directTextTool=tool;
     if(!pending){textDirty=false;submit("text.preview",textParams());}
-}
-
-inline void MenuToolsPanel::textFrameAction(int tool,const char* label,float scale){
-    ImGui::BeginDisabled((pending && !tableReadPending()) || composingText() ||
-        (tool==1 && !find[0]) || !kerningEdits.empty());
-    if(MenuControls::button(label,scale))applyToTextFrame(tool);
-    ImGui::EndDisabled();
 }
 
 inline void MenuToolsPanel::setFindRanges(std::vector<MenuControls::TextRange> ranges){
@@ -1015,9 +1012,6 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
         sideTextActive=drawDraft(110*scale,scale);
         markEditable(available);
     }
-    if(unified){
-        // Unified editing: tidy and live split coexist without switching separate modes.
-    }
     int editingTool=textTab;
     const auto section=[&](int tool,const char* label){
         editingTool=tool;
@@ -1042,15 +1036,40 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
         if(replaceMode==1){MenuTextStyle text(MenuTextRole::Secondary);ImGui::TextWrapped("Python 正则；替换可用 \\1 或 \\g<名称> 引用分组");}
     }
     if(section(2,"整理")) {
-        const char* tidy[]={"去首尾空白","删空行","合并空格","合并行","大写","小写","中英加空格","标点转半角","行去重"};
-        if(MenuControls::segments("##tidy",tidy,tidyMode,scale))updateTool();
-        if(unified){
-            ImGui::Spacing();
-            textFrameAction(2,"整理文本框",scale);
-            if(tidyMode==3){MenuControls::input("##joiner","合并行的连接符（可留空）",joiner,sizeof(joiner));if(ImGui::IsItemEdited())updateTool();}
-        }else if(tidyMode==3){
-            MenuControls::input("##joiner","合并行的连接符（可留空）",joiner,sizeof(joiner));if(ImGui::IsItemEdited())updateTool();
-        }
+        // The canvas edits a reversible draft. The compact tool still previews a
+        // selected operation until the user accepts the result.
+        const bool blocked=directTextTool>=0 || (pending && !tableReadPending()) || composingText() || !kerningEdits.empty();
+        const auto run=[&](int op){
+            tidyMode=op;
+            if(unified)applyToTextFrame(2);
+            else updateTool();
+        };
+        const auto row=[&](const char* id,const char* const (&labels)[3],std::array<int,3> ops){
+            MenuControls::textSegments(id,labels,scale,
+                [&](size_t i){return !unified && tidyMode==ops[i];},
+                [&](size_t i){run(ops[i]);});
+        };
+        const char* letters[]={"大写","小写","单位大写"};
+        const char* spaces[]={"去首尾空白","合并空格","删空行"};
+        const char* lines[]={"中英加空格","半角标点","行去重"};
+        ImGui::BeginDisabled(unified && blocked);
+        row("##tidy-case",letters,{4,5,9});
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip("大写和小写处理全文。单位大写只处理数字后的常用单位，如 20cm → 20CM、500ml → 500ML",scale);
+        row("##tidy-space",spaces,{0,2,1});
+        row("##tidy-lines",lines,{6,7,8});
+        const char* join[]={"合并行"};
+        const float joinWidth=ImGui::CalcTextSize(join[0]).x+2*menuControlTextInset*scale;
+        const bool inlineJoin=ImGui::GetContentRegionAvail().x>=joinWidth+ImGui::GetStyle().ItemSpacing.x+
+            ImGui::CalcTextSize("连接符").x+2*menuControlTextInset*scale;
+        MenuControls::textSegments("##tidy-join",join,scale,
+            [&](size_t){return !unified && tidyMode==3;},[&](size_t){run(3);},inlineJoin);
+        ImGui::EndDisabled();
+        if(inlineJoin)ImGui::SameLine();
+        MenuControls::input("##joiner","连接符",joiner,sizeof(joiner));
+        if(ImGui::IsItemEdited() && !unified){tidyMode=3;updateTool();}
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip(std::string_view(joiner)==" "?"合并行时用一个空格连接":"合并行的连接符，留空则直接拼接",scale);
     }
     if(section(3,"拆分")) {
         const char* modes[]={"按行分组","分隔符","正则分隔"};
@@ -1083,7 +1102,7 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
             }
             if(textTab==3){
                 if(splitMode==0){
-                    MenuControls::input("##groups","如 1-2,3",grouping,sizeof(grouping));
+                    MenuControls::input("##groups","留空按行，或填 1-2,3",grouping,sizeof(grouping));
                     if(ImGui::IsItemEdited())updateTool();
                 }else{
                     MenuControls::input("##separator",splitMode==1?"输入分隔符":"如 [,，]",separator,sizeof(separator));
@@ -1103,7 +1122,7 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
                 splitLayout=splitMode==0 && std::string_view(draft).find_first_of("\r\n")!=std::string_view::npos?0:1;
                 updateTool();
             }
-            if(splitMode==0){MenuControls::input("##groups","如 1-2,3",grouping,sizeof(grouping));if(ImGui::IsItemEdited())updateTool();}
+            if(splitMode==0){MenuControls::input("##groups","留空按行，或填 1-2,3",grouping,sizeof(grouping));if(ImGui::IsItemEdited())updateTool();}
             else {MenuControls::input("##separator",splitMode==1?"输入分隔符":"如 [,，]",separator,sizeof(separator));if(ImGui::IsItemEdited())updateTool();}
             const char* layouts[]={"保留位置","逐行排列"};if(MenuControls::segments("##split-layout",layouts,splitLayout,scale))updateTool();
             MenuControls::detailLine("留空按行拆分，最多 64 组",scale);

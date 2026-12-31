@@ -35,8 +35,8 @@ module.exports = function createLabels(ps, session, options={}) {
   const gradientMap=createShapePaint.gradientMap.create(ps,session,options.hostVersion);
   const captureSingleFill=!nativeSelection?capture:null;
   const paintClipboard=createPaintClipboard(ps,session,captureSelection,selectionContext,creationTree,shapePaint,captureSingleFill);
-  const {clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,clearChoice,rememberClipboardCopy}=
-    createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,setLabel,options.hostVersion);
+  const {clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,clearChoice,rememberClipboardCopy,pasteTextFormat}=
+    createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,setLabel,options.hostVersion,textTools);
   const stability=createStabilityFixture(ps,session,capture,documentTarget);
   const quickCommands=['layer.new','layer.solid','layer.group','adjustment.curves',
     'adjustment.hueSaturation','adjustment.colorBalance','adjustment.blackWhite'];
@@ -494,6 +494,10 @@ module.exports = function createLabels(ps, session, options={}) {
       return result;
     }
     if(part || request.command==='gradient.pasteLayers')return paintClipboard.execute(request,deferFillFeedback);
+    if(request.command==='pasteStyle'){
+      const textPaste=pasteTextFormat(request);
+      if(textPaste)return textPaste;
+    }
     if(caps.commands.includes(request.command))return caps.execute(request);
     if(request.command==='gradient.effect')return shapePaint.applyEffect(request,previewIO?.reportEffectWriteMismatch);
     if(request.command==='shape.paint' || request.command==='shape.preview')return shapePaint.apply(request,previewIO);

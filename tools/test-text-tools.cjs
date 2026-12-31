@@ -675,6 +675,57 @@ async function request(find,replacement){const read=await tools.read();return {t
    assert.equal(Math.round(layers.get(22).textKey.textStyleRange[0].textStyle.color.grain),180);
    assert.equal(Math.round(layers.get(21).textKey.textStyleRange[0].textStyle.color.grain),180);
    assert.equal(Math.round(layers.get(21).textKey.textStyleRange[1].textStyle.color.blue),255);
+
+   // Copy a mixed source, then edit it. A paste must use the captured styles
+   // without copying the original string or splitting a target surrogate pair.
+   multiPs.constants.LayerKind={TEXT:'text'};
+   const doc=multiPs.app.activeDocument;
+   Object.defineProperty(doc,'activeLayers',{get:()=>selectedIds.map(id=>({id,kind:'text',parent:null}))});
+   doc.activeHistoryState={id:501};
+   const routes=require('../uxp/offline-probe/src/clipboard.js').createClipboardRoutes(
+     multiPs,'ms',async()=>multiTarget(),{available:()=>false,contents:()=>null},
+     {styleClipboard:()=>true},null,'24.0.1',multiTools);
+   const req=()=>({target:multiTarget(),command:'pasteStyle',expires_at_ms:Date.now()+5000});
+   selectedIds=[21];activeId=21;
+   const copy=await routes.clipboardSmartCopy({direct:'copyStyle'},req());
+   assert.equal(copy.last_paste_command,'text.format');
+   assert.equal(copy.text_format,true);
+   assert.equal(routes.hasKnownStyleClipboard(),false);
+   assert(!JSON.stringify(copy).includes('限时特惠'));
+   const copiedColor=clone(layers.get(21).textKey.textStyleRange[0].textStyle.color);
+   layers.get(21).textKey.textStyleRange[0].textStyle.color.red=191;
+   layers.set(22,makeMultiLayer(22,'target',8,'A😀BC\rD',[[0,8,[2,3,4]]]));
+   selectedIds=[22];activeId=22;
+   assert.deepEqual((await routes.clipboardOptions('paste')).commands,['pasteStyle']);
+   assert.equal((await routes.pasteTextFormat(req())).count,1);
+   const pasted=layers.get(22).textKey;
+   assert.equal(pasted.textKey,'A😀BC\rD');
+   assert.deepEqual(pasted.textStyleRange.map(r=>[r.from,r.to]),[[0,3],[3,8]]);
+   assert.deepEqual(pasted.textStyleRange[0].textStyle.color,copiedColor);
+   assert.equal(pasted.textStyleRange[1].textStyle.color.blue,255);
+   assert.deepEqual(pasted.paragraphStyleRange.map(r=>[r.from,r.to]),[[0,6],[6,8]]);
+   selectedIds=[21,22];activeId=21;
+   const both=req(),original=clone(Object.fromEntries(layers)),before=multiHistory;
+   layers.get(22).layerLocking.protectAll=true;
+   await assert.rejects(routes.pasteTextFormat(both),/解锁/);
+   layers.get(22).layerLocking.protectAll=false;
+   layers.get(22).layerKind=1;
+   await assert.rejects(routes.pasteTextFormat(both),/普通文字/);
+   layers.get(22).layerKind=3;
+   await assert.rejects(routes.pasteTextFormat({...both,expires_at_ms:0}),/取消/);
+   await assert.rejects(routes.pasteTextFormat({...both,target:{...both.target,session:'old'}}),/文字/);
+   assert.equal(multiHistory,before);
+   failLayerId=22;
+   await assert.rejects(routes.pasteTextFormat(both),/simulated multi write fail/);
+   assert.deepEqual(Object.fromEntries(layers),original);
+   assert.deepEqual(multiTarget(),both.target);
+   failLayerId=0;
+   assert.equal((await routes.pasteTextFormat(both)).count,2);
+   assert.deepEqual(multiTarget(),both.target);
+   assert.equal(multiHistory,before+2);
+   routes.rememberClipboardCopy('copyStyle',{verified:true,count:1});
+   assert.equal(routes.hasKnownStyleClipboard(),true);
+   assert.equal(routes.pasteTextFormat(both),null);
  }
  console.log('Text tools: mixed styles, UTF-16, rollback, multi-text batch, and shared draft proof and write passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

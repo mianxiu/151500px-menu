@@ -45,7 +45,8 @@ class NativeStyleTests(unittest.IsolatedAsyncioTestCase):
     async def test_pure_copy_only_and_revocation(self, _):
         lock = self.lock
         for invalid in (dict(cancelled=True), dict(verified=False), dict(target={'session':'old'}),
-                        dict(command='shape.copyFill'), dict(last_paste_command='shape.pasteFillStyle')):
+                        dict(command='shape.copyFill'), dict(last_paste_command='shape.pasteFillStyle'),
+                        dict(text_format=True, last_paste_command='text.format')):
             async with lock:
                 lock.copied(12, self.receipt, 's')
             lock.refresh(lambda: ((), 's'), lambda: True)

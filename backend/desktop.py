@@ -1335,7 +1335,7 @@ class Desktop:
     def note_clipboard_command(self, command):
         modes = {
             'shape.copyFill': '填充', 'shape.pasteFill': '填充',
-            'copyStyle': '样式', 'pasteStyle': '样式',
+            'copyStyle': '样式', 'pasteStyle': '样式', 'text.format': '文字样式',
             'shape.copyFillStyle': '填充+样式', 'shape.pasteFillStyle': '填充+样式',
             'shape.copyPaint': '外观', 'shape.pastePaint': '外观',
             'shape.copyStroke': '描边', 'shape.pasteStroke': '描边',

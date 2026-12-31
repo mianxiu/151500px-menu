@@ -2059,7 +2059,10 @@ class UxpBridge(PhotoshopBridge):
                     native_contract['gradient_view_v1']=True
                     if extended_view:
                         native_contract['gradient_view_extended_v1']=True
-                    if pulse_view:
+                    # Inline paint needs only the verified view and zoom pulse. Avoid
+                    # dispatching Filter Bridge Reply when the host loads the module
+                    # but cannot run its action. Choose before publishing any paint.
+                    if pulse_view or (extended_view and getattr(preview,'menu_gradient_view',False) is True):
                         native_contract['gradient_view_pulse_v1']=True
                     if getattr(preview,'menu_gradient_view',False) is True and _menu_shape_view(UxpCapabilities.from_heartbeat(heartbeat),params):
                         native_contract['shape_view_v1']=True

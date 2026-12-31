@@ -41,6 +41,7 @@ async function fixture(ordinary=false,gradient=false,coreRedraw=true,stripModalF
    if(failRedraw)return {_obj:'error',message:'redraw unavailable'};
   }
   if(c._obj==='$MxPV'){
+   if(viewFault==='bridge-disk')throw Error('Filter Bridge Reply: disk error');
    assert.equal(c.pxViewLayer,30);assert.equal(c.pxViewDocument,12);
    if(c.pxViewPhase)redraws++;
    const receipt={...c,pxViewVersion:1,pxViewReceipt:c.pxViewSequence};
@@ -328,14 +329,16 @@ async function main(){
    assert.equal(f.tool(),'moveTool');assert.equal(result.rollback_verified,true);
    assert.equal(f.state().histories,1);assert.deepEqual(initial,f.raw());count++;
  }
- for(const end of ['commit','cancel']){
-  const f=await fixture(false,false,false,false,true),original=f.raw(),views=[];
+ for(const pulse of [false,true])for(const end of ['commit','cancel']){
+  const f=await fixture(false,false,false,false,true,pulse?'bridge-disk':''),original=f.raw(),views=[];
   const frames=['preview','preview',end].map((phase,i)=>f.packet(i+1,phase,{feather:2,density:50}));
   for(const packet of frames.slice(1))packet.paint.fill.rgb=[12,99,50];
-  const result=await f.api.setLabel({...f.request,gradient_view_v1:true,shape_view_v1:true},
-   {gradientView:true,read:async()=>frames.shift(),applied:async v=>views.push(v)});
+  const result=await f.api.setLabel({...f.request,gradient_view_v1:true,shape_view_v1:true,gradient_view_pulse_v1:pulse},
+   {gradientView:true,gradientViewPulse:pulse,read:async()=>frames.shift(),applied:async v=>views.push(v)});
   assert.equal(views.length,2);
-  assert(views.every(v=>v.redraw_method==='8li.MxPV' && v.redraw_completed));
+  const method=pulse?'uxp.zoomPulse':'8li.MxPV';
+  assert(views.every(v=>v.redraw_method===method && v.redraw_completed));
+  if(end==='commit')assert.equal(result.preview.redraw_method,method);
   if(end==='cancel'){assert.equal(result.rollback_verified,true);assert.deepEqual(f.raw(),original);}
   else{assert.equal(result.verified,true);assert.equal(f.raw().fill.color.grain,99);}
  }

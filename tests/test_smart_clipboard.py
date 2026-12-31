@@ -53,6 +53,21 @@ class SmartClipboardMenuTests(unittest.IsolatedAsyncioTestCase):
         self.desktop.hide_if_epoch.assert_called_once_with(7)
         self.desktop.clipboard_feedback.assert_called_once_with(12,'已复制图层样式')
 
+    async def test_text_brush_feedback_and_shortcut_mode(self):
+        self.desktop.note_clipboard_command=Mock()
+        self.bridge.clipboard_protocol.return_value=((0,3,352),'s')
+        self.bridge.copy_clipboard.return_value={'executed':True,'verified':True,'command':'copyStyle',
+            'count':1,'text_format':True,'last_paste_command':'text.format','target':TARGET}
+        await self.run_action()
+        self.desktop.note_clipboard_command.assert_called_once_with('text.format')
+        self.desktop.clipboard_feedback.assert_called_with(12,'已复制文字样式')
+        self.bridge.layer_context={'session':'s','document_id':1}
+        self.bridge.paste_clipboard.return_value={'target':{**TARGET,'layer_ids':[2,3]},
+            'result':json.dumps({'executed':True,'verified':True,'command':'pasteStyle','text_format':True,'count':2})}
+        await self.run_action('pasteStyle')
+        self.desktop.clipboard_feedback.assert_called_with(12,'已粘贴文字样式到 2 个图层')
+        self.app.dispatch.assert_not_awaited()
+
     async def test_empty_does_not_take_over_the_existing_menu_read(self):
         self.bridge.copy_clipboard.return_value={'commands':[],'target':TARGET}
         await self.run_action()

@@ -89,8 +89,8 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     for(const key of ['textStyleRange','paragraphStyleRange'])result.textKey[key]=styleRuns(result.textKey,key);
     return result;
   }
-  async function multiDescriptors(target,stamp=null,withIndex=false) {
-    if(target?.session!==session||!Array.isArray(target.layer_ids)||target.layer_ids.length<2)throw Error('请选择至少两个文字图层');
+  async function multiDescriptors(target,stamp=null,withIndex=false,allowSingle=false) {
+    if(target?.session!==session||!Array.isArray(target.layer_ids)||target.layer_ids.length<(allowSingle?1:2))throw Error('请选择至少两个文字图层');
     if(target.layer_ids.length>64)throw Error('多选文字排版最多支持 64 个文字图层');
     const reads=target.layer_ids.map(id=>layerDescriptorCommand(target.document_id,id,withIndex));
     const rows=await batch(stamp?[historyRequest(),...reads,historyRequest()]:reads);
@@ -1329,18 +1329,73 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     },{commandName:'新建普通文字',timeOut:0});}
     catch(error){if(uncertain){const unknown=Error('新建普通文字结果待核对');unknown.resultUnknown=true;throw unknown;}throw error;}
   }
-  async function replaceMulti(request,saved,params) {
-    if(request.command!=='text.replace'||request.proof_history!==undefined)throw Error('多选文字排版暂不支持此操作');
-    const edits=params?.multi_edits;
+  // Store range boundaries and formatting only. Never put the source string on
+  // the system clipboard or in a task receipt. Range endpoints are UTF-16.
+  async function copyFormat(request,check) {
+    const target=request.target;
+    if(target?.session!==session||target.layer_ids?.length!==1||target.layer_ids[0]!==target.active_layer_id||
+       !sameTarget(await capture(),target))throw Error('请单选一个普通文字图层');
+    const [start,row,end]=await batch([historyRequest(),layerDescriptorCommand(target.document_id,target.active_layer_id),historyRequest()]);
+    if(!Number.isSafeInteger(start.ID)||start.ID!==end.ID||!sameTarget(await capture(),target))throw Error('复制期间文字图层已改变');
+    check();
+    const raw=checkMultiRow(target.active_layer_id,row).textKey;
+    const chars=[],paragraphs=[0];
+    for(let at=0;at<raw.textKey.length;){
+      chars.push(at);
+      if(raw.textKey[at]==='\r')paragraphs.push(at+1);
+      at+=raw.textKey.codePointAt(at)>65535?2:1;
+    }
+    return {chars,paragraphs,pairs:kernings(raw),textStyleRange:raw.textStyleRange,
+      paragraphStyleRange:raw.paragraphStyleRange,antiAlias:raw.antiAlias,textGridding:raw.textGridding};
+  }
+  function formattedText(raw,brush) {
+    const value={_obj:'textLayer',textKey:raw.textKey,kerningRange:[]};
+    for(const key of ['antiAlias','textGridding'])if(brush[key]!==undefined)value[key]=clone(brush[key]);
+    // Match runs by character and paragraph, extending the last visible
+    // style when a destination is longer. Never split a surrogate pair.
+    for(const field of ['textStyle','paragraphStyle']){
+      const key=field+'Range',src=brush[key],paragraph=field==='paragraphStyle';
+      const offsets=paragraph?brush.paragraphs:brush.chars;
+      let index=0,prior=-1,ordinal=0;
+      const rows=value[key]=[];
+      for(let from=0;from<=raw.textKey.length;ordinal++){
+        const at=offsets[Math.min(ordinal,offsets.length-1)]??0;
+        while(index<src.length-1&&at>=src[index].to)index++;
+        const newline=paragraph?raw.textKey.indexOf('\r',from):-1;
+        const to=paragraph?(newline<0?raw.textKey.length+1:newline+1):from+(raw.textKey.codePointAt(from)>65535?2:1);
+        if(!paragraph&&index===prior)rows[rows.length-1].to=to;
+        else {
+          if(rows.length>=1024)throw Error('目标文字的样式范围超过上限');
+          rows.push({...clone(src[index]),from,to});
+        }
+        const pair=!paragraph&&ordinal+1<offsets.length&&brush.pairs.get(at);
+        if(pair&&pair.to===offsets[ordinal+1]&&to<raw.textKey.length&&raw.textKey[from]!=='\r'&&raw.textKey[to]!=='\r')
+          value.kerningRange.push({...pair,from,to});
+        prior=index;from=to;
+      }
+    }
+    if(brush.pairs.size)applyKerningModes(value);
+    if(JSON.stringify(value).length>524288)throw Error('目标文字的样式描述过大');
+    return value;
+  }
+
+  async function pasteFormat(request,brush) {
+    if(request.command!=='pasteStyle'||!brush)throw Error('请先复制文字样式');
+    return replaceMulti(request,null,null,brush);
+  }
+  async function replaceMulti(request,saved,params,brush=null) {
+    if(!brush&&(request.command!=='text.replace'||request.proof_history!==undefined))throw Error('多选文字排版暂不支持此操作');
+    const edits=brush?request.target.layer_ids.map(layer_id=>({layer_id})):params?.multi_edits;
     if(!Array.isArray(edits)||edits.length>64)throw Error('批量文字修改参数无效');
     const seen=new Set();
     for(const item of edits){
-      if(!item||typeof item!=='object'||!Number.isInteger(item.layer_id)||!saved.rows.has(item.layer_id)||seen.has(item.layer_id))
+      if(!item||typeof item!=='object'||!Number.isInteger(item.layer_id)||(!brush&&!saved.rows.has(item.layer_id))||seen.has(item.layer_id))
         throw Error('批量文字目标图层无效');
       seen.add(item.layer_id);
     }
     const tool=await ps.core.getActiveTool();
     if(tool?.isModal!==false)throw Error('请先完成当前 Photoshop 工具编辑');
+    if(brush&&!edits.length)throw Error("请选择文字图层");
     if(!edits.length){
       const current=await multiDescriptors(request.target);
       for(const row of current){
@@ -1352,21 +1407,34 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     try{return await ps.core.executeAsModal(async context=>{
       if(context.isCancelled||Date.now()>request.expires_at_ms)throw Error('文本操作已取消');
       const doc=ps.app.activeDocument;
-      const beforeRows=await multiDescriptors(request.target);
+      const beforeRows=await multiDescriptors(request.target,null,false,!!brush);
+      if(brush){
+        const layers=Array.from(doc.activeLayers);
+        if(layers.length!==edits.length||layers.some(layer=>{
+          if(layer.kind!==ps.constants.LayerKind.TEXT||!seen.has(layer.id))return true;
+          for(let p=layer;p;p=p.parent)if(p.allLocked)return true;
+          return false;
+        }))throw Error('请选择未锁定的普通文字图层');
+      }
       const beforeById=new Map(beforeRows.map(r=>[r.layerID,clone({...r,itemIndex:undefined})]));
-      for(const [id,expected] of saved.rows.entries()){
+      if(!brush)for(const [id,expected] of saved.rows.entries()){
         if(!same(beforeById.get(id),expected))throw Error('文字内容或样式已改变，请重新读取');
       }
       const prepared=[];
       for(const item of edits){
         const before=beforeById.get(item.layer_id);
+        if(brush){
+          const value=formattedText(before.textKey,brush);
+          prepared.push({layer_id:item.layer_id,before,wanted:{value},styles:[]});
+          continue;
+        }
         const wanted=plan(before.textKey,item,doc.resolution,doc.width);
         const styles=plannedStyles(item);
         if(wanted.value.textKey===before.textKey.textKey && !styles.length)continue;
         prepared.push({layer_id:item.layer_id,before,wanted,styles});
       }
       if(!prepared.length)return {verified:true,count:0,layer_ids:[]};
-      const history=await context.hostControl.suspendHistory({documentID:request.target.document_id,name:'批量处理文字'});
+      const history=await context.hostControl.suspendHistory({documentID:request.target.document_id,name:brush?'粘贴文字样式':'批量处理文字'});
       let ending=false;
       const selectOnly=id=>({_obj:'select',_target:[{_ref:'layer',_id:id}],makeVisible:false,_options:{dialogOptions:'silent'}});
       const restoreSelection=()=>{
@@ -1379,13 +1447,14 @@ function createTextTools(ps,session,capture,readTree,options={}) {
           if(context.isCancelled||Date.now()>request.expires_at_ms)throw Error('文本操作已取消');
           const {layer_id,before,wanted,styles}=prepared[i];
           context.reportProgress?.({commandName:'写入文字 ('+(i+1)+'/'+prepared.length+')'});
-          const writeCmd=textWriteCommand(before.textKey)(wanted.value);
+          const writeCmd=textWriteCommand(before.textKey,!!brush)(wanted.value);
           const readCmd=layerDescriptorCommand(request.target.document_id,layer_id);
           const rows=await batch([selectOnly(layer_id),writeCmd,readCmd]);
           const after=checkMultiRow(layer_id,rows[2]);
+          const mismatch=[];
           if(after.textKey.textKey!==wanted.value.textKey||
-             !stylesMatch(after.textKey,wanted.value,doc.resolution,styles.some(s=>s.fontPostScriptName)?undefined:before.textKey,wanted.origins,undefined,false,styles))
-            throw Error('批量文本或样式读回不一致');
+             !stylesMatch(after.textKey,wanted.value,doc.resolution,brush||styles.some(s=>s.fontPostScriptName)?undefined:before.textKey,wanted.origins,undefined,!!brush,styles,mismatch))
+            throw Error('批量文本或样式读回不一致 '+mismatch.join(' '));
           if(!same(layout(after.textKey),layout({...before.textKey,...wanted.value})))
             throw Error('批量文字框位置或尺寸读回不一致');
         }
@@ -1395,12 +1464,12 @@ function createTextTools(ps,session,capture,readTree,options={}) {
         ending=true;
         await context.hostControl.resumeHistory(history,true);
         snapshot=null;
-        return {verified:true,count:prepared.length,layer_ids:prepared.map(p=>p.layer_id)};
+        return {verified:true,count:prepared.length,layer_ids:prepared.map(p=>p.layer_id),...(brush?{text_format:true}:{})};
       }catch(error){
         try{
           if(ending)throw error;
           await context.hostControl.resumeHistory(history,false);
-          const afterRollback=await multiDescriptors(request.target);
+          const afterRollback=await multiDescriptors(request.target,null,false,!!brush);
           for(const row of afterRollback){
             if(!same(clone({...row,itemIndex:undefined}),beforeById.get(row.layerID)))throw Error('Multi text restore mismatch');
           }
@@ -1730,7 +1799,7 @@ function createTextTools(ps,session,capture,readTree,options={}) {
     if(!reference)reference=require('./canvas-reference.js')(ps,options);
     return reference.read({request,saved,expected,current,writePixels,proofStamp,legacyProof:canProof});
   }
-  return {read,canvas,replace,split,prepareObject,finishObject,menuSource,fonts:availableFonts};
+  return {read,canvas,replace,split,copyFormat,pasteFormat,prepareObject,finishObject,menuSource,fonts:availableFonts};
 }
 
 module.exports=createTextTools;

@@ -2023,7 +2023,7 @@ function createShapePaint(ps,session,capture,selectionContext,legacyPreview=fals
             if(previewStats.rotation_exit)await previewIO.refreshView.handoff(context,previewStats);
             return {cancelled:true,verified:true,rollback_verified:true,preview:previewStats,selection_context:selectionContext()};
           }
-          if(syncView)previewStats.redraw_method='8li.MxPV';
+          if(syncView)previewStats.redraw_method=pulseView?'uxp.zoomPulse':'8li.MxPV';
           params=previewStats.paint;
           prepared=preparePaint();
         }

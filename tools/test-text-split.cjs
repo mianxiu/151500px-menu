@@ -69,7 +69,7 @@ async function request(breaks=[3,6,8]){const read=await tools.read();return {tar
 const roundTripContext={ps,createTableTools,module:{}};
 vm.createContext(roundTripContext);
 const instrumented=source.slice(source.lastIndexOf('function createTextTools('))
-  .replace('return {read,canvas,replace,split,prepareObject','return {stylesMatch,reconstructedEqual,read,canvas,replace,split,prepareObject');
+  .replace('return {read,canvas,replace,split,','return {stylesMatch,reconstructedEqual,read,canvas,replace,split,');
 vm.runInContext(instrumented+';this.checks=createTextTools(ps);',roundTripContext);
 const {stylesMatch,reconstructedEqual}=roundTripContext.checks;
 const paragraph={align:{_enum:'alignmentType',_value:'right'},directionType:{_enum:'directionType',_value:'dirLeftToRight'},

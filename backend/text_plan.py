@@ -20,7 +20,7 @@ def units(text):
 def parameters(value):
     common={'revision','draft','operation'}
     extras={'edit':set(),'trim':set(),'remove-empty':set(),'space':set(),'upper':set(),'lower':set(),
-            'cjk-space':set(),'punct-half':set(),'dedupe-lines':set(),
+            'unit-upper':set(),'cjk-space':set(),'punct-half':set(),'dedupe-lines':set(),
             'bullet':set(),'numbered':set(),'unlist':set(),'list':{'kind','marker','custom_marker','numbering','start'},
             'join':{'separator'},'find':{'find','regex','ignore_case'},'replace':{'find','replacement','regex','ignore_case'},
             'find-change':{'find','replacement','regex','ignore_case','replace_in','only_current'},
@@ -203,6 +203,15 @@ def list_edits(text,params, *, selected=None, owned=None, updates=None):
     return edits,count
 
 
+# A display transform, not a conversion of quantities. Require a number
+# and an entire known suffix so that model codes and ordinary prose survive.
+_UNIT_SUFFIX=re.compile(
+    r'(?<![A-Za-z0-9_.])(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)[ \t\u00a0\u202f\u3000]*'
+    r'(?P<unit>mm|cm|dm|km|m|in|ft|px|pt|dpi|ppi|mg|kg|g|lb|oz|ml|cl|dl|l|'
+    r'mah|ah|ma|a|mv|kv|v|mw|kw|w|kwh|wh|hz|khz|mhz|ghz|kb|mb|gb|tb|ms|min|h|s)'
+    r'(?:[23²³])?(?![A-Za-z0-9_])',re.ASCII|re.IGNORECASE)
+
+
 def compute(source,params, *, selected_list=None, owned_list=None, list_updates=None):
     params=parameters(params)
     if not isinstance(source,str) or units(source)>20000 or '\0' in source:raise ValueError('原文无效或超过处理上限')
@@ -274,6 +283,10 @@ def compute(source,params, *, selected_list=None, owned_list=None, list_updates=
         edits.extend((a.end()+1,b.start(),'') for a,b in zip(kept,kept[1:]))
         edits.append((kept[-1].end(),len(text),''));edit(edits)
     elif operation=='space':substitute(re.compile(r'[^\S\n]+'),lambda _:' ')
+    elif operation=='unit-upper':
+        # ASCII case changes leave every UTF-16 style and caret offset intact.
+        text=_UNIT_SUFFIX.sub(lambda m:m[0].upper(),text)
+        draft_origins=list(range(units(text)+1))
     elif operation in ('upper','lower'):
         transformed=text.upper() if operation=='upper' else text.lower()
         edit([(index,index+1,char.upper() if operation=='upper' else char.lower()) for index,char in enumerate(text)])

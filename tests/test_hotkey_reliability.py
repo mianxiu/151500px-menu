@@ -74,6 +74,20 @@ class HookReliabilityTests(unittest.TestCase):
         dedupe = text_plan.compute(src, {'revision': 'r1', 'draft': src, 'operation': 'dedupe-lines'})
         self.assertEqual(dedupe['value'], '第一行\r第二行\r第三行')
 
+    def test_unit_upper_keeps_words_and_individual_style_offsets(self):
+        src='🧴abc 20cm×3.5 mm，容量500mL，2kg 30cm² 12V 5kWh\r2\u202fml 10px'
+        args={'revision':'r','draft':src,'operation':'unit-upper'}
+        value=text_plan.compute(src,args)
+        self.assertEqual(value['value'],'🧴abc 20CM×3.5 MM，容量500ML，2KG 30CM² 12V 5KWH\r2\u202fML 10PX')
+        offsets=list(range(text_plan.units(src)+1))
+        self.assertEqual(value['origins'],offsets)
+        self.assertEqual(value['draft_origins'],offsets)
+        self.assertFalse(text_plan.compute(value['value'],dict(args,draft=value['value']))['changed'])
+        plain='model12cm 20cmWide 12kg_2 4gbps 3 words 1\nmm cm'
+        self.assertEqual(text_plan.compute(plain,dict(args,draft=plain))['preview'],plain)
+        with self.assertRaises(ValueError):
+            text_plan.compute(src,dict(args,separator='!'))
+
     def test_hook_event_log_persists_and_bounds_ring(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'hook-events.jsonl'

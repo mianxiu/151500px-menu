@@ -1431,7 +1431,6 @@ struct MenuToolsPanel {
     bool showsCanvasResult()const;
     void continueTextResult(bool keepTool=false,bool focusDraft=true);
     void applyToTextFrame(int tool);
-    void textFrameAction(int tool,const char* label,float scale);
     bool offersOriginalTextWrite()const;
     bool offersPlainTextCreate()const;
     bool textKindChanged()const;

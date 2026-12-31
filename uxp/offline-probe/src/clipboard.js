@@ -5,7 +5,8 @@ function clipboardLayerWritable(layer,selected) {
     layer.positionLocked || layer.transparentPixelsLocked));
 }
 
-function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,setLabel,hostVersion) {
+function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,setLabel,hostVersion,textTools) {
+  let textFormat=null;
   let lastPasteCommand='',clipboardChoice=null,clipboardSerial=0;
   function clipboardWritable(layer,firstParent) {
     for(let current=layer;current;current=current===layer && firstParent!==undefined?firstParent:current.parent){
@@ -47,6 +48,15 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
     const copying=mode==='copy';
     if(!layers.length || copying && layers.length!==1)return {target,commands:[]};
     const k=ps.constants.LayerKind;
+    const textSource=copying&&textTools&&k.TEXT!==undefined&&layers[0].kind===k.TEXT;
+    if(textSource)return {target,commands:['copyStyle'],kind:k.TEXT,history:clipboardHistory(doc),textSource:true};
+    if(!copying&&textFormat){
+      const ids=layers.map(layer=>layer.id);
+      if(ids.length!==target.layer_ids.length||target.layer_ids.some(id=>!ids.includes(id)))
+        throw Error('粘贴文字样式前选区已改变');
+      const allowed=layers.length<=64&&layers.every(layer=>layer.kind===k.TEXT&&clipboardWritable(layer));
+      return {target,commands:allowed?['pasteStyle']:[]};
+    }
     const fillKinds={solidColorLayer:k.SOLIDFILL,gradientLayer:k.GRADIENTFILL,patternLayer:k.PATTERNFILL};
     const saved=copying || lastPasteCommand==='pasteStyle'?null:paintClipboard.contents();
     const knownFill=preferKnownFill && single && lastPasteCommand==='shape.pasteFill' && saved?.part==='Fill';
@@ -115,6 +125,7 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
   }
   function rememberClipboardCopy(command,result) {
     if(result.verified && !result.cancelled && result.count>0){
+      textFormat=null;
       const part=paintClipboardPart(command);
       if(part)caps.clearStyle?.();
       lastPasteCommand=part?'shape.paste'+part:'pasteStyle';
@@ -198,6 +209,14 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
     }
     const fixed={...request,target,command};
     let result;
+    if(source.textSource){
+      const format=await textTools.copyFormat(fixed,checkSource);
+      checkSource();
+      caps.clearStyle?.();
+      textFormat=format;
+      lastPasteCommand='text.format';
+      return {target,executed:true,command,verified:true,count:1,text_format:true,last_paste_command:lastPasteCommand};
+    }
     if(paint)result=await paintClipboard.copyPrepared(fixed,paint,checkSource);
     else if(command==='copyStyle' && history!==null){
       checkLease();
@@ -213,7 +232,10 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
     return {target,executed:true,command,last_paste_command:lastPasteCommand,...result,...timing};
   }
   function clearChoice() { clipboardChoice=null; }
-  return {clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,clearChoice,rememberClipboardCopy};
+  function pasteTextFormat(request) {
+    return textFormat?textTools.pasteFormat(request,textFormat):null;
+  }
+  return {clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,clearChoice,rememberClipboardCopy,pasteTextFormat};
 }
 
 function paintClipboardPart(command) {
