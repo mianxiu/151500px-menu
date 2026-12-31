@@ -916,7 +916,7 @@ template<size_t N> float segmentsHeight(const char* const (&names)[N],float widt
 }
 
 template<size_t N,typename IsSelected,typename Activate>
-bool textSegments(const char* id,const char* const (&names)[N],float scale,IsSelected isSelected,Activate activate,bool inlineGroup=false) {
+bool textSegments(const char* id,const char* const (&names)[N],float scale,IsSelected isSelected,Activate activate,bool inlineGroup=false,bool stretch=false) {
     const auto origin=ImGui::GetCursorScreenPos();
     float width=ImGui::GetContentRegionAvail().x;
     const float h=inlineGroup?ImGui::GetFrameHeight():menuControlHeight*scale;
@@ -929,6 +929,13 @@ bool textSegments(const char* id,const char* const (&names)[N],float scale,IsSel
     for(size_t first=0;first<N;){
         size_t last=first;float total=widths[first];
         while(last+1<N && total+widths[last+1]<=width){++last;total+=widths[last];}
+        if(stretch && !inlineGroup){
+            const float equal=width/float(last-first+1);
+            const bool fits=*std::max_element(widths.begin()+first,widths.begin()+last+1)<=equal;
+            const float extra=(width-total)/float(last-first+1);
+            for(size_t i=first;i<=last;++i)widths[i]=fits?equal:widths[i]+extra;
+            total=width;
+        }
         surface(draw,{origin.x,y},{origin.x+total,y+h},scale,false);
         float x=origin.x;
         for(size_t i=first;i<=last;++i){

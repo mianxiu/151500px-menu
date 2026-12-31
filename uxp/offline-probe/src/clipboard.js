@@ -37,7 +37,7 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
       [ps.constants.BitsPerChannelType.EIGHT,ps.constants.BitsPerChannelType.SIXTEEN].includes(doc.bitsPerChannel) &&
       layers.every(layer=>[k.SOLIDFILL,k.GRADIENTFILL,k.PATTERNFILL].includes(knownKind??layer.kind));
   }
-  async function clipboardOptions(mode,keepSource=false,{preferKnownFill=false}={}) {
+  async function clipboardOptions(mode,keepSource=false,{preferKnownFill=false,directCopy=null}={}) {
     if(!['copy','paste'].includes(mode))throw Error('无效的剪贴板操作');
     const doc=ps.app.activeDocument,document_id=doc.id,layers=Array.from(doc.activeLayers);
     // A sole selected layer is also the active layer. Reuse the same fresh
@@ -48,8 +48,9 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
     const copying=mode==='copy';
     if(!layers.length || copying && layers.length!==1)return {target,commands:[]};
     const k=ps.constants.LayerKind;
-    const textSource=copying&&textTools&&k.TEXT!==undefined&&layers[0].kind===k.TEXT;
-    if(textSource)return {target,commands:['copyStyle'],kind:k.TEXT,history:clipboardHistory(doc),textSource:true};
+    // Direct D shares the fill shortcut with text. Direct C always reads layer effects.
+    const textSource=copying&&(!directCopy||directCopy==='shape.copyFill')&&textTools&&k.TEXT!==undefined&&layers[0].kind===k.TEXT;
+    if(textSource)return {target,commands:[directCopy||'copyStyle'],kind:k.TEXT,history:clipboardHistory(doc),textSource:true};
     if(!copying&&textFormat){
       const ids=layers.map(layer=>layer.id);
       if(ids.length!==target.layer_ids.length||target.layer_ids.some(id=>!ids.includes(id)))
@@ -151,7 +152,7 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
       const wanted=payload.direct;
       if(!/^(copyStyle|shape\.copy(?:Fill|FillStyle))$/.test(wanted))throw Error('无效的直出复制请求');
       const started=Date.now();
-      source=await clipboardOptions('copy',true);checkExpiry();
+      source=await clipboardOptions('copy',true,{directCopy:wanted});checkExpiry();
       optionsMs=Date.now()-started;
       if(!source.commands.includes(wanted))return {target:source.target,commands:[],last_paste_command:lastPasteCommand};
       command=wanted;
@@ -177,7 +178,7 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
       }
       command=commands[0];
     }
-    const {target,history,row,kind,parent}=source,part=paintClipboardPart(command);
+    const {target,history,row,kind,parent}=source,part=source.textSource?null:paintClipboardPart(command);
     const clock=keys && part?(typeof performance!=='undefined' && typeof performance.now==='function'?()=>performance.now():Date.now):null;
     const started=clock?.();
     const paint=part && history!==null?paintClipboard.prepareCopy(row,target,parent):null;
@@ -191,7 +192,8 @@ function createClipboardRoutes(ps,session,captureSelection,paintClipboard,caps,s
       try {
         checkLease();
         const doc=ps.app.activeDocument,selected=doc.activeLayers,layer=selected[0];
-        if(target.session!==session || doc.id!==target.document_id || selected.length!==1 || layer?.id!==target.active_layer_id)
+        if(target.session!==session || doc.id!==target.document_id || selected.length!==1 || layer?.id!==target.active_layer_id ||
+           (source.textSource && layer.kind!==kind))
           throw Error('剪贴板目标或历史已改变');
         if(part){
           const liveKind=layer.kind,liveParent=layer.parent??null;

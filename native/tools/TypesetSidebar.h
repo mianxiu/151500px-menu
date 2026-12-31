@@ -504,6 +504,7 @@ inline void MenuToolsPanel::drawTypesetTips(float scale,float height)const{
     if(!error.empty())message=error;
     else if(textTab==3 && vectorObject && !objectSplitSupported)message="此对象缺少可核验的文字源或拆分能力";
     else if(textTab==3 && splitDraftBlockReason())message=splitDraftBlockReason();
+    else if(!unitStatus.empty())message=unitStatus;
     else if(!formatPainterStatus.empty())message=formatPainterStatus;
     else if(textTab==3 && hasSplitFields()){
         if(!planId.empty() && resultKind=="split"){
@@ -1044,20 +1045,27 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
             if(unified)applyToTextFrame(2);
             else updateTool();
         };
-        const auto row=[&](const char* id,const char* const (&labels)[3],std::array<int,3> ops){
+        const auto row=[&](const char* id,const char* const (&labels)[2],int left,int right){
             MenuControls::textSegments(id,labels,scale,
-                [&](size_t i){return !unified && tidyMode==ops[i];},
-                [&](size_t i){run(ops[i]);});
+                [&](size_t i){return !unified && tidyMode==(i?right:left);},
+                [&](size_t i){run(i?right:left);},false,true);
         };
-        const char* letters[]={"大写","小写","单位大写"};
-        const char* spaces[]={"去首尾空白","合并空格","删空行"};
-        const char* lines[]={"中英加空格","半角标点","行去重"};
+        const char* letters[]={"全文大写","全文小写"};
+        const char* spaces[]={"去首尾空白","合并空格"};
+        const char* punctuation[]={"中英加空格","半角标点"};
+        const char* lines[]={"删除空行","重复行去重"};
+        const char* example="单位大写  20cm → 20CM";
+        const char* units[]={ImGui::CalcTextSize(example).x+2*menuControlTextInset*scale<=ImGui::GetContentRegionAvail().x
+            ?example:"单位大写"};
         ImGui::BeginDisabled(unified && blocked);
-        row("##tidy-case",letters,{4,5,9});
+        MenuControls::textSegments("##tidy-unit",units,scale,
+            [&](size_t){return !unified && tidyMode==9;},[&](size_t){run(9);},false,true);
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            MenuControls::tip("大写和小写处理全文。单位大写只处理数字后的常用单位，如 20cm → 20CM、500ml → 500ML",scale);
-        row("##tidy-space",spaces,{0,2,1});
-        row("##tidy-lines",lines,{6,7,8});
+            MenuControls::tip("只把数字后的单位转大写，如 20cm → 20CM、500ml → 500ML。保留原文和乘号的大小写",scale);
+        row("##tidy-case",letters,4,5);
+        row("##tidy-space",spaces,0,2);
+        row("##tidy-punctuation",punctuation,6,7);
+        row("##tidy-lines",lines,1,8);
         const char* join[]={"合并行"};
         const float joinWidth=ImGui::CalcTextSize(join[0]).x+2*menuControlTextInset*scale;
         const bool inlineJoin=ImGui::GetContentRegionAvail().x>=joinWidth+ImGui::GetStyle().ItemSpacing.x+

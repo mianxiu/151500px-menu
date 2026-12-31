@@ -684,10 +684,16 @@ async function request(find,replacement){const read=await tools.read();return {t
    doc.activeHistoryState={id:501};
    const routes=require('../uxp/offline-probe/src/clipboard.js').createClipboardRoutes(
      multiPs,'ms',async()=>multiTarget(),{available:()=>false,contents:()=>null},
-     {styleClipboard:()=>true},null,'24.0.1',multiTools);
+     {styleClipboard:()=>true,execute:async (request,{effects,check})=>{
+       check();
+       assert.equal(request.command,'copyStyle');
+       assert.deepEqual(effects,{dropShadow:{enabled:true}});
+       return {verified:true,count:1};
+     }},null,'24.0.1',multiTools);
    const req=()=>({target:multiTarget(),command:'pasteStyle',expires_at_ms:Date.now()+5000});
    selectedIds=[21];activeId=21;
-   const copy=await routes.clipboardSmartCopy({direct:'copyStyle'},req());
+   const copy=await routes.clipboardSmartCopy({direct:'shape.copyFill'},req());
+   assert.equal(copy.command,'shape.copyFill');
    assert.equal(copy.last_paste_command,'text.format');
    assert.equal(copy.text_format,true);
    assert.equal(routes.hasKnownStyleClipboard(),false);
@@ -723,7 +729,12 @@ async function request(find,replacement){const read=await tools.read();return {t
    assert.equal((await routes.pasteTextFormat(both)).count,2);
    assert.deepEqual(multiTarget(),both.target);
    assert.equal(multiHistory,before+2);
-   routes.rememberClipboardCopy('copyStyle',{verified:true,count:1});
+   // On the same text layer, C copies only effects and replaces the text brush.
+   selectedIds=[21];activeId=21;
+   layers.get(21).layerEffects={dropShadow:{enabled:true}};
+   const effectsCopy=await routes.clipboardSmartCopy({direct:'copyStyle'},req());
+   assert.equal(effectsCopy.command,'copyStyle');
+   assert.equal(effectsCopy.text_format,undefined);
    assert.equal(routes.hasKnownStyleClipboard(),true);
    assert.equal(routes.pasteTextFormat(both),null);
  }

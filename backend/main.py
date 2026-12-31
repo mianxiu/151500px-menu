@@ -1041,7 +1041,7 @@ class Application(web.Application):
                 commands=list(dict.fromkeys(command for command in details['commands'] if command in CLIPBOARD_ACTIONS[name]))
                 if not commands:
                     empty_messages={
-                        'copyShapeFill':'当前图层不是可复制填充的形状或填充图层',
+                        'copyShapeFill':'请单选文字、形状或填充图层',
                         'copyStyle':'当前图层没有可复制的图层样式',
                         'copyFillStyle':'当前图层缺少可一起复制的形状填充或图层样式',
                     }
@@ -1073,7 +1073,7 @@ class Application(web.Application):
                 message='已取消剪贴板操作' if cancelled else (
                     '已'+PAINT_CLIPBOARD[command]['label'] if command in PAINT_CLIPBOARD else messages[command])
                 if not cancelled and details.get('text_format') is True:
-                    message='已复制文字样式' if command=='copyStyle' else f"已粘贴文字样式到 {details['count']} 个图层"
+                    message='已复制文字样式' if copying else f"已粘贴文字样式到 {details['count']} 个图层"
                 await finish(message,close=not cancelled or choice is not None,
                              layer_context=layer_context)
             else:

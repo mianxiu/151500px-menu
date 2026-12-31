@@ -80,7 +80,7 @@ static bool capsDividerAt(int i,POINT point) {
 }
 
 static bool fontDirty=false;
-static bool selfTest=false;
+static bool selfTest=false,selfTestAllowMissingIme=false;
 static ImFontGlyphRangesBuilder requiredGlyphs;
 
 static unsigned fontBuilds=0;
@@ -335,6 +335,7 @@ static int runMenuHostImpl(int argc, wchar_t** argv) {
         else if (arg==L"--preview-lifecycle") previewLifecycle=true;
         else if (arg==L"--preview-live") previewLive=true;
         else if (arg==L"--self-test") selfTest=true;
+        else if (arg==L"--self-test-allow-missing-ime") selfTestAllowMissingIme=true;
         else if (i+2<argc && arg==L"--self-test-origin") {
             testOrigin.x=std::stol(argv[++i]);testOrigin.y=std::stol(argv[++i]);
         }

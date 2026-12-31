@@ -203,13 +203,32 @@ def list_edits(text,params, *, selected=None, owned=None, updates=None):
     return edits,count
 
 
-# A display transform, not a conversion of quantities. Require a number
-# and an entire known suffix so that model codes and ordinary prose survive.
-_UNIT_SUFFIX=re.compile(
-    r'(?<![A-Za-z0-9_.])(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)[ \t\u00a0\u202f\u3000]*'
-    r'(?P<unit>mm|cm|dm|km|m|in|ft|px|pt|dpi|ppi|mg|kg|g|lb|oz|ml|cl|dl|l|'
-    r'mah|ah|ma|a|mv|kv|v|mw|kw|w|kwh|wh|hz|khz|mhz|ghz|kb|mb|gb|tb|ms|min|h|s)'
-    r'(?:[23²³])?(?![A-Za-z0-9_])',re.ASCII|re.IGNORECASE)
+# Match a complete specification, including an optional chain of dimensions.
+# Fold width only for recognition. Write back to the original characters so
+# that the separator, whitespace and every UTF-16 style boundary stay intact.
+_UNIT_WIDTH=str.maketrans({n:n-0xfee0 for n in range(0xff01,0xff5f)})
+_UNIT_NAME=r'(?:nm|um|mm|cm|dm|km|m|in|ft|yd|px|pt|dpi|ppi|ug|mg|kg|g|lb|lbs|oz|ml|cl|dl|l|' \
+           r'mah|ah|ma|a|mv|kv|v|mw|kw|w|kwh|wh|hz|khz|mhz|ghz|kb|mb|gb|tb|ms|min|h|s|pcs|pc|kcal|kj|rpm|db)'
+_UNIT_NUMBER=r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)'
+_UNIT_SPACE=r'[ \t\u00a0\u202f\u3000]*'
+_UNIT_PART=rf'{_UNIT_NUMBER}(?:{_UNIT_SPACE}{_UNIT_NAME}[23²³]?)?'
+_UNIT_SERIES=re.compile(rf'(?<![A-Za-z0-9_.]){_UNIT_PART}(?:{_UNIT_SPACE}x{_UNIT_SPACE}{_UNIT_PART})*(?![A-Za-z0-9_])',
+                        re.ASCII|re.IGNORECASE)
+_UNIT_LETTERS=re.compile(rf'{_UNIT_NAME}(?=x|[^a-z]|$)',re.ASCII|re.IGNORECASE)
+
+
+def _uppercase_units(text):
+    folded=text.translate(_UNIT_WIDTH)
+    result=list(text)
+    count=0
+    for series in _UNIT_SERIES.finditer(folded):
+        for unit in _UNIT_LETTERS.finditer(folded,*series.span()):
+            start,end=unit.span()
+            raw=text[start:end]
+            if raw!=raw.upper():
+                result[start:end]=raw.upper()
+                count+=1
+    return ''.join(result),count
 
 
 def compute(source,params, *, selected_list=None, owned_list=None, list_updates=None):
@@ -284,8 +303,7 @@ def compute(source,params, *, selected_list=None, owned_list=None, list_updates=
         edits.append((kept[-1].end(),len(text),''));edit(edits)
     elif operation=='space':substitute(re.compile(r'[^\S\n]+'),lambda _:' ')
     elif operation=='unit-upper':
-        # ASCII case changes leave every UTF-16 style and caret offset intact.
-        text=_UNIT_SUFFIX.sub(lambda m:m[0].upper(),text)
+        text,count=_uppercase_units(text)
         draft_origins=list(range(units(text)+1))
     elif operation in ('upper','lower'):
         transformed=text.upper() if operation=='upper' else text.lower()
@@ -369,7 +387,7 @@ def compute(source,params, *, selected_list=None, owned_list=None, list_updates=
     value=text.replace('\n','\r')
     if not value or units(value)>20000:raise ValueError('结果不能为空或超过20000字符')
     changed=value!=source
-    if operation not in ('replace','split','list'):count=int(changed)
+    if operation not in ('replace','split','list','unit-upper'):count=int(changed)
     result={'value':value,'origins':origins,'count':count,'changed':changed,
             'kind':'split' if operation=='split' else 'replace','characters':len(text),
             'preview':preview if preview is not None else text,'matches':matches}

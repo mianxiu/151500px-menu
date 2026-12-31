@@ -55,10 +55,11 @@ class SmartClipboardMenuTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_text_brush_feedback_and_shortcut_mode(self):
         self.desktop.note_clipboard_command=Mock()
-        self.bridge.clipboard_protocol.return_value=((0,3,352),'s')
-        self.bridge.copy_clipboard.return_value={'executed':True,'verified':True,'command':'copyStyle',
+        self.bridge.clipboard_protocol.return_value=((0,3,353),'s')
+        self.bridge.copy_clipboard.return_value={'executed':True,'verified':True,'command':'shape.copyFill',
             'count':1,'text_format':True,'last_paste_command':'text.format','target':TARGET}
-        await self.run_action()
+        await self.run_action('copyShapeFill')
+        self.assertEqual(self.bridge.copy_clipboard.call_args.args,('s',{'direct':'shape.copyFill'}))
         self.desktop.note_clipboard_command.assert_called_once_with('text.format')
         self.desktop.clipboard_feedback.assert_called_with(12,'已复制文字样式')
         self.bridge.layer_context={'session':'s','document_id':1}

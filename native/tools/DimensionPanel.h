@@ -31,7 +31,7 @@ inline void MenuToolsPanel::resetDimensionForDocument(double docW,double docH,do
     dimensionPerspectiveMode=false;dimensionCorner=-1;dimensionCornerChanged=false;
     dimensionUndo.clear();
     dimensionRedo.clear();
-    dimensionSelected=-1;
+    dimensionSelected=-1;dimensionInspector=0;
     dimensionPlaceStage=0;
     dimensionDragKind=0;
     dimensionToolMode=1;
@@ -1724,7 +1724,7 @@ inline void MenuToolsPanel::drawDimensionLeftPanel(float scale,float width,bool 
             const float rowW=std::max(40.f*scale,ImGui::GetContentRegionAvail().x-delW-menuDenseGap*scale);
             if(sel)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_Header));
             if(MenuControls::button(rowLabel.c_str(),scale,true,0.f,rowW)){
-                dimensionSelected=i;
+                dimensionSelected=i;dimensionInspector=0;
                 if(it.rigId>0 && dimensionModel.findRig(it.rigId))dimensionModel.activeRigId=it.rigId;
                 dimensionCustomLabelId=-1;
             }
@@ -2029,37 +2029,6 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
     const float fw=std::max(56.f*scale,width-lw-menuPanelGap*scale);
     ImGui::BeginDisabled(!canEdit);
 
-    MenuControls::sectionHeading("标注属性",scale,false);
-    const float half=(width-menuDenseGap*scale)*.5f;
-    ImGui::BeginDisabled(dimensionModel.items.empty() || dimensionDragKind!=0 || dimensionPlaceStage!=0);
-    if(MenuControls::button(dimensionPerspectiveMode?"完成透视":"调整透视",scale,true,0,half)){
-        dimensionPerspectiveMode=!dimensionPerspectiveMode;
-        dimensionTextClickPending=false;dimensionCorner=-1;
-    }
-    ImGui::SameLine(0,menuDenseGap*scale);
-    ImGui::BeginDisabled(!dimensionModel.perspective.enabled);
-    if(MenuControls::button("重置透视",scale,true,0,half)){
-        dimensionCheckpoint();dimensionModel.perspective={};
-        dimensionPerspectiveMode=false;dimensionCorner=-1;
-    }
-    ImGui::EndDisabled();
-    ImGui::EndDisabled();
-    if(dimensionModel.hasRigs()){
-        const auto& rig=dimensionModel.activeRig();
-        if(rig.projection==DimensionMath::Projection::Cylinder){
-            const char* cylLocks[]={"自动","Ø 直径","H 高度","2D"};
-            int cLock=dimensionAxisLock==0?0:dimensionAxisLock==1?1:dimensionAxisLock==3?2:3;
-            if(MenuControls::segments("##dim-cyl-lock",cylLocks,cLock,scale)){
-                dimensionAxisLock=cLock==0?0:cLock==1?1:cLock==2?3:4;
-            }
-        }else{
-            const char* lockNames[]={"自动","X","Y","Z","2D"};
-            if(MenuControls::segments("##dim-lock",lockNames,dimensionAxisLock,scale)){}
-        }
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            MenuControls::tip("拉尺寸时的轴向吸附：A 自动 · X/Y/Z 锁轴 · D 自由 2D",scale);
-    }
-
     auto layoutControls=[&](DimensionMath::Item* item){
         using Layout=DimensionMath::LabelLayout;
         using Side=DimensionMath::LabelSide;
@@ -2106,74 +2075,72 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
         ImGui::PopID();
     };
 
-    // Selected item fine-tuning: Actual real-world distance FIRST + per-item rig + parallel face
-    if(MenuControls::check("放置后立即输入实际距离",dimensionPromptOnPlace)){}
-    if(dimensionSelected>=0 && dimensionSelected<int(dimensionModel.items.size())){
-        auto& it=dimensionModel.items[dimensionSelected];
-        if(dimensionCustomLabelId!=it.id){
-            std::snprintf(dimensionCustomLabelBuf,sizeof(dimensionCustomLabelBuf),"%s",it.customLabel.c_str());
-            dimensionCustomLabelId=it.id;
-        }
-        MenuControls::fieldLabel("实际尺寸",lw);
-        const bool enterActual=MenuControls::input("##dim-custom-lbl","输入如 185 或 18.5 cm",dimensionCustomLabelBuf,sizeof(dimensionCustomLabelBuf),MenuControls::Emphasis::Neutral,fw);
-        if(ImGui::IsItemEdited()){
-            it.customLabel=dimensionCustomLabelBuf;
-            dimensionPanelChanged();
-        }
-        if((enterActual || ImGui::IsItemDeactivatedAfterEdit()) && it.customLabel!=dimensionCustomLabelBuf){
-            it.customLabel=dimensionCustomLabelBuf;
-            dimensionPanelChanged();
-        }
-        double typedActual=0.0;
-        if(DimensionMath::parseBarePositiveNumber(dimensionCustomLabelBuf,typedActual)){
-            if(MenuControls::button("按此实际尺寸标定比例尺",scale,true,0.f,width)){
-                dimensionCalibrateFromItem(dimensionSelected,typedActual);
+    if(dimensionInspector==0){
+        MenuControls::sectionHeading("当前标注",scale,false);
+        if(dimensionSelected>=0 && dimensionSelected<int(dimensionModel.items.size())){
+            auto& it=dimensionModel.items[dimensionSelected];
+            if(dimensionCustomLabelId!=it.id){
+                std::snprintf(dimensionCustomLabelBuf,sizeof(dimensionCustomLabelBuf),"%s",it.customLabel.c_str());
+                dimensionCustomLabelId=it.id;
             }
-        }
-        ImGui::PushID(it.id);
-        if(!it.rigId){
-            double angle=DimensionMath::directionDegrees(it.p2-it.p1);
-            MenuControls::fieldLabel("主线角度",lw);
-            if(dimensionNumber("##dim-main-angle",angle,fw,.05f,-180.,180.,"%.2f°",scale,2)){
-                DimensionMath::rotateDirectDimension(it,angle);
+            MenuControls::fieldLabel("实际尺寸",lw);
+            const bool enterActual=MenuControls::input("##dim-custom-lbl","185 或 18.5 cm",dimensionCustomLabelBuf,sizeof(dimensionCustomLabelBuf),MenuControls::Emphasis::Neutral,fw);
+            if(ImGui::IsItemEdited()){
+                it.customLabel=dimensionCustomLabelBuf;
                 dimensionPanelChanged();
             }
-        }
-        const auto& faceRig=dimensionModel.rigForItem(it);
-        double faceAngle=DimensionMath::directionDegrees(DimensionMath::computeGeometry(faceRig,it,dimensionModel.style).extDirUsed);
-        MenuControls::fieldLabel("引出角度",lw);
-        if(dimensionNumber("##dim-face-angle",faceAngle,fw,.05f,-180.,180.,"%.2f°",scale,2)){
-            const auto ray=DimensionMath::directionFromDegrees(faceAngle);
-            if(std::abs(ray.cross((it.p2-it.p1).normalized()))>=1e-6){
-                DimensionMath::adjustItemFaceFromPointer(faceRig,it,(it.p1+it.p2)*.5+ray*100.,true,true);
+            if((enterActual || ImGui::IsItemDeactivatedAfterEdit()) && it.customLabel!=dimensionCustomLabelBuf){
+                it.customLabel=dimensionCustomLabelBuf;
                 dimensionPanelChanged();
             }
-        }
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            MenuControls::tip("拖动菱形自由调角度，Shift 吸附，Alt 微调。引出线不能与主线重合",scale);
-        ImGui::PopID();
-        layoutControls(&it);
-        // Per-item perspective rig selector (shown whenever at least 1 3D rig exists!)
-        if(dimensionModel.hasRigs()){
-            MenuControls::fieldLabel("所属基准",lw);
-            ImGui::BeginGroup();
-            const int rigCount=int(dimensionModel.rigs.size());
-            const int optCount=rigCount+1;
-            const float optGap=menuDenseGap*scale;
-            const int perRow=std::min(optCount,3);
-            const float optW=std::max(38.f*scale,(fw-optGap*(perRow-1))/float(perRow));
-            for(int oi=0;oi<optCount;++oi){
-                if(oi>0 && (oi%perRow)!=0)ImGui::SameLine(0,optGap);
-                const int optId=oi<rigCount?dimensionModel.rigs[oi].id:0;
-                const std::string optLbl=oi<rigCount?dimensionModel.rigs[oi].name:std::string("独立2D");
-                requireText(optLbl);
-                ImGui::PushID(2000+oi);
-                const bool sel=(it.rigId==optId);
-                if(sel)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_Header));
-                if(MenuControls::button(optLbl.c_str(),scale,true,0.f,optW)){
+            double typedActual=0.0;
+            if(DimensionMath::parseBarePositiveNumber(dimensionCustomLabelBuf,typedActual)){
+                if(MenuControls::button("按此实际尺寸标定比例尺",scale,true,0.f,width)){
+                    dimensionCalibrateFromItem(dimensionSelected,typedActual);
+                }
+            }
+            const char* kindNames[]={"长度","Ø 直径","R 半径"};
+            if(MenuControls::segments("##dim-mkind",kindNames,it.measureKind,scale)){dimensionPanelChanged();}
+            layoutControls(&it);
+            MenuControls::sectionHeading("角度与方向",scale);
+            ImGui::PushID(it.id);
+            if(!it.rigId){
+                double angle=DimensionMath::directionDegrees(it.p2-it.p1);
+                MenuControls::fieldLabel("主线角度",lw);
+                if(dimensionNumber("##dim-main-angle",angle,fw,.05f,-180.,180.,"%.2f°",scale,2)){
+                    DimensionMath::rotateDirectDimension(it,angle);
+                    dimensionPanelChanged();
+                }
+            }
+            const auto& faceRig=dimensionModel.rigForItem(it);
+            double faceAngle=DimensionMath::directionDegrees(DimensionMath::computeGeometry(faceRig,it,dimensionModel.style).extDirUsed);
+            MenuControls::fieldLabel("引出角度",lw);
+            if(dimensionNumber("##dim-face-angle",faceAngle,fw,.05f,-180.,180.,"%.2f°",scale,2)){
+                const auto ray=DimensionMath::directionFromDegrees(faceAngle);
+                if(std::abs(ray.cross((it.p2-it.p1).normalized()))>=1e-6){
+                    DimensionMath::adjustItemFaceFromPointer(faceRig,it,(it.p1+it.p2)*.5+ray*100.,true,true);
+                    dimensionPanelChanged();
+                }
+            }
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                MenuControls::tip("拖动菱形自由调角度，Shift 吸附，Alt 微调。引出线不能与主线重合",scale);
+            ImGui::PopID();
+            // Per-item perspective rig selector (shown whenever at least 1 3D rig exists!)
+            if(dimensionModel.hasRigs()){
+                MenuControls::fieldLabel("所属基准",lw);
+                std::vector<std::pair<std::string,std::string>> rigs;
+                int current=int(dimensionModel.rigs.size());
+                for(const auto& rig:dimensionModel.rigs){
+                    if(it.rigId==rig.id)current=int(rigs.size());
+                    rigs.emplace_back(rig.name,std::to_string(rig.id));
+                }
+                rigs.emplace_back("独立 2D","0");
+                const int pick=MenuControls::listChoice("##dim-item-rig",rigs[current].first.c_str(),rigs,nullptr,nullptr,nullptr,{},scale,
+                                                        "","",nullptr,{},fw);
+                if(pick>=0 && pick!=current){
                     dimensionCheckpoint();
-                    it.rigId=optId;
-                    if(it.rigId==0){it.axis=3;it.extAxis=3;it.customExt=false;}
+                    it.rigId=pick<int(dimensionModel.rigs.size())?dimensionModel.rigs[pick].id:0;
+                    if(!it.rigId){it.axis=3;it.extAxis=3;it.customExt=false;}
                     else{
                         dimensionModel.activeRigId=it.rigId;
                         const auto& nextR=dimensionModel.rigForItem(it);
@@ -2182,156 +2149,105 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
                         it.customExt=false;
                     }
                 }
-                if(sel)ImGui::PopStyleColor();
-                ImGui::PopID();
             }
-            ImGui::EndGroup();
-        }
-        // Parallel reference face selector (XY / XZ / YZ / Free angle)
-        if(it.rigId!=0){
-            const auto& ir=dimensionModel.rigForItem(it);
-            if(ir.projection!=DimensionMath::Projection::Cylinder){
-                const char* planeNames[]={"XY面","XZ面","YZ面","斜面"};
-                int pIdx=it.customExt?3:
-                    ((it.axis==0 && it.extAxis==1)||(it.axis==1 && it.extAxis==0))?0:
-                    ((it.axis==0 && it.extAxis==2)||(it.axis==2 && it.extAxis==0))?1:
-                    ((it.axis==1 && it.extAxis==2)||(it.axis==2 && it.extAxis==1))?2:3;
-                if(MenuControls::segments("##dim-item-plane",planeNames,pIdx,scale)){
+            // Parallel reference face selector (XY / XZ / YZ / Free angle)
+            if(it.rigId!=0){
+                const auto& ir=dimensionModel.rigForItem(it);
+                if(ir.projection!=DimensionMath::Projection::Cylinder){
+                    const char* planeNames[]={"XY面","XZ面","YZ面","斜面"};
+                    int pIdx=it.customExt?3:
+                        ((it.axis==0 && it.extAxis==1)||(it.axis==1 && it.extAxis==0))?0:
+                        ((it.axis==0 && it.extAxis==2)||(it.axis==2 && it.extAxis==0))?1:
+                        ((it.axis==1 && it.extAxis==2)||(it.axis==2 && it.extAxis==1))?2:3;
+                    if(MenuControls::segments("##dim-item-plane",planeNames,pIdx,scale)){
+                        dimensionCheckpoint();
+                        if(pIdx==3){
+                            it.customExt=true;
+                            it.customExtDir=ir.axisDirectionAt(it.extAxis<3?it.extAxis:2,(it.p1+it.p2)*0.5);
+                        }else{
+                            it.customExt=false;
+                            if(pIdx==0){it.extAxis=(it.axis==0)?1:0;if(it.axis==2)it.axis=0;}
+                            else if(pIdx==1){it.extAxis=(it.axis==0)?2:0;if(it.axis==1)it.axis=0;}
+                            else{it.extAxis=(it.axis==1)?2:1;if(it.axis==0)it.axis=1;}
+                        }
+                    }
+                    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                        MenuControls::tip("一键切换平行面，拖菱形自由调角度，Shift 吸附，Alt 微调",scale);
+                }
+            }
+            if(MenuControls::button("反转外拉方向",scale,true)){dimensionCheckpoint();it.offset=-it.offset;}
+            if(it.rigId!=0){
+                ImGui::SameLine();
+                if(MenuControls::button("切换引出轴",scale,true)){
                     dimensionCheckpoint();
-                    if(pIdx==3){
-                        it.customExt=true;
-                        it.customExtDir=ir.axisDirectionAt(it.extAxis<3?it.extAxis:2,(it.p1+it.p2)*0.5);
-                    }else{
-                        it.customExt=false;
-                        if(pIdx==0){it.extAxis=(it.axis==0)?1:0;if(it.axis==2)it.axis=0;}
-                        else if(pIdx==1){it.extAxis=(it.axis==0)?2:0;if(it.axis==1)it.axis=0;}
-                        else{it.extAxis=(it.axis==1)?2:1;if(it.axis==0)it.axis=1;}
+                    it.customExt=false;
+                    if(it.axis<3){
+                        const int c1=(it.axis+1)%3,c2=(it.axis+2)%3;
+                        it.extAxis=(it.extAxis==c1)?c2:c1;
                     }
                 }
-                if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                    MenuControls::tip("一键切换平行面，拖菱形自由调角度，Shift 吸附，Alt 微调",scale);
             }
+        }else{
+            MenuControls::detailLine("在画布拉线或选中一条标注",scale);
         }
-        const char* kindNames[]={"长度","Ø 直径","R 半径"};
-        if(MenuControls::segments("##dim-mkind",kindNames,it.measureKind,scale)){dimensionPanelChanged();}
-        if(MenuControls::button("反转外拉方向",scale,true)){dimensionCheckpoint();it.offset=-it.offset;}
-        if(it.rigId!=0){
-            ImGui::SameLine();
-            if(MenuControls::button("切换引出轴",scale,true)){
-                dimensionCheckpoint();
-                it.customExt=false;
-                if(it.axis<3){
-                    const int c1=(it.axis+1)%3,c2=(it.axis+2)%3;
-                    it.extAxis=(it.extAxis==c1)?c2:c1;
+        MenuControls::sectionHeading("绘制",scale);
+        MenuControls::check("放置后输入实际尺寸",dimensionPromptOnPlace);
+        const float half=(width-menuDenseGap*scale)*.5f;
+        ImGui::BeginDisabled(dimensionModel.items.empty() || dimensionDragKind!=0 || dimensionPlaceStage!=0);
+        if(MenuControls::button(dimensionPerspectiveMode?"完成透视":"调整透视",scale,true,0,half)){
+            dimensionPerspectiveMode=!dimensionPerspectiveMode;
+            dimensionTextClickPending=false;dimensionCorner=-1;
+        }
+        ImGui::SameLine(0,menuDenseGap*scale);
+        ImGui::BeginDisabled(!dimensionModel.perspective.enabled);
+        if(MenuControls::button("重置透视",scale,true,0,half)){
+            dimensionCheckpoint();dimensionModel.perspective={};
+            dimensionPerspectiveMode=false;dimensionCorner=-1;
+        }
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if(dimensionModel.hasRigs()){
+            const auto& rig=dimensionModel.activeRig();
+            if(rig.projection==DimensionMath::Projection::Cylinder){
+                const char* cylLocks[]={"自动","Ø 直径","H 高度","2D"};
+                int cLock=dimensionAxisLock==0?0:dimensionAxisLock==1?1:dimensionAxisLock==3?2:3;
+                if(MenuControls::segments("##dim-cyl-lock",cylLocks,cLock,scale)){
+                    dimensionAxisLock=cLock==0?0:cLock==1?1:cLock==2?3:4;
                 }
+            }else{
+                const char* lockNames[]={"自动","X","Y","Z","2D"};
+                if(MenuControls::segments("##dim-lock",lockNames,dimensionAxisLock,scale)){}
             }
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                MenuControls::tip("拉尺寸时的轴向吸附：A 自动 · X/Y/Z 锁轴 · D 自由 2D",scale);
         }
-    }
 
-    // 4. Appearance, Style Presets & Unique Group Name
-    MenuControls::sectionHeading("标注样式与图层组",scale);
-    // One-click cohesive drafting style presets (CAD / E-commerce / Architectural / Capsule / Reference Dashed)
-    {
-        const double base=std::clamp(std::min(double(dimensionDocSize.x),double(dimensionDocSize.y))/800.0,0.6,4.0);
-        const char* presetLabels[]={"CAD工程","电商极简","建筑斜线","醒目胶囊","参考虚线"};
-        const float pGap=menuDenseGap*scale;
-        const float pRow1W=std::max(44.f*scale,(width-2*pGap)/3.f);
-        const float pRow2W=std::max(54.f*scale,(width-pGap)/2.f);
-        for(int pi=0;pi<5;++pi){
-            if(pi==1 || pi==2 || pi==4)ImGui::SameLine(0,pGap);
-            const float bw=(pi<3)?pRow1W:pRow2W;
-            if(MenuControls::button(presetLabels[pi],scale,true,0.f,bw)){
-                dimensionCheckpoint();
-                if(pi==0){ // CAD 工程
-                    style.arrow=DimensionMath::ArrowStyle::SolidArrow;
-                    style.lineStyle=DimensionMath::LineStyle::Solid;
-                    style.textBadge=DimensionMath::TextBadge::None;
-                    style.textBold=false;
-                    style.textBreakLine=true;
-                    style.textOrientation=DimensionMath::TextOrientation::FaceAligned;
-                    style.textHorizontal=false;
-                    style.strokeWidth=std::round(std::clamp(1.25*base,1.0,6.0)*2.0)/2.0;
-                    style.arrowSize=std::round(std::clamp(15.0*base,10.0,56.0));
-                    style.extGap=std::round(std::clamp(5.0*base,3.0,24.0));
-                    style.extOvershoot=std::round(std::clamp(7.0*base,4.0,28.0));
-                }else if(pi==1){ // 电商极简
-                    style.arrow=DimensionMath::ArrowStyle::Dot;
-                    style.lineStyle=DimensionMath::LineStyle::Solid;
-                    style.textBadge=DimensionMath::TextBadge::Light;
-                    style.textBold=true;
-                    style.textBreakLine=true;
-                    style.textOrientation=DimensionMath::TextOrientation::Horizontal;
-                    style.textHorizontal=true;
-                    style.axisColorCoding=false;
-                    style.color={30,34,41};
-                    style.strokeWidth=std::round(std::clamp(1.5*base,1.0,6.0)*2.0)/2.0;
-                    style.arrowSize=std::round(std::clamp(13.0*base,9.0,48.0));
-                    style.extGap=std::round(std::clamp(6.0*base,3.0,24.0));
-                    style.extOvershoot=std::round(std::clamp(6.0*base,3.0,24.0));
-                }else if(pi==2){ // 建筑斜线
-                    style.arrow=DimensionMath::ArrowStyle::Slash;
-                    style.lineStyle=DimensionMath::LineStyle::Solid;
-                    style.textBadge=DimensionMath::TextBadge::None;
-                    style.textBold=false;
-                    style.textBreakLine=false;
-                    style.textOrientation=DimensionMath::TextOrientation::FaceAligned;
-                    style.textHorizontal=false;
-                    style.strokeWidth=std::round(std::clamp(1.5*base,1.0,6.0)*2.0)/2.0;
-                    style.arrowSize=std::round(std::clamp(14.0*base,10.0,52.0));
-                    style.extGap=std::round(std::clamp(5.0*base,3.0,24.0));
-                    style.extOvershoot=std::round(std::clamp(11.0*base,6.0,36.0));
-                }else if(pi==3){ // 醒目胶囊
-                    style.arrow=DimensionMath::ArrowStyle::SolidArrow;
-                    style.lineStyle=DimensionMath::LineStyle::Solid;
-                    style.textBadge=DimensionMath::TextBadge::Accent;
-                    style.textBold=true;
-                    style.textBreakLine=true;
-                    style.textOrientation=DimensionMath::TextOrientation::Horizontal;
-                    style.textHorizontal=true;
-                    style.axisColorCoding=false;
-                    style.color={232,69,60};
-                    style.strokeWidth=std::round(std::clamp(2.0*base,1.5,8.0)*2.0)/2.0;
-                    style.arrowSize=std::round(std::clamp(16.0*base,11.0,58.0));
-                    style.extGap=std::round(std::clamp(5.0*base,3.0,24.0));
-                    style.extOvershoot=std::round(std::clamp(8.0*base,4.0,28.0));
-                }else{ // 参考虚线
-                    style.arrow=DimensionMath::ArrowStyle::OpenArrow;
-                    style.lineStyle=DimensionMath::LineStyle::Dashed;
-                    style.textBadge=DimensionMath::TextBadge::None;
-                    style.textBold=false;
-                    style.textBreakLine=true;
-                    style.textOrientation=DimensionMath::TextOrientation::FaceAligned;
-                    style.textHorizontal=false;
-                    style.strokeWidth=std::round(std::clamp(1.25*base,1.0,6.0)*2.0)/2.0;
-                    style.arrowSize=std::round(std::clamp(14.0*base,10.0,52.0));
-                    style.extGap=std::round(std::clamp(5.0*base,3.0,24.0));
-                    style.extOvershoot=std::round(std::clamp(7.0*base,4.0,28.0));
-                }
-            }
+        MenuControls::sectionHeading("图层组",scale);
+        if(!dimensionModel.groupUid.empty()){
+            const std::string shortUid=dimensionModel.groupUid.size()>8
+                ?dimensionModel.groupUid.substr(dimensionModel.groupUid.size()-8)
+                :dimensionModel.groupUid;
+            const std::string uidHint="自动唯一组名 #"+shortUid
+                +(dimensionEditingGroupId>0?" · 原位更新":(style.placeInSizeGroup?" · 写入至 SIZE 组":" · 顶层新建"));
+            requireText(uidHint);
+            MenuControls::detailLine(uidHint.c_str(),scale);
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                MenuControls::tip(dimensionModel.groupName.c_str(),scale);
         }
-    }
-    if(!dimensionModel.groupUid.empty()){
-        const std::string shortUid=dimensionModel.groupUid.size()>8
-            ?dimensionModel.groupUid.substr(dimensionModel.groupUid.size()-8)
-            :dimensionModel.groupUid;
-        const std::string uidHint="自动唯一组名 #"+shortUid
-            +(dimensionEditingGroupId>0?" · 原位更新":(style.placeInSizeGroup?" · 写入至 SIZE 组":" · 顶层新建"));
-        requireText(uidHint);
-        MenuControls::detailLine(uidHint.c_str(),scale);
+        ImGui::BeginDisabled(dimensionEditingGroupId>0);
+        if(MenuControls::check("放入 SIZE 组",style.placeInSizeGroup)){dimensionPanelChanged();}
+        ImGui::EndDisabled();
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip(dimensionEditingGroupId>0
+                ?"原位更新保持该组当前所在位置"
+                :"新建标注默认放入顶层 SIZE 组，与 151500px 导出工具直接衔接",scale);
+        ImGui::SameLine(0,menuPanelGap*scale);
+        if(MenuControls::check("只锁父组",style.autoLockGroup)){dimensionPanelChanged();}
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            MenuControls::tip(dimensionModel.groupName.c_str(),scale);
+            MenuControls::tip("写入后只锁定 SIZE 父组，标注子组不单独加锁；没有 SIZE 父组时不加锁",scale);
+        ImGui::EndDisabled();
+        return;
     }
-    ImGui::BeginDisabled(dimensionEditingGroupId>0);
-    if(MenuControls::check("放入 SIZE 组",style.placeInSizeGroup)){dimensionPanelChanged();}
-    ImGui::EndDisabled();
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip))
-        MenuControls::tip(dimensionEditingGroupId>0
-            ?"原位更新保持该组当前所在位置"
-            :"新建标注默认放入顶层 SIZE 组，与 151500px 导出工具直接衔接",scale);
-    ImGui::SameLine(0,menuPanelGap*scale);
-    if(MenuControls::check("只锁父组",style.autoLockGroup)){dimensionPanelChanged();}
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        MenuControls::tip("写入后只锁定 SIZE 父组，标注子组不单独加锁；没有 SIZE 父组时不加锁",scale);
     auto editInk=[&](const char* name,const char* id,DimensionMath::Ink& ink,bool reset=false){
         MenuControls::fieldLabel(name,lw);
         float col[3]={ink[0]/255.f,ink[1]/255.f,ink[2]/255.f};
@@ -2351,86 +2267,179 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
         ImGui::EndDisabled();
         ImGui::PopID();
     };
-    if(MenuControls::check("按轴自动分色",style.axisColorCoding))dimensionPanelChanged();
-    if(style.axisColorCoding){
-        const char* axes[]={"X 轴","Y 轴","Z 轴","2D","直径半径"};
-        for(int k=0;k<5;++k)if(editInk(axes[k],axes[k],style.axisInks[k]))dimensionPanelChanged();
-    }else{
-        if(editInk("标注线","##dim-color",style.color))dimensionPanelChanged();
-        // Quick 6-color swatch strip (Red, Ink Black, White, Drafting Blue, Orange, Green)
-        static constexpr std::array<std::array<int,3>,6> swatches{{
-            {232,69,60},{30,34,41},{250,250,250},{43,127,255},{242,138,48},{47,184,102}
-        }};
-        const float swGap=menuDenseGap*scale;
-        const float swH=16.f*scale;
-        const float swW=std::max(16.f*scale,(width-5*swGap)/6.f);
-        auto& dl=*ImGui::GetWindowDrawList();
-        for(int si=0;si<6;++si){
-            if(si>0)ImGui::SameLine(0,swGap);
-            ImGui::PushID(6100+si);
-            const ImVec2 p0=ImGui::GetCursorScreenPos();
-            if(ImGui::InvisibleButton("##sw",{swW,swH})){
-                dimensionCheckpoint();
-                style.color=swatches[si];
-            }
-            const bool activeSw=(style.color==swatches[si]);
-            const ImU32 fill=ImGui::ColorConvertFloat4ToU32({swatches[si][0]/255.f,swatches[si][1]/255.f,swatches[si][2]/255.f,1.f});
-            dl.AddRectFilled(p0,{p0.x+swW,p0.y+swH},fill,3.f*scale);
-            dl.AddRect(p0,{p0.x+swW,p0.y+swH},
-                activeSw?ImGui::GetColorU32(ImGuiCol_CheckMark):ImGui::GetColorU32(ImGuiCol_Border),
-                3.f*scale,0,(activeSw?2.f:1.f)*scale);
-            ImGui::PopID();
-        }
-    }
     const DimensionMath::Item sample=dimensionModel.items.empty()?DimensionMath::Item{}:
         dimensionModel.items[std::clamp(dimensionSelected,0,int(dimensionModel.items.size())-1)];
     const auto colors=DimensionMath::computeGeometry(dimensionModel.rigForItem(sample),sample,style);
-    overrideInk("箭头","arrow",style.arrowInk,colors.effectiveColor);
-    overrideInk("文字","text",style.textInk,colors.textColor);
-    const char* arrowNames[]={"实箭头","空箭头","端线","斜线","圆点","菱形","空圆"};
-    int arrowIdx=int(style.arrow);
-    if(MenuControls::segments("##dim-arrow",arrowNames,arrowIdx,scale)){
-        style.arrow=DimensionMath::ArrowStyle(arrowIdx);dimensionPanelChanged();
+    if(dimensionInspector==1){
+        MenuControls::sectionHeading("整组预设",scale,false);
+        // One-click cohesive drafting style presets (CAD / E-commerce / Architectural / Capsule / Reference Dashed)
+        {
+            const double base=std::clamp(std::min(double(dimensionDocSize.x),double(dimensionDocSize.y))/800.0,0.6,4.0);
+            const char* presetLabels[]={"工程","极简","建筑","醒目胶囊","参考虚线"};
+            const float pGap=menuDenseGap*scale;
+            const float pRow1W=std::max(44.f*scale,(width-2*pGap)/3.f);
+            const float pRow2W=std::max(54.f*scale,(width-pGap)/2.f);
+            for(int pi=0;pi<5;++pi){
+                if(pi==1 || pi==2 || pi==4)ImGui::SameLine(0,pGap);
+                const float bw=(pi<3)?pRow1W:pRow2W;
+                if(MenuControls::button(presetLabels[pi],scale,true,0.f,bw)){
+                    dimensionCheckpoint();
+                    if(pi==0){ // CAD 工程
+                        style.arrow=DimensionMath::ArrowStyle::SolidArrow;
+                        style.lineStyle=DimensionMath::LineStyle::Solid;
+                        style.textBadge=DimensionMath::TextBadge::None;
+                        style.textBold=false;
+                        style.textBreakLine=true;
+                        style.textOrientation=DimensionMath::TextOrientation::FaceAligned;
+                        style.textHorizontal=false;
+                        style.strokeWidth=std::round(std::clamp(1.25*base,1.0,6.0)*2.0)/2.0;
+                        style.arrowSize=std::round(std::clamp(15.0*base,10.0,56.0));
+                        style.extGap=std::round(std::clamp(5.0*base,3.0,24.0));
+                        style.extOvershoot=std::round(std::clamp(7.0*base,4.0,28.0));
+                    }else if(pi==1){ // 电商极简
+                        style.arrow=DimensionMath::ArrowStyle::Dot;
+                        style.lineStyle=DimensionMath::LineStyle::Solid;
+                        style.textBadge=DimensionMath::TextBadge::Light;
+                        style.textBold=true;
+                        style.textBreakLine=true;
+                        style.textOrientation=DimensionMath::TextOrientation::Horizontal;
+                        style.textHorizontal=true;
+                        style.axisColorCoding=false;
+                        style.color={30,34,41};
+                        style.strokeWidth=std::round(std::clamp(1.5*base,1.0,6.0)*2.0)/2.0;
+                        style.arrowSize=std::round(std::clamp(13.0*base,9.0,48.0));
+                        style.extGap=std::round(std::clamp(6.0*base,3.0,24.0));
+                        style.extOvershoot=std::round(std::clamp(6.0*base,3.0,24.0));
+                    }else if(pi==2){ // 建筑斜线
+                        style.arrow=DimensionMath::ArrowStyle::Slash;
+                        style.lineStyle=DimensionMath::LineStyle::Solid;
+                        style.textBadge=DimensionMath::TextBadge::None;
+                        style.textBold=false;
+                        style.textBreakLine=false;
+                        style.textOrientation=DimensionMath::TextOrientation::FaceAligned;
+                        style.textHorizontal=false;
+                        style.strokeWidth=std::round(std::clamp(1.5*base,1.0,6.0)*2.0)/2.0;
+                        style.arrowSize=std::round(std::clamp(14.0*base,10.0,52.0));
+                        style.extGap=std::round(std::clamp(5.0*base,3.0,24.0));
+                        style.extOvershoot=std::round(std::clamp(11.0*base,6.0,36.0));
+                    }else if(pi==3){ // 醒目胶囊
+                        style.arrow=DimensionMath::ArrowStyle::SolidArrow;
+                        style.lineStyle=DimensionMath::LineStyle::Solid;
+                        style.textBadge=DimensionMath::TextBadge::Accent;
+                        style.textBold=true;
+                        style.textBreakLine=true;
+                        style.textOrientation=DimensionMath::TextOrientation::Horizontal;
+                        style.textHorizontal=true;
+                        style.axisColorCoding=false;
+                        style.color={232,69,60};
+                        style.strokeWidth=std::round(std::clamp(2.0*base,1.5,8.0)*2.0)/2.0;
+                        style.arrowSize=std::round(std::clamp(16.0*base,11.0,58.0));
+                        style.extGap=std::round(std::clamp(5.0*base,3.0,24.0));
+                        style.extOvershoot=std::round(std::clamp(8.0*base,4.0,28.0));
+                    }else{ // 参考虚线
+                        style.arrow=DimensionMath::ArrowStyle::OpenArrow;
+                        style.lineStyle=DimensionMath::LineStyle::Dashed;
+                        style.textBadge=DimensionMath::TextBadge::None;
+                        style.textBold=false;
+                        style.textBreakLine=true;
+                        style.textOrientation=DimensionMath::TextOrientation::FaceAligned;
+                        style.textHorizontal=false;
+                        style.strokeWidth=std::round(std::clamp(1.25*base,1.0,6.0)*2.0)/2.0;
+                        style.arrowSize=std::round(std::clamp(14.0*base,10.0,52.0));
+                        style.extGap=std::round(std::clamp(5.0*base,3.0,24.0));
+                        style.extOvershoot=std::round(std::clamp(7.0*base,4.0,28.0));
+                    }
+                }
+            }
+        }
+        MenuControls::sectionHeading("线条与箭头",scale);
+        const char* lineNames[]={"实线","虚线","点划线"};
+        int lineIdx=int(style.lineStyle);
+        MenuControls::fieldLabel("线型",lw);
+        if(MenuControls::segments("##dim-line-style",lineNames,lineIdx,scale)){
+            style.lineStyle=DimensionMath::LineStyle(lineIdx);dimensionPanelChanged();
+        }
+        static const std::vector<std::pair<std::string,std::string>> arrows={
+            {"实箭头","0"},{"空箭头","1"},{"端线","2"},{"斜线","3"},{"圆点","4"},{"菱形","5"},{"空圆","6"}
+        };
+        MenuControls::fieldLabel("箭头",lw);
+        const int arrowIdx=int(style.arrow);
+        const int pick=MenuControls::listChoice("##dim-arrow",arrows.at(arrowIdx).first.c_str(),arrows,nullptr,nullptr,nullptr,{},scale,
+                                                "","",nullptr,{},fw);
+        if(pick>=0 && pick!=arrowIdx){
+            dimensionCheckpoint();style.arrow=DimensionMath::ArrowStyle(pick);
+        }
+        MenuControls::fieldLabel("线宽",lw);
+        if(dimensionNumber("##dim-sw",style.strokeWidth,fw,0.25f,0.5,30.0,"%.1f px",scale,1))dimensionPanelChanged();
+        MenuControls::fieldLabel("箭头大小",lw);
+        if(dimensionNumber("##dim-as",style.arrowSize,fw,0.5f,4.0,64.0,"%.0f px",scale,0))dimensionPanelChanged();
+        MenuControls::fieldLabel("延长出头",lw);
+        if(dimensionNumber("##dim-ov",style.extOvershoot,fw,0.5f,0.0,60.0,"%.0f px",scale,0))dimensionPanelChanged();
+        MenuControls::sectionHeading("线条颜色",scale);
+        if(MenuControls::check("按轴自动分色",style.axisColorCoding))dimensionPanelChanged();
+        if(style.axisColorCoding){
+            const char* axes[]={"X 轴","Y 轴","Z 轴","2D","直径半径"};
+            for(int k=0;k<5;++k)if(editInk(axes[k],axes[k],style.axisInks[k]))dimensionPanelChanged();
+        }else{
+            if(editInk("标注线","##dim-color",style.color))dimensionPanelChanged();
+            // Quick 6-color swatch strip (Red, Ink Black, White, Drafting Blue, Orange, Green)
+            static constexpr std::array<std::array<int,3>,6> swatches{{
+                {232,69,60},{30,34,41},{250,250,250},{43,127,255},{242,138,48},{47,184,102}
+            }};
+            const float swGap=menuDenseGap*scale;
+            const float swH=16.f*scale;
+            const float swW=std::max(16.f*scale,(width-5*swGap)/6.f);
+            auto& dl=*ImGui::GetWindowDrawList();
+            for(int si=0;si<6;++si){
+                if(si>0)ImGui::SameLine(0,swGap);
+                ImGui::PushID(6100+si);
+                const ImVec2 p0=ImGui::GetCursorScreenPos();
+                if(ImGui::InvisibleButton("##sw",{swW,swH})){
+                    dimensionCheckpoint();
+                    style.color=swatches[si];
+                }
+                const bool activeSw=(style.color==swatches[si]);
+                const ImU32 fill=ImGui::ColorConvertFloat4ToU32({swatches[si][0]/255.f,swatches[si][1]/255.f,swatches[si][2]/255.f,1.f});
+                dl.AddRectFilled(p0,{p0.x+swW,p0.y+swH},fill,3.f*scale);
+                dl.AddRect(p0,{p0.x+swW,p0.y+swH},
+                    activeSw?ImGui::GetColorU32(ImGuiCol_CheckMark):ImGui::GetColorU32(ImGuiCol_Border),
+                    3.f*scale,0,(activeSw?2.f:1.f)*scale);
+                ImGui::PopID();
+            }
+        }
+        overrideInk("箭头","arrow",style.arrowInk,colors.effectiveColor);
+    }else{
+        MenuControls::sectionHeading("字体与颜色",scale,false);
+        drawDimensionFont(width,scale);
+        MenuControls::fieldLabel("字号",lw);
+        if(dimensionNumber("##dim-fs",style.fontSize,fw,1.f,8.0,200.0,"%.0f px",scale,0))dimensionPanelChanged();
+        overrideInk("文字","text",style.textInk,colors.textColor);
+        MenuControls::sectionHeading("排布",scale);
+        const char* textOriNames[]={"水平","平行线","贴合面"};
+        int oriIdx=int(style.textOrientation);
+        layoutControls(nullptr);
+        MenuControls::fieldLabel("文字方向",lw);
+        if(MenuControls::segments("##dim-text-ori",textOriNames,oriIdx,scale)){
+            style.textOrientation=DimensionMath::TextOrientation(oriIdx);
+            style.textHorizontal=(style.textOrientation==DimensionMath::TextOrientation::Horizontal);
+            dimensionPanelChanged();
+        }
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip("贴合面：文字自动随标注线与所在 3D 平行面旋转斜切（PS 原生可编辑文字）",scale);
+        if(MenuControls::check("断开主线",style.textBreakLine))dimensionPanelChanged();
+        ImGui::SameLine(0,menuPanelGap*scale);
+        if(MenuControls::check("加粗文字",style.textBold))dimensionPanelChanged();
+        MenuControls::sectionHeading("文字底色",scale);
+        const char* badgeNames[]={"无底","白底","黑底","胶囊"};
+        int badgeIdx=int(style.textBadge);
+        if(MenuControls::segments("##dim-text-badge",badgeNames,badgeIdx,scale)){
+            style.textBadge=DimensionMath::TextBadge(badgeIdx);dimensionPanelChanged();
+        }
+        if(style.textBadge!=DimensionMath::TextBadge::None){
+            overrideInk("底色","badge",style.badgeInk,colors.badgeFillColor);
+            overrideInk("底框","border",style.borderInk,colors.hasBadgeStroke?colors.badgeStrokeColor:colors.effectiveColor);
+        }
     }
-    const char* lineNames[]={"实线","虚线","点划线"};
-    int lineIdx=int(style.lineStyle);
-    MenuControls::fieldLabel("线型",lw);
-    if(MenuControls::segments("##dim-line-style",lineNames,lineIdx,scale)){
-        style.lineStyle=DimensionMath::LineStyle(lineIdx);dimensionPanelChanged();
-    }
-    const char* badgeNames[]={"无底","白底","黑底","胶囊"};
-    int badgeIdx=int(style.textBadge);
-    MenuControls::fieldLabel("文字底色",lw);
-    if(MenuControls::segments("##dim-text-badge",badgeNames,badgeIdx,scale)){
-        style.textBadge=DimensionMath::TextBadge(badgeIdx);dimensionPanelChanged();
-    }
-    if(style.textBadge!=DimensionMath::TextBadge::None){
-        overrideInk("底色","badge",style.badgeInk,colors.badgeFillColor);
-        overrideInk("底框","border",style.borderInk,colors.hasBadgeStroke?colors.badgeStrokeColor:colors.effectiveColor);
-    }
-    drawDimensionFont(width,scale);
-    MenuControls::fieldLabel("线宽",lw);
-    if(dimensionNumber("##dim-sw",style.strokeWidth,fw,0.25f,0.5,30.0,"%.1f px",scale,1))dimensionPanelChanged();
-    MenuControls::fieldLabel("字号",lw);
-    if(dimensionNumber("##dim-fs",style.fontSize,fw,1.f,8.0,200.0,"%.0f px",scale,0))dimensionPanelChanged();
-    MenuControls::fieldLabel("箭头大小",lw);
-    if(dimensionNumber("##dim-as",style.arrowSize,fw,0.5f,4.0,64.0,"%.0f px",scale,0))dimensionPanelChanged();
-    MenuControls::fieldLabel("延长出头",lw);
-    if(dimensionNumber("##dim-ov",style.extOvershoot,fw,0.5f,0.0,60.0,"%.0f px",scale,0))dimensionPanelChanged();
-    const char* textOriNames[]={"水平","平行线","贴合面"};
-    int oriIdx=int(style.textOrientation);
-    layoutControls(nullptr);
-    MenuControls::fieldLabel("文字方向",lw);
-    if(MenuControls::segments("##dim-text-ori",textOriNames,oriIdx,scale)){
-        style.textOrientation=DimensionMath::TextOrientation(oriIdx);
-        style.textHorizontal=(style.textOrientation==DimensionMath::TextOrientation::Horizontal);
-        dimensionPanelChanged();
-    }
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        MenuControls::tip("贴合面：文字自动随标注线与所在 3D 平行面旋转斜切（PS 原生可编辑文字）",scale);
-    if(MenuControls::check("断开主线",style.textBreakLine))dimensionPanelChanged();
-    ImGui::SameLine(0,menuPanelGap*scale);
-    if(MenuControls::check("加粗文字",style.textBold))dimensionPanelChanged();
 
     ImGui::EndDisabled();
 }
@@ -2664,13 +2673,25 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
         const float btnH=std::max(h,ImGui::GetFrameHeight());
         const float footerH=tipH+btnH+2.f*footerGap+menuDenseGap*scale+6.f*scale;
         ImGui::BeginGroup();
-        ImGui::BeginChild("##dimension-right-panel",{rightW,std::max(h,body.y-footerH)},ImGuiChildFlags_None);
+        if(splitPanels && dimensionInspector==3)dimensionInspector=0;
+        ImGui::BeginChild("##dim-inspector",{rightW,std::max(h,body.y-footerH)},ImGuiChildFlags_None,
+            ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+        const char* wideTabs[]={"标注","样式","文字"};
+        const char* narrowTabs[]={"标注","样式","文字","图层"};
+        const auto tabs=[&](const auto& labels){
+            MenuControls::textSegments("##dim-sections",labels,scale,
+                [&](size_t i){return dimensionInspector==int(i);},
+                [&](size_t i){dimensionInspector=int(i);},false,true);
+        };
+        if(splitPanels)tabs(wideTabs);else tabs(narrowTabs);
+        // Keep navigation and the write button visible. Each page owns its scroll position.
+        ImGui::PushID(dimensionInspector);
+        ImGui::BeginChild("##dimension-right-panel",{0,0},ImGuiChildFlags_None);
         const float rightInnerW=std::max(120.f*scale,ImGui::GetContentRegionAvail().x-menuCompactGap*scale);
-        if(!splitPanels){
-            drawDimensionLeftPanel(scale,rightInnerW,canEditPanels);
-            ImGui::Dummy({0.f,menuDenseGap*scale});
-        }
-        drawDimensionRightPanel(scale,rightInnerW,canEditPanels);
+        if(dimensionInspector==3)drawDimensionLeftPanel(scale,rightInnerW,canEditPanels);
+        else drawDimensionRightPanel(scale,rightInnerW,canEditPanels);
+        ImGui::EndChild();
+        ImGui::PopID();
         ImGui::EndChild();
         const auto sepAt=ImGui::GetCursorScreenPos();
         ImGui::GetWindowDrawList()->AddLine(sepAt,{sepAt.x+rightW,sepAt.y},ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);

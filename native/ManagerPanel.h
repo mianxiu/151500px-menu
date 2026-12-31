@@ -1450,7 +1450,7 @@ class Panel {
                 {"copyStyle",{"复制图层样式","Copy layer style"}},
                 {"pasteStyle",{"粘贴样式 / 填充","Paste style / fill"}},
                 {"editStyle",{"打开图层样式","Open layer style"}},
-                {"copyShapeFill",{"复制形状填充","Copy shape fill"}},
+                {"copyShapeFill",{"复制填充/文字样式","Copy fill / text style"}},
                 {"cutMove",{"剪切移动图层","Cut and move layers"}},
             };
             auto lowerAscii=[](std::string v){

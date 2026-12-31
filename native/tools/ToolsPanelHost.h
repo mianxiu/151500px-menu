@@ -171,6 +171,7 @@ struct MenuToolsPanel {
     bool dimensionAutoSaveDirty=false,dimensionDraftRestored=false;
     double dimensionAutoSaveChangedAt=0.0;
     std::string dimensionAutoSaveStatus;
+    int dimensionInspector=0;
     int dimensionSelected=-1,dimensionToolMode=1,dimensionAxisLock=0,dimensionPlaceStage=0;
     int dimensionDragKind=0,dimensionDragIndex=-1,dimensionEditingGroupId=0,dimensionCustomLabelId=-1;
     bool dimensionShowRig=true,dimensionDirty=false;
@@ -348,7 +349,7 @@ struct MenuToolsPanel {
     std::string stylePresetError;
     Json formatPainterStyles=Json::object();
     bool formatPainterArmed=false,formatPainterLocked=false;
-    std::string formatPainterStatus;
+    std::string formatPainterStatus,unitStatus;
     Json tablePresetLibrary=Json::object();
     char tablePresetName[193]{};
     std::string selectedTablePreset,tablePresetError;
@@ -717,7 +718,7 @@ struct MenuToolsPanel {
         origins.insert(origins.begin()+first,newEnd-first,inherited);
         findOriginAnchor=draft;
     }
-    void changedText(){pendingCommitAction.clear();pendingCommitArgs=nullptr;if(directTextTool>=0||localListRange[0]>=0){directTextTool=-1;textTab=0;localListRange={-1,-1};}remapKerning();remapStyleRange();remapFindOrigins();if(!scopedStyles)styleAnchor=draft;if(multiText && multiLayerFocus>=0)syncActiveMultiLayerToSlot();proofCurrent=false;proofAttempt.clear();sharpAttempt=sharpProofScale=1;++draftGeneration;planId.clear();resultValue.clear();resultPreview.clear();resultKind.clear();resultDraftOrigins.clear();textMatches.clear();matchSource.clear();error.clear();textDirty=!multiText;textChanged=ImGui::GetTime();}
+    void changedText(){unitStatus.clear();pendingCommitAction.clear();pendingCommitArgs=nullptr;if(directTextTool>=0||localListRange[0]>=0){directTextTool=-1;textTab=0;localListRange={-1,-1};}remapKerning();remapStyleRange();remapFindOrigins();if(!scopedStyles)styleAnchor=draft;if(multiText && multiLayerFocus>=0)syncActiveMultiLayerToSlot();proofCurrent=false;proofAttempt.clear();sharpAttempt=sharpProofScale=1;++draftGeneration;planId.clear();resultValue.clear();resultPreview.clear();resultKind.clear();resultDraftOrigins.clear();textMatches.clear();matchSource.clear();error.clear();textDirty=!multiText;textChanged=ImGui::GetTime();}
     void changedStyle(){
         styleBytes=selectedStyleBytes(styleScope);styleAnchor=draft;
         styleEndOfText=styleBytes[1]>int(styleAnchor.size());
@@ -1331,7 +1332,13 @@ struct MenuToolsPanel {
             if(directTextTool==textTab && resultKind=="replace"){
                 directTextTool=-1;
                 const bool preserveFocus=listPreserveFocus;listPreserveFocus=false;
+                const bool units=textTab==2 && tidyMode==9;
+                const int converted=resultCount;
                 continueTextResult(false,!preserveFocus);
+                if(units){
+                    unitStatus=converted>0?"已转大写 · "+std::to_string(converted)+" 处单位":"没有需要大写的单位";
+                    requireText(unitStatus);
+                }
                 tableEditing=tableFocus=false;
             }else if(!pendingCommitAction.empty()){
                 const bool expectedSplit=textTab==3;

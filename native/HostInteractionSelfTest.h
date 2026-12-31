@@ -2064,11 +2064,16 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             if(!editor.tablePlaced || std::string(editor.draft)!="Text frame contents")
                 throw std::runtime_error("Undoing frame input: "+Json{{"placed",editor.tablePlaced},{"draft",editor.draft}}.dump());
             editor.pending=false;editor.textDirty=false;
-            activateIcon(options,"##tidy-case",2,"单位大写");
+            const auto unitClick=[&]{
+                const auto before=editor.request;
+                activateIcon(options,"##tidy-unit",0,"单位大写  20cm → 20CM");
+                if(editor.request==before)activateIcon(options,"##tidy-unit",0,"单位大写");
+            };
+            unitClick();
             if(!editor.pending || testedMenuToolRequest.at("args").at("operation")!="unit-upper")
                 throw std::runtime_error("The unit button did not request a draft-only transformation");
             const auto unitRequest=editor.request;
-            activateIcon(options,"##tidy-case",0,"大写");
+            activateIcon(options,"##tidy-case",0,"全文大写");
             if(editor.request!=unitRequest || editor.tidyMode!=9)
                 throw std::runtime_error("A pending tidy operation was replaced");
             editor.receive(Json{{"type","menu.tools.result"},{"epoch",menuEpoch},{"request",unitRequest},{"action","text.preview"},{"ok",true},
@@ -2076,7 +2081,20 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             ImGui::ClearActiveID();boxFrame();boxFrame();
             if(editor.pending || editor.directTextTool!=-1 || editor.textTab!=0 || std::string(editor.draft)!="Text frame contents")
                 throw std::runtime_error("Completing unchanged units must leave the draft ready");
-            activateIcon(options,"##tidy-case",0,"大写");
+            if(editor.unitStatus!="没有需要大写的单位")throw std::runtime_error("Missing no-op unit feedback");
+            editor.setDraft("Abc 20cm 500ml");editor.textDirty=false;boxFrame();
+            unitClick();
+            if(!editor.pending || testedMenuToolRequest.at("args").at("operation")!="unit-upper")
+                throw std::runtime_error("Unit transform did not use current draft");
+            editor.receive(Json{{"type","menu.tools.result"},{"epoch",menuEpoch},{"request",editor.request},{"action","text.preview"},{"ok",true},
+                {"result",{{"plan_id","inline-units"},{"preview","Abc 20CM 500ML"},{"value","Abc 20CM 500ML"},{"kind","replace"},
+                           {"draft_origins",{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14}},{"count",2}}}});
+            if(std::string(editor.draft)!="Abc 20CM 500ML" || editor.unitStatus!="已转大写 · 2 处单位")
+                throw std::runtime_error("Unit uppercase did not reach the active draft: "+editor.error);
+            editor.restoreDraft(false);
+            if(std::string(editor.draft)!="Abc 20cm 500ml" || !editor.unitStatus.empty())throw std::runtime_error("Undo units failed");
+            editor.setDraft("Text frame contents");editor.textDirty=false;ImGui::ClearActiveID();boxFrame();
+            activateIcon(options,"##tidy-case",0,"全文大写");
             if(!editor.pending || testedMenuToolRequest.at("args").at("operation")!="upper")
                 throw std::runtime_error("Uppercase did not apply in one click: "+testedMenuToolRequest.dump());
             const auto tidyRequest=editor.request;
@@ -2792,14 +2810,20 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         if(std::string(query)!="\xE9\xBE\x97\xF0\xA0\x80\x80" || !requiredGlyphs.GetBit(0x20000))
             throw std::runtime_error("Supplementary CJK input was truncated");
         auto* viewport=ImGui::GetMainViewport();auto himc=ImmGetContext(window);
-        if(!himc || !ImGui::GetPlatformIO().Platform_SetImeDataFn)
-            throw std::runtime_error("Windows IME context/handler missing");
-        COMPOSITIONFORM previous{},position{};const bool restore=ImmGetCompositionWindow(himc,&previous)!=0;
-        ImGuiPlatformImeData ime;ime.WantVisible=true;ime.InputPos={viewport->Pos.x+37,viewport->Pos.y+59};ime.InputLineHeight=24*scale;
-        ImGui::GetPlatformIO().Platform_SetImeDataFn(ImGui::GetCurrentContext(),viewport,&ime);
-        const bool positioned=ImmGetCompositionWindow(himc,&position) && position.ptCurrentPos.x==37 && position.ptCurrentPos.y==59;
-        if(restore)ImmSetCompositionWindow(himc,&previous);ImmReleaseContext(window,himc);
-        if(!positioned)throw std::runtime_error("IME composition did not follow input caret");
+        if(!ImGui::GetPlatformIO().Platform_SetImeDataFn)
+            throw std::runtime_error("Windows IME handler missing");
+        if(!himc){
+            if(!selfTestAllowMissingIme)throw std::runtime_error("Windows IME context missing");
+            std::cout<<"SKIP Windows IME caret position: no input context on this desktop\n";
+        }else{
+            COMPOSITIONFORM previous{},position{};const bool restore=ImmGetCompositionWindow(himc,&previous)!=0;
+            ImGuiPlatformImeData ime;ime.WantVisible=true;ime.InputPos={viewport->Pos.x+37,viewport->Pos.y+59};ime.InputLineHeight=24*scale;
+            ImGui::GetPlatformIO().Platform_SetImeDataFn(ImGui::GetCurrentContext(),viewport,&ime);
+            const bool positioned=ImmGetCompositionWindow(himc,&position) && position.ptCurrentPos.x==37 && position.ptCurrentPos.y==59;
+            if(restore)ImmSetCompositionWindow(himc,&previous);ImmReleaseContext(window,himc);
+            if(!positioned)throw std::runtime_error("IME composition did not follow input caret");
+            std::cout<<"Windows IME caret position passed\n";
+        }
         io.AddMousePosEvent(float(iconSecond.x),float(iconSecond.y));controlsFrame(false);
         io.AddMouseButtonEvent(0,true);controlsFrame(false);io.AddMouseButtonEvent(0,false);controlsFrame(false);
         if(iconChoice!=1)throw std::runtime_error("Layer type icon click failed");
@@ -2821,7 +2845,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         if(previewClicks!=1 || rowPreviewHovered || rowClicks!=2)throw std::runtime_error("Unavailable preview left a hidden hit or took row selection");
         io.AddMousePosEvent(-1000,-1000);ImGui::SetWindowFocus(nullptr);
         std::cout<<"Shared Caps/tools UI passed: input/button/font/border parity, style restoration, segment click, divider cancel and disabled protection\n";
-        std::cout<<"Chinese input passed: own WM_CHAR to UTF-8 input, new glyph upload, preserved edit buffer and Windows IME caret position\n";
+        std::cout<<"Chinese input passed: own WM_CHAR to UTF-8 input, new glyph upload, preserved edit buffer\n";
     }
     for (auto entry:std::array<std::pair<ImGuiKey,const char*>,3>{{
         {ImGuiKey_4,"select"},{ImGuiKey_Keypad8,"moveToTop"},{ImGuiKey_2,"moveToBottom"}}}) {
@@ -3303,6 +3327,9 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         isolated.current()["method"]="classic";isolated.methodExplicit[0]=true;
         isolated.current()["stops"][0]["rgb"][0]=120;isolated.changed();
         if(isolated.current()["method"]!="classic")throw std::runtime_error("Explicit interpolation choice was overwritten by color edit");
+        const auto gradient=isolated.current();
+        isolated.mode(0);isolated.mode(1);
+        if(isolated.current()!=gradient || !isolated.methodExplicit[0])throw std::runtime_error("Gradient round-trip changed interpolation");
         isolated.methodExplicit[0]=false;isolated.current()["stops"][0]["rgb"][0]=121;isolated.changed();
         if(isolated.current()["method"]!="perceptual")throw std::runtime_error("Default gradient edit did not use perceptual method");}
     SetWindowPos(window,nullptr,0,0,int(920*scale),int(menuShapeWindowHeight*scale),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
@@ -4274,6 +4301,17 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
            testedActions.size()!=actions+1 ||
            testedActions.back()!="gradient.offer" || testedMaskEvents.size()!=updates)
             throw std::runtime_error("Current gradient must offer the dock with compact Fill/Stroke header before hover, without starting an edit");
+        const auto solidButton=shapeTipRows[2];
+        if(IsRectEmpty(&solidButton) || solidButton.bottom>shapeEditor.bounds.bottom+1)
+            throw std::runtime_error("Gradient invitation hid the solid fill control");
+        pointer((solidButton.left+solidButton.right)*.5f,(solidButton.top+solidButton.bottom)*.5f);
+        io.AddMouseButtonEvent(0,true);numberFrame(ImGuiKey_None,false);
+        io.AddMouseButtonEvent(0,false);numberFrame(ImGuiKey_None,false);numberFrame(ImGuiKey_None,false);
+        if(!shapePanelOpen || gradientOffered || gradientLaunching || shapeHoverMode!=0 ||
+           shapeEditor.current()["kind"]!="solid" || shapeEditor.current()["rgb"]!=fixture["fill"]["stops"][0]["rgb"] ||
+           shapeEditor.draft["stroke"]!=fixture["stroke"] || testedActions.size()!=actions+1)
+            throw std::runtime_error("Gradient invitation did not switch cleanly to solid");
+        std::cout<<"Gradient invitation to solid and interpolation round-trip passed\n";
         testedActions.resize(actions);
         shapeDirectGradient=false;
     }
@@ -5377,6 +5415,7 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 if(menuTools.dimensionModel.style.strokeWidth!=before)
                     throw std::runtime_error("Dimension drag undo lost the original width");
             }
+            menuTools.dimensionInspector=pass%3;
             menuTools.dimensionPerspectiveMode=pass==2;
             if(pass==2)menuTools.dimensionModel.perspective=menuTools.dimensionModel.perspectiveFrame();
             menuTools.draw(scale,{vp->Pos.x+vp->Size.x*.5f,vp->Pos.y+vp->Size.y*.5f},true,true,IM_COL32(42,42,42,255));

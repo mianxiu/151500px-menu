@@ -1369,8 +1369,8 @@ class Desktop:
         g_key = caps_key('collapseGroups')
         w_key = caps_key('selectAbove')
         s_key = caps_key('selectBelow')
-        if d_key: items.append(f'{d_key} 复制填充')
-        if c_key: items.append(f'{c_key} 复制样式')
+        if d_key: items.append(f'{d_key} 填充/文字样式')
+        if c_key: items.append(f'{c_key} 图层样式')
         if d_key and c_key: items.append(f'{d_key}+{c_key} 一起复制')
         if v_key:
             suffix = f'[{self.clipboard_mode}]' if self.clipboard_mode else ''

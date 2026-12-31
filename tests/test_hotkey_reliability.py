@@ -74,6 +74,18 @@ class HookReliabilityTests(unittest.TestCase):
         dedupe = text_plan.compute(src, {'revision': 'r1', 'draft': src, 'operation': 'dedupe-lines'})
         self.assertEqual(dedupe['value'], '第一行\r第二行\r第三行')
 
+    def test_unit_upper_product_dimensions_are_reversible_and_count_actual_changes(self):
+        source='🧴 20cmx30cmX4mm 500mlx2 20x30cm 6 x 7.5 kg ２０ｃｍ 2pxx4px 8pcs 15CM'
+        expect='🧴 20CMx30CMX4MM 500MLx2 20x30CM 6 x 7.5 KG ２０ＣＭ 2PXx4PX 8PCS 15CM'
+        args={'revision':'r','draft':source,'operation':'unit-upper'}
+        result=text_plan.compute(source,args)
+        self.assertEqual(result['value'],expect)
+        self.assertEqual(result['count'],10)
+        self.assertEqual(result['draft_origins'],list(range(text_plan.units(source)+1)))
+        self.assertEqual(text_plan.compute(source,dict(args,draft=expect))['count'],0)
+        protected='model12cm 20cmWide 12kg_2 4gbps 3 words 1\\nmm cm box20x30cm 20cmxBlue'
+        self.assertEqual(text_plan.compute(source,dict(args,draft=protected))['preview'],protected)
+
     def test_unit_upper_keeps_words_and_individual_style_offsets(self):
         src='🧴abc 20cm×3.5 mm，容量500mL，2kg 30cm² 12V 5kWh\r2\u202fml 10px'
         args={'revision':'r','draft':src,'operation':'unit-upper'}
@@ -250,7 +262,7 @@ class HookReliabilityTests(unittest.TestCase):
                 },
             }
             tip_items = desktop._shortcut_tip_items()
-            self.assertEqual(tip_items[0], 'D 复制填充')
+            self.assertEqual(tip_items[0], 'D 填充/文字样式')
             self.assertNotIn('Caps:', desktop._shortcut_tip_text())
             self.assertIn(' | ', desktop._shortcut_tip_text())
 
