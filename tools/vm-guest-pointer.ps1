@@ -56,23 +56,50 @@ public static class QaPointer {
     }
     static bool MenuOwner(int owner){return owner==menu || (gradient!=0 && owner==gradient);}
     static IntPtr main,root;
+    static Process isolatedPS;
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetPropW(IntPtr hwnd,string name);
+    // Baseline for the same Photoshop session after the product has exited.
+    // Do not accept a hidden menu or an attached input controller as offline.
+    public static void BindPhotoshopOnly(IntPtr photoshop,int psPid){
+        if(Environment.MachineName!="PS-QA-22" || !MatchHost(psPid,"Photoshop")
+            || Owner(photoshop)!=psPid || GetForegroundWindow()!=photoshop
+            || Process.GetProcessesByName("151500px-menu").Length!=0
+            || GetPropW(photoshop,"PhotoshopMenu.InputContext.Window.v1")!=IntPtr.Zero)
+            throw new Exception("Photoshop baseline is not isolated");
+        var p=Process.GetProcessById(psPid);
+        if(p.MainWindowHandle!=photoshop || !p.MainModule.FileName.StartsWith(
+            @"C:\Program Files\Adobe\Adobe Photoshop 20",StringComparison.OrdinalIgnoreCase))
+            throw new Exception("Wrong Photoshop main window");
+        isolatedPS=p;ps=psPid;main=photoshop;menu=gradient=0;root=IntPtr.Zero;
+    }
     public static void Bind(IntPtr photoshop,int psPid,IntPtr menuWindow,int menuPid){
         if(Environment.MachineName!="PS-QA-22" || !MatchHost(psPid,"Photoshop") || !MatchHost(menuPid,"151500px-menu")
             || Owner(photoshop)!=psPid || Owner(menuWindow)!=menuPid)throw new Exception("Wrong QA desktop");
-        ps=psPid;menu=menuPid;main=photoshop;root=menuWindow;
+        isolatedPS=null;ps=psPid;menu=menuPid;main=photoshop;root=menuWindow;
     }
     static bool MatchHost(int id,string name){
         var p=Process.GetProcessById(id);
         return p.SessionId==1 && p.ProcessName==name;
     }
     static void Focus(){
+        if(isolatedPS!=null){
+            if(isolatedPS.HasExited || Owner(main)!=ps || GetForegroundWindow()!=main ||
+               GetPropW(main,"PhotoshopMenu.InputContext.Window.v1")!=IntPtr.Zero)
+                throw new Exception("Lost isolated Photoshop foreground");
+            return;
+        }
         int owner=Owner(GetForegroundWindow());
         if(ps<=0 || menu<=0 || Owner(main)!=ps || Owner(root)!=menu || (owner!=ps && !MenuOwner(owner)))
             throw new Exception("Foreground or QA process changed");
     }
     public static void Key(byte code,bool down){
         if(down)Focus();
-        if(code!=9 && code!=27 && code!=70 && code!=90 && code!=32 && code!=82 && code!=20)
+        // Tool rollover tests are restricted to the verified Photoshop main
+        // window. Never send a tool shortcut to a menu or gradient editor.
+        bool tool="ABCEGIJKLMOPSTUVWY".IndexOf((char)code)>=0;
+        if(isolatedPS!=null && !tool)throw new Exception("Baseline only allows tool keys");
+        if(tool && down && GetForegroundWindow()!=main)throw new Exception("Lost Photoshop focus");
+        if(!tool && code!=9 && code!=27 && code!=70 && code!=90 && code!=32 && code!=82 && code!=20)
             throw new Exception("Not an acceptance key");
         keybd_event(code,(byte)MapVirtualKey(code,0),down?0u:2u,UIntPtr.Zero);
     }
@@ -122,6 +149,7 @@ public static class QaPointer {
     public static void Move(int x,int y,bool canvas){
         Focus();
         var point=new Point(x,y);var owner=Owner(WindowFromPoint(point));
+        if(isolatedPS!=null && (!canvas || owner!=ps))throw new Exception("Expected Photoshop canvas");
         if(!MenuOwner(owner) && (!canvas || owner!=ps))throw new Exception("Unexpected pointer target: "+owner);
         if(!SetCursorPos(x,y))throw new Exception("Pointer unavailable");
     }

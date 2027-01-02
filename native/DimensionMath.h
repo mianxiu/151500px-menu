@@ -98,7 +98,16 @@ inline Projection parseProjection(const std::string& s) {
     return Projection::OrthoAxes;
 }
 
-inline const char* unitLabel(Unit u) {
+inline const char* unitLabel(Unit u, bool uppercase = false) {
+    if (uppercase) {
+        switch (u) {
+        case Unit::mm: return "MM";
+        case Unit::cm: return "CM";
+        case Unit::m: return "M";
+        case Unit::px: return "PX";
+        case Unit::inch: return "IN";
+        }
+    }
     switch (u) {
     case Unit::mm: return "mm";
     case Unit::cm: return "cm";
@@ -176,6 +185,7 @@ struct Style {
     bool textHorizontal = false;
     TextOrientation textOrientation = TextOrientation::FaceAligned;
     bool textBreakLine = true;
+    bool uppercaseUnits = false;
     bool axisColorCoding = false;
     bool placeInSizeGroup = true;
     bool autoLockGroup = true;
@@ -196,7 +206,9 @@ struct Item {
     Vec2 customExtDir{0.0, -1.0};
     std::string customLabel;
     std::optional<LabelFit> labelFit; // unset follows group
-    double ellipseRatio = 0; // Perpendicular radius / measured radius. Zero for ordinary dimensions.
+    double ellipseRatio = 0; // Second / first semi-axis. Zero for ordinary dimensions.
+    double ellipseAngle = 0; // Parameter of the measured ray in the guide's original axes.
+    double ellipseTrueRadius = 0; // Major semi-axis in doc px when measuring a perspective ellipse plane.
 };
 
 // An ellipse is a construction aid. Only its measured segment is rendered in
@@ -205,8 +217,18 @@ struct EllipseGuide {
     Vec2 center{}, radius{1,0};
     double depth = 1;
 
+    double majorRadius() const { return std::max(radius.length(), depth); }
     Vec2 crossRadius() const { return radius.normalized().perp() * depth; }
     Vec2 point(double t) const { return center + radius * std::cos(t) + crossRadius() * std::sin(t); }
+    Vec2 rayVector(double t) const { return radius * std::cos(t) + crossRadius() * std::sin(t); }
+    Vec2 tangentVector(double t) const { return radius * (-std::sin(t)) + crossRadius() * std::cos(t); }
+    double angleForPoint(Vec2 p) const {
+        const auto d = p - center;
+        const auto unit = radius.normalized();
+        const double u = d.dot(unit) / std::max(1.0, radius.length());
+        const double v = d.dot(unit.perp()) / std::max(1.0, depth);
+        return std::atan2(v, u);
+    }
     bool contains(Vec2 p) const {
         const auto d = p - center, unit = radius.normalized();
         return std::hypot(d.dot(unit) / std::max(1.0, radius.length()),
@@ -221,15 +243,28 @@ struct EllipseGuide {
     }
     static EllipseGuide fromItem(const Item& item) {
         const auto c = item.measureKind == 2 ? item.p1 : (item.p1 + item.p2) * .5;
-        return {c, item.p2-c, (item.p2-c).length() * item.ellipseRatio};
+        const Vec2 ray = item.p2-c;
+        const double x = std::cos(item.ellipseAngle), y = item.ellipseRatio * std::sin(item.ellipseAngle);
+        const Vec2 first = (ray*x - ray.perp()*y) * (1.0 / std::max(1e-12, x*x + y*y));
+        return {c, first, first.length() * item.ellipseRatio};
     }
-    void measure(Item& item, int kind) const {
+    void measure(Item& item, int kind, double theta = 0.0, bool trueCircle = false) const {
         item.rigId = 0;
         item.axis = item.extAxis = 3;
         item.measureKind = kind;
-        item.p1 = kind == 2 ? center : center - radius;
-        item.p2 = center + radius;
+        const Vec2 ray = std::abs(theta) < 1e-9 ? radius : rayVector(theta);
+        item.p1 = kind == 2 ? center : center - ray;
+        item.p2 = center + ray;
+        if (std::abs(theta) < 1e-9) {
+            item.customExt = false;
+        } else {
+            const Vec2 conj = tangentVector(theta);
+            item.customExt = true;
+            item.customExtDir = conj.normalized(ray.normalized().perp());
+        }
         item.ellipseRatio = depth / std::max(1.0, radius.length());
+        item.ellipseAngle = theta;
+        item.ellipseTrueRadius = trueCircle ? majorRadius() : 0.0;
     }
 };
 
@@ -771,11 +806,11 @@ struct Rig {
         return (p2 - p1).length() / pxPerUnit(axis);
     }
 
-    std::string formatLength(double value, int measureKind = 0) const {
+    std::string formatLength(double value, int measureKind = 0, bool uppercase = false) const {
         char buf[80];
         const int d = std::clamp(decimals, 0, 2);
         const char* prefix = measureKind == 1 ? "Ø " : measureKind == 2 ? "R " : "";
-        std::snprintf(buf, sizeof(buf), "%s%.*f %s", prefix, d, value, unitLabel(unit));
+        std::snprintf(buf, sizeof(buf), "%s%.*f %s", prefix, d, value, unitLabel(unit, uppercase));
         return buf;
     }
 
@@ -901,7 +936,7 @@ inline bool parseBarePositiveNumber(const std::string& raw, double& out) {
     return true;
 }
 
-inline std::string formatCustomLabel(const Rig& rig, const std::string& raw, int measureKind) {
+inline std::string formatCustomLabel(const Rig& rig, const std::string& raw, int measureKind, bool uppercase = false) {
     size_t a = 0, b = raw.size();
     while (a < b && (raw[a] == ' ' || raw[a] == '\t')) ++a;
     while (b > a && (raw[b - 1] == ' ' || raw[b - 1] == '\t')) --b;
@@ -911,21 +946,41 @@ inline std::string formatCustomLabel(const Rig& rig, const std::string& raw, int
     if (parseBarePositiveNumber(trimmed, num)) {
         const char* prefix = measureKind == int(MeasureKind::Diameter) ? "Ø " :
                              measureKind == int(MeasureKind::Radius) ? "R " : "";
-        return std::string(prefix) + trimmed + " " + unitLabel(rig.unit);
+        return std::string(prefix) + trimmed + " " + unitLabel(rig.unit, uppercase);
     }
-    return trimmed;
+    if (!uppercase) return trimmed;
+    // Only change complete dimension unit tokens after numbers. Keep the source
+    // label untouched so toggling off restores the exact spelling and spacing.
+    std::string label = trimmed;
+    for (size_t i = 1; i < label.size(); ++i) {
+        if (label[i-1] < '0' || label[i-1] > '9') continue;
+        size_t start = i;
+        while (start < label.size() && (label[start] == ' ' || label[start] == '\t')) ++start;
+        size_t end = start;
+        while (end < label.size() && ((label[end] >= 'a' && label[end] <= 'z') ||
+               (label[end] >= 'A' && label[end] <= 'Z'))) ++end;
+        if (end == start || end-start > 2) continue;
+        std::string token = label.substr(start, end-start);
+        for (auto& c : token) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
+        const auto unit = parseUnit(token);
+        if (token == unitLabel(unit)) label.replace(start, end-start, unitLabel(unit, true));
+    }
+    return label;
 }
 
 inline ComputedDimension computeGeometry(const Rig& rig, const Item& item, const Style& style) {
     ComputedDimension out{};
     const bool useRig = item.rigId != 0;
+    const double directPxLen = (!useRig && item.ellipseTrueRadius > 0.0 && (item.measureKind == 1 || item.measureKind == 2))
+        ? item.ellipseTrueRadius * (item.measureKind == 1 ? 2.0 : 1.0)
+        : (item.p2 - item.p1).length();
     out.measuredValue = useRig
         ? rig.measure(item.p1, item.p2, item.axis, item.extAxis)
-        : (rig.unit == Unit::px ? (item.p2 - item.p1).length()
-                                : (item.p2 - item.p1).length() / std::max(1e-6, rig.pxPerUnit(0)));
-    const std::string formattedCustom = formatCustomLabel(rig, item.customLabel, item.measureKind);
+        : (rig.unit == Unit::px ? directPxLen
+                                : directPxLen / std::max(1e-6, rig.pxPerUnit(0)));
+    const std::string formattedCustom = formatCustomLabel(rig, item.customLabel, item.measureKind, style.uppercaseUnits);
     out.displayText = formattedCustom.empty()
-        ? rig.formatLength(out.measuredValue, item.measureKind)
+        ? rig.formatLength(out.measuredValue, item.measureKind, style.uppercaseUnits)
         : formattedCustom;
     out.planeLabel = describeFacePlane(rig, item);
     out.effectiveColor = style.lineInk(useRig ? item.axis : 3,item.measureKind);
@@ -1735,6 +1790,8 @@ struct DocumentModel {
             });
             if (it.labelFit) jItems.back()["label_fit"] = it.labelFit->json();
             if (it.ellipseRatio > 0) jItems.back()["ellipse_ratio"] = it.ellipseRatio;
+            if (it.ellipseRatio > 0 && it.ellipseAngle != 0) jItems.back()["ellipse_angle"] = it.ellipseAngle;
+            if (it.ellipseTrueRadius > 0) jItems.back()["ellipse_true_radius"] = it.ellipseTrueRadius;
         }
         Json out{
             {"schema", 2},
@@ -1757,6 +1814,7 @@ struct DocumentModel {
                 {"text_horizontal", style.textOrientation == TextOrientation::Horizontal},
                 {"text_orientation", int(style.textOrientation)},
                 {"text_break_line", style.textBreakLine},
+                {"uppercase_units", style.uppercaseUnits},
                 {"label_fit", style.labelFit.json()},
                 {"axis_color_coding", style.axisColorCoding},
                 {"place_in_size_group", style.placeInSizeGroup},
@@ -1881,6 +1939,7 @@ struct DocumentModel {
                     ? TextOrientation::Horizontal : TextOrientation::FaceAligned;
             }
             nextStyle.textBreakLine = s.value("text_break_line", true);
+            nextStyle.uppercaseUnits = s.value("uppercase_units", false);
             if (s.contains("label_fit") && !LabelFit::read(s["label_fit"], nextStyle.labelFit)) return false;
             nextStyle.axisColorCoding = s.value("axis_color_coding", false);
             nextStyle.placeInSizeGroup = s.value("place_in_size_group", true);
@@ -1910,8 +1969,14 @@ struct DocumentModel {
                 it.offset = row.value("offset", 48.0);
                 it.measureKind = std::clamp(row.value("measure_kind", 0), 0, 2);
                 if (!it.rigId && it.measureKind && row.contains("ellipse_ratio")) {
+                    it.ellipseAngle = row.value("ellipse_angle", 0.);
+                    if (!std::isfinite(it.ellipseAngle)) return false;
                     it.ellipseRatio = row.value("ellipse_ratio", 0.);
                     if (!std::isfinite(it.ellipseRatio) || it.ellipseRatio <= 0 || it.ellipseRatio > 200000.) return false;
+                }
+                if (!it.rigId && it.measureKind && row.contains("ellipse_true_radius")) {
+                    it.ellipseTrueRadius = row.value("ellipse_true_radius", 0.);
+                    if (!std::isfinite(it.ellipseTrueRadius) || it.ellipseTrueRadius < 0 || it.ellipseTrueRadius > 200000.) it.ellipseTrueRadius = 0.;
                 }
                 it.customExt = row.value("custom_ext", false);
                 if (row.contains("custom_ext_dir")) readPt(row["custom_ext_dir"], it.customExtDir);

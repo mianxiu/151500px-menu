@@ -12,6 +12,20 @@ TABLE_PRESETS={
     '浅灰斑马纹': {'header':True,'header_fill':[227,233,243],'header_bold':True,'fill':[255,255,255],
                 'alternate_fill':[245,247,250],'border_style':'horizontal','border_color':[205,211,222]},
     '极简无框标签': {'mode':'tags','fill':[233,238,246],'radius':16,'padding':9,'tag_border':False},
+    '流式胶囊标签': {'mode':'flow-tags','pill':True,'flow_wrap':True,'flow_align':'left',
+                'gap_x':10,'gap_y':10,'padding_sides':[7,16,7,16],
+                'fill':[232,240,254],'text_color':[30,78,176],'tag_border':False},
+    '描边徽章标签': {'mode':'flow-tags','pill':True,'flow_wrap':True,'flow_align':'left',
+                'gap_x':8,'gap_y':8,'padding_sides':[6,14,6,14],
+                'border_color':[58,108,212],'border_width':1.5,'text_color':[34,82,176],'tag_border':True},
+    '深色高亮标签': {'mode':'flow-tags','radius':6,'flow_wrap':True,'flow_align':'left',
+                'gap_x':8,'gap_y':8,'padding_sides':[6,12,6,12],
+                'fill':[32,36,46],'text_color':[245,247,252],'tag_border':False},
+    '规格键值卡片': {'mode':'grid','first_column_header':True,'first_column_bold':True,
+                'first_column_fill':[242,245,250],'fill':[255,255,255],
+                'border_style':'horizontal','border_color':[220,225,234],'radius':8,'padding':10},
+    '卡片宫格矩阵': {'mode':'tags','fill':[248,249,252],'border_color':[214,220,232],'border_width':1,
+                'radius':10,'margin':6,'padding':12,'tag_border':True},
 }
 
 
@@ -115,8 +129,8 @@ def edit_style(path, name, *, rename_to=None):
 
 def _table_preset_style(value):
     from .text_object import table_style
-    if not isinstance(value,dict) or {'weights','alignments','row_weights','cell_fills'} & value.keys():
-        raise ValueError('表格预设只保存外观样式，不包含行高、列宽、列对齐或单元格底色')
+    if not isinstance(value,dict) or {'weights','alignments','row_weights','cell_fills','cell_text_colors','cell_border_colors','cell_bolds','merges'} & value.keys():
+        raise ValueError('表格预设只保存外观样式，不包含行高、列宽、列对齐、合并或单格样式')
     return table_style(value,0)
 
 

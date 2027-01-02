@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <random>
 
 static HWND childEdit=nullptr;
 static HIMC childContext=nullptr;
@@ -539,6 +540,330 @@ int main(int argc,char** argv) {
                     toolOverlap.filter(m);
                     return m;
                 };
+                auto nextTap=[&](WPARAM key){
+                    MSG tap{};
+                    while(PeekMessageW(&tap,control,toolTapWake,toolTapWake,PM_REMOVE)){
+                        if(tap.message==toolTapWake)continue; // invalidated by a physical release
+                        return tap.message==WM_KEYUP && tap.wParam==key && tap.hwnd==policyCanvas &&
+                               (tap.lParam&0xc0000000u)==0xc0000000u;
+                    }
+                    return false;
+                };
+                const std::string tools="ABCEGIJKLMOPSTUVWY";
+                for(const auto initial:tools)for(const auto second:tools){
+                    if(initial==second || initial=='W' || second=='W')continue;
+                    toolOverlap.clear();
+                    check(toolMessage(WM_KEYDOWN,initial).wParam==WPARAM(initial) && nextTap(initial),"Missing primary tap");
+                    check(!toolMessage(WM_KEYDOWN,initial,1LL<<30).message,"Repeat reselected primary tool");
+                    check(toolMessage(WM_KEYDOWN,second).wParam==WPARAM(second) && nextTap(second),"Delayed follow-up tool");
+                    check(!toolMessage(WM_KEYUP,initial).message && !toolMessage(WM_KEYUP,second).message,
+                          "Late physical releases reached Photoshop twice");
+                }
+                toolOverlap.clear();
+                toolMessage(WM_KEYDOWN,'T');
+                check(toolMessage(WM_KEYUP,'T').wParam=='T' && !nextTap('T'),"Early release duplicated");
+                check(toolMessage(WM_KEYDOWN,'B').wParam=='B' && nextTap('B'),"Non-overlap after T was spring-loaded");
+                toolMessage(WM_KEYUP,'B');
+                for(const auto key:tools){
+                    if(key=='W')continue;
+                    toolOverlap.clear();
+                    check(toolMessage(WM_KEYDOWN,key).wParam==WPARAM(key) && nextTap(key),"Standalone tool tap missing");
+                    check(!toolMessage(WM_KEYDOWN,key,1LL<<30).message && !toolMessage(WM_KEYUP,key).message,
+                          "Standalone repeat or physical release leaked");
+                }
+                for(int key:{'Z','H','R','D','X','Q',' '}){
+                    toolOverlap.clear();
+                    check(toolMessage(WM_KEYDOWN,key).wParam==WPARAM(key) && !nextTap(key) &&
+                          toolMessage(WM_KEYUP,key).wParam==WPARAM(key),"Unrelated long press changed");
+                }
+                for(int vk:{VK_SHIFT,VK_CONTROL,VK_MENU,VK_LWIN,VK_RWIN,VK_CAPITAL,VK_SPACE}){
+                    std::copy(saved,saved+256,modified);modified[vk]=0x80;
+                    check(SetKeyboardState(modified)!=0,"Tool modifier fixture");
+                    for(const auto key:tools){
+                        toolOverlap.clear();
+                        check(toolMessage(WM_KEYDOWN,key).wParam==WPARAM(key) && !nextTap(key) &&
+                              toolMessage(WM_KEYUP,key).wParam==WPARAM(key),"Modified tool became a tap");
+                    }
+                }
+                check(SetKeyboardState(saved)!=0,"Tool modifier restore");
+                MSG selection{};
+                for(const auto previous:tools){
+                    toolOverlap.clear();
+                    if(previous!='W'){
+                        toolMessage(WM_KEYDOWN,previous);
+                        check(nextTap(previous) && !toolMessage(WM_KEYUP,previous).message,"Prior release duplicated");
+                    }
+                    check(!toolMessage(WM_KEYDOWN,'W').message && toolOverlap.waitingSelection,"W prematurely delivered");
+                    check(!toolMessage(WM_KEYDOWN,'W',1LL<<30).message,"W repeat leaked");
+                    check(!toolMessage(WM_KEYUP,'W').message && toolOverlap.waitingSelection,"Quick W released early");
+                    toolOverlap.at(0).down.time-=ToolOverlap::selectionDebounce;
+                    toolOverlap.selectionReady();
+                    if(previous!='W'){
+                        check(toolOverlap.waitingSelection,"W ignored previous tool transition");
+                        toolOverlap.lastToolTick-=ToolOverlap::selectionGap;
+                        toolOverlap.selectionReady();
+                    }
+                    for(UINT kind:{WM_KEYDOWN,WM_KEYUP})
+                        check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                              selection.message==kind && selection.wParam=='W',"Queued W pair was lost");
+                }
+                auto selectW=[&](){
+                    toolOverlap.clear();
+                    check(!toolMessage(WM_KEYDOWN,'W').message,"W wait missing");
+                    toolOverlap.at(0).down.time-=ToolOverlap::selectionDebounce;
+                    toolOverlap.selectionReady();
+                    check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                          selection.message==WM_KEYDOWN && selection.wParam=='W' && nextTap('W'),"W fixture");
+                    check(!toolMessage(WM_KEYUP,'W').message,"W fixture release");
+                };
+                for(const auto middle:tools)for(bool earlyUp:{false,true}){
+                    if(middle=='W')continue;
+                    selectW();
+                    check(!toolMessage(WM_KEYDOWN,middle).message && toolOverlap.waitingSelection,"Premature tool after W");
+                    if(earlyUp)check(!toolMessage(WM_KEYUP,middle).message,"Intermediate release leaked");
+                    check(!toolMessage(WM_KEYDOWN,'W').message && toolOverlap.waitingSelection,"Return to W missed");
+                    if(!earlyUp)check(!toolMessage(WM_KEYUP,middle).message,"Superseded Intermediate release leaked");
+                    check(!toolMessage(WM_KEYUP,'W').message,"W up leaked");
+                    toolOverlap.at(0).down.time-=ToolOverlap::selectionDebounce;
+                    toolOverlap.lastToolTick-=ToolOverlap::selectionGap;
+                    toolOverlap.selectionReady();
+                    for(UINT kind:{WM_KEYDOWN,WM_KEYUP})
+                        check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                              selection.message==kind && selection.wParam=='W',"Intermediate tool reached PS");
+                    check(!PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE),"Stale intermediate");
+                    selectW();
+                    toolMessage(WM_KEYDOWN,middle);
+                    if(earlyUp)toolMessage(WM_KEYUP,middle);
+                    toolOverlap.at(0).down.time-=500;
+                    toolOverlap.selectionReady();
+                    check(toolOverlap.waitingSelection,"Busy queue skipped coalescing");
+                    toolOverlap.at(0).received-=ToolOverlap::departureLimit;
+                    toolOverlap.selectionReady();
+                    check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                          selection.message==WM_KEYDOWN && selection.wParam==WPARAM(middle),"Direct tool lost after W");
+                    if(earlyUp)check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                          selection.message==WM_KEYUP && selection.wParam==WPARAM(middle),"Tool pair lost");
+                    else check(nextTap(middle) && !toolMessage(WM_KEYUP,middle).message,"Held tool released twice");
+                }
+                selectW();
+                toolMessage(WM_KEYDOWN,'V');
+                MSG move{policyCanvas,WM_MOUSEMOVE,0,0,GetTickCount(),{5,5}};
+                toolOverlap.filter(move);
+                check(move.message==WM_MOUSEMOVE && PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                      selection.message==WM_KEYDOWN && selection.wParam=='V' && nextTap('V'),"Pointer movement delayed V");
+                toolMessage(WM_KEYUP,'V');
+                selectW();
+                toolMessage(WM_KEYDOWN,'L');
+                SetFocus(edit);
+                toolOverlap.selectionReady();
+                check(!PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE),"L crossed into input");
+                SetFocus(policyCanvas);
+                selectW();
+                toolOverlap.lastToolTick-=ToolOverlap::returnWindow;
+                check(toolMessage(WM_KEYDOWN,'L').wParam=='L' && nextTap('L'),"Idle L delayed");
+                toolMessage(WM_KEYUP,'L');
+                selectW();
+                toolOverlap.breakSequence();
+                check(toolMessage(WM_KEYDOWN,'L').wParam=='L' && nextTap('L'),"Gesture retained previous W");
+                toolMessage(WM_KEYUP,'L');
+                for(bool physical:{true,false}){
+                    toolOverlap.clear();
+                    toolMessage(WM_KEYDOWN,'L');
+                    check(nextTap('L') && !toolMessage(WM_KEYUP,'L').message,"L release leaked");
+                    toolMessage(WM_KEYDOWN,'W');
+                    toolOverlap.lastToolTick-=395;
+                    toolOverlap.at(0).down.time-=320;
+                    toolOverlap.selectionReady();
+                    check(toolOverlap.waitingSelection,"Held W delivered before physical release");
+                    if(physical)check(!toolMessage(WM_KEYUP,'W').message,"W up leaked");
+                    else {
+                        toolOverlap.at(0).down.time-=ToolOverlap::selectionHoldLimit-320;
+                        toolOverlap.selectionReady();
+                    }
+                    check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                          selection.message==WM_KEYDOWN && selection.wParam=='W',"Delayed W down lost");
+                    if(physical)check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                          selection.message==WM_KEYUP && selection.wParam=='W',"Delayed W up lost");
+                    else check(nextTap('W') && !toolMessage(WM_KEYUP,'W').message,"Held W did not finish once");
+                }
+                for(int scenario=0;scenario<4;++scenario){
+                    toolOverlap.clear();toolMessage(WM_KEYDOWN,'W');
+                    if(scenario==0)SetFocus(edit);
+                    else if(scenario==1)toolOverlap.at(0).down.time-=ToolOverlap::selectionDebounce;
+                    else {
+                        if(scenario==3)check(!toolMessage(WM_KEYUP,'W').message,"W up leaked");
+                        check(toolMessage(WM_KEYDOWN,'C').wParam=='C' && nextTap('C'),"Following C delayed");
+                        if(scenario==2)check(!toolMessage(WM_KEYUP,'W').message,"Superseded W released");
+                        check(!toolMessage(WM_KEYUP,'C').message,"C released twice");
+                    }
+                    toolOverlap.selectionReady();
+                    if(scenario!=1){
+                        check(!PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE),"Stale W replayed");
+                        if(scenario==0)SetFocus(policyCanvas);
+                    }else{
+                        check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                              selection.message==WM_KEYDOWN && selection.wParam=='W' && nextTap('W'),"Held W lost");
+                        check(!toolMessage(WM_KEYUP,'W').message,"W released twice");
+                    }
+                }
+                toolOverlap.clear();
+                toolMessage(WM_KEYDOWN,'T');
+                SetFocus(edit);
+                check(!nextTap('T'),"Tap release crossed into text input");
+                SetFocus(policyCanvas);
+                // Reproduce a busy PS queue between a delayed down and its
+                // paired release, including a stall past the stale-down limit.
+                for(DWORD stall:{320u,1373u,2500u}){
+                    toolOverlap.clear();
+                    toolMessage(WM_KEYDOWN,'W');
+                    toolMessage(WM_KEYUP,'W');
+                    toolOverlap.at(0).down.time-=500;
+                    toolOverlap.selectionReady();
+                    check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                          selection.message==WM_KEYDOWN && selection.wParam=='W',"Busy W down");
+                    const auto issued=selection.time-stall;
+                    toolOverlap.at(0).down.time=issued;
+                    check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                          selection.message==WM_KEYUP && selection.wParam=='W' && selection.time==issued,
+                          "Busy W release extended a tap or expired");
+                }
+                toolOverlap.clear();
+                std::copy(saved,saved+256,modified);modified['A']=0x80;
+                check(SetKeyboardState(modified)!=0,"A G E W fixture");
+                auto scan=[&](int key){return LPARAM(1u|(MapVirtualKeyW(key,MAPVK_VK_TO_VSC)<<16));};
+                for(int key:{'A','G','E','W'})
+                    check(!toolMessage(WM_KEYDOWN,key,scan(key)).message && toolOverlap.waitingSelection,"Burst tool leaked");
+                for(int key:{'W','E','G','A'})
+                    check(!toolMessage(WM_KEYUP,key).message,"Reverse release leaked");
+                toolOverlap.at(0).received-=500;
+                toolOverlap.selectionReady();
+                for(UINT kind:{WM_KEYDOWN,WM_KEYUP})
+                    check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                          selection.message==kind && selection.wParam=='W',"Fast rollover lost its last key");
+                check(!toolOverlap.finishedMask && !toolOverlap.count && SetKeyboardState(saved),"Burst cleanup");
+                for(const auto key:tools){
+                    toolOverlap.clear();
+                    check(!toolMessage(WM_KEYDOWN,key,scan(key)).message && toolOverlap.waitingSelection,"Initial press escaped");
+                    check(!toolMessage(WM_KEYUP,key,scan(key)|0xc0000000u).message,"Physical tap leaked");
+                    toolOverlap.at(0).down.time-=300;
+                    toolOverlap.at(0).received-=300;
+                    toolOverlap.selectionReady();
+                    for(UINT kind:{WM_KEYDOWN,WM_KEYUP})
+                        check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                              selection.message==kind && selection.wParam==WPARAM(key),"Single physical tap lost");
+                }
+                // Real rapid rolls with intervening key-ups. A repeated
+                // down of an older held key must not win the selection.
+                for(const std::string sequence:{"MUMuPWPpwm","LJLBbAlSJsWwja","JjYAAaVYEySEves"}){
+                    toolOverlap.clear();
+                    unsigned held=0;
+                    int winner=0;
+                    for(char ch:sequence){
+                        const bool press=ch<='Z';
+                        const int key=press?ch:ch-'a'+'A';
+                        const auto bit=ToolOverlap::keyBit(key);
+                        const bool repeated=press && (held&bit);
+                        if(press && !repeated)winner=key;
+                        const auto flags=press?(repeated?0x40000000u:0u):0xc0000000u;
+                        held=press?(held|bit):(held&~bit);
+                        check(!toolMessage(press?WM_KEYDOWN:WM_KEYUP,key,scan(key)|flags).message,
+                              "Early release exposed an intermediate shortcut");
+                        if(repeated && key=='Y' && winner=='V'){
+                            // On the 311-layer PSD an older Y repeated as
+                            // the V -> E gap stretched to 97 ms. Exercise
+                            // the timer tick inside that gap deterministically.
+                            auto& v=toolOverlap.at(0);
+                            v.received=GetTickCount()-97;
+                            const auto received=v.received;
+                            check(!toolMessage(WM_KEYDOWN,'Y',scan('Y')|0x40000000u).message &&
+                                  v.received==received,"Repeat reset the physical deadline");
+                            toolOverlap.selectionReady();
+                            check(toolOverlap.waitingSelection && v.down.wParam=='V',
+                                  "Intermediate V escaped on the timer tick");
+                            v.received-=ToolOverlap::selectionDebounce;
+                            check(!toolOverlap.selectionDelay(v),"Older repeat stalled a real V");
+                        }
+                    }
+                    check(!held && toolOverlap.waitingSelection && toolOverlap.count==1,"Missing rolled tool");
+                    toolOverlap.at(0).received-=500;
+                    toolOverlap.selectionReady();
+                    for(UINT kind:{WM_KEYDOWN,WM_KEYUP})
+                        check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                              selection.message==kind && selection.wParam==WPARAM(winner),"Wrong final tool pair");
+                    check(!toolOverlap.finishedMask && !toolOverlap.count && !toolOverlap.heldMask,
+                          "Tool still held after interleaved rollover");
+                }
+                // W followed by a five-key rollover. No timer or queue
+                // turn between the physical edges, even on a busy PS thread.
+                for(bool reverse:{true,false}){
+                    selectW();
+                    for(int key:{'C','J','U','Y','G'})
+                        check(!toolMessage(WM_KEYDOWN,key,scan(key)).message,"Rollover leaked intermediate tool");
+                    auto release=[&](int k){return toolMessage(WM_KEYUP,k,scan(k)|0xc0000000u);};
+                    if(!reverse)for(int key:{'C','J','U','Y'})
+                        check(!release(key).message,"Earlier release leaked");
+                    MSG down=release('G');
+                    check(down.message==WM_KEYDOWN && down.wParam=='G' && down.hwnd==policyCanvas &&
+                          !toolOverlap.waitingSelection,"G still waiting for timer after rollover");
+                    if(reverse)for(int key:{'Y','U','J','C'})
+                        check(!release(key).message,"Earlier reverse release leaked");
+                    toolOverlap.selectionReady();
+                    check(PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE) &&
+                          selection.message==WM_KEYUP && selection.wParam=='G' && selection.time==down.time,
+                          "Rollover lost matched G release");
+                    check(!toolOverlap.finishedMask && !toolOverlap.count && !toolOverlap.heldMask &&
+                          !PeekMessageW(&selection,control,toolWake,toolWake,PM_REMOVE),"Extra rollover message");
+                }
+                // Mix physical edges, repeats, out-of-order releases and
+                // private wakes. The seed and case number reproduce failures.
+                std::mt19937 randomKeys(151500882u);
+                for(unsigned trial=0;trial<1000;++trial){
+                    toolOverlap.clear();
+                    WPARAM active=0,last=0,expected=0;
+                    const auto verify=[&](bool valid){
+                        if(!valid)throw std::runtime_error("Tool sequence 151500882 case "+std::to_string(trial));
+                    };
+                    const auto accept=[&](const MSG& event){
+                        if(event.message==WM_KEYDOWN){
+                            verify(!active && !(event.lParam&0x40000000u));
+                            active=last=event.wParam;
+                        }else if(event.message==WM_KEYUP){
+                            verify(active && active==event.wParam);
+                            active=0;
+                        }
+                    };
+                    const auto drain=[&](unsigned turns){
+                        while(turns--){
+                            if(toolOverlap.waitingSelection){
+                                toolOverlap.at(0).down.time-=500;
+                                toolOverlap.at(0).received-=500;
+                                toolOverlap.lastToolTick-=500;
+                                toolOverlap.selectionReady();
+                            }
+                            MSG wake{};
+                            if(!PeekMessageW(&wake,control,toolWake,toolTapWake,PM_REMOVE))break;
+                            accept(wake);
+                        }
+                    };
+                    auto order=tools;
+                    const unsigned n=2+randomKeys()%9;
+                    for(unsigned i=0;i<n;++i){
+                        std::swap(order[i],order[i+randomKeys()%(order.size()-i)]);
+                        expected=order[i];
+                        accept(toolMessage(WM_KEYDOWN,expected,trial%2?scan(int(expected)):1));
+                        if(randomKeys()%2)accept(toolMessage(WM_KEYDOWN,order[randomKeys()%(i+1)],1LL<<30));
+                        drain(randomKeys()%3);
+                    }
+                    for(unsigned i=n;i;--i){
+                        std::swap(order[i-1],order[randomKeys()%i]);
+                        accept(toolMessage(WM_KEYUP,order[i-1]));
+                        drain(randomKeys()%3);
+                    }
+                    drain(64);
+                    verify(!active && last==expected && !toolOverlap.first && !toolOverlap.count &&
+                           !toolOverlap.tap && !toolOverlap.wake && !toolOverlap.finishedMask && !toolOverlap.heldMask);
+                }
+                std::puts("1000 randomized tool key sequences passed (seed 151500882)");
                 auto overlap=[&](){
                     toolOverlap.clear();
                     std::copy(saved,saved+256,modified);modified['A']=0x80;

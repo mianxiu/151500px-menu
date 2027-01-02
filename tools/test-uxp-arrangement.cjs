@@ -95,9 +95,15 @@ function host(fault=''){
     }
     const src=lookup(row._id);
     if(op._obj==='get'){
+      if(!src.rgb)return [{layerID:src.id,group:src.kind==='group',hasVectorMask:false}];
       const [red,grain,blue]=src.rgb;
       return [{layerID:src.id,hasVectorMask:true,adjustment:[{_obj:'solidColorLayer',
         color:{_obj:'RGBColor',red,grain,blue}}]}];
+    }
+    if(op._obj==='delete' && row._ref==='layer'){
+      const idx=doc.layers.findIndex(l=>l.id===row._id);
+      if(idx>=0)doc.layers.splice(idx,1);
+      return [{}];
     }
     if(op._obj==='select'){doc.activeLayers=[src];return [{}];}
     assert.notEqual(cur.id,1);
@@ -213,5 +219,32 @@ function host(fault=''){
     }
     assert.deepEqual(h.original.rgb,[255,0,0]);
   }
-  console.log('PASS arrangement: 1..128, two-sample repeats, vector paths, XMP, identity, stale plan, rollback and lost exits');
+  // Ordinary Layer Group (without arr:source XMP) can be array-copied as a source, and replace_group updates an existing array group
+  {
+    const h=host();
+    h.original.kind='group';h.original.rgb=null;h.original.layers=[];
+    const inspected=await h.tool.inspect();
+    assert.equal(inspected.saved,null);
+    assert.equal(inspected.edit_group_id,undefined);
+    assert.equal(inspected.layers.length,1);
+    assert.equal(inspected.layers[0].id,h.original.id);
+    assert.equal(inspected.layers[0].rgb,null);
+    const items=[{source:h.original.id,x:60,y:25,width:20,height:30,opacity:100,angle:0,rgb:null}];
+    const created=await h.tool.apply({expires_at_ms:Date.now()+10000,target:inspected.target,
+      arrangement:{revision:inspected.revision,params:{mode:'line',count:1,step:[40,0]},items}});
+    assert.equal(created.count,1);
+    const oldGroupId=created.group_id;
+    const reopened=await h.tool.inspect();
+    assert.equal(reopened.edit_group_id,oldGroupId);
+    assert.equal(reopened.layers[0].id,h.original.id);
+    const items2=[{source:h.original.id,x:80,y:25,width:20,height:30,opacity:100,angle:0,rgb:null},
+                  {source:h.original.id,x:140,y:25,width:20,height:30,opacity:100,angle:0,rgb:null}];
+    const replaced=await h.tool.apply({expires_at_ms:Date.now()+10000,target:reopened.target,
+      arrangement:{revision:reopened.revision,replace_group:true,params:{mode:'line',count:2,step:[60,0]},items:items2}});
+    assert.equal(replaced.count,2);
+    assert.notEqual(replaced.group_id,oldGroupId);
+    assert.ok(!h.doc.layers.some(l=>l.id===oldGroupId),'old arrangement group must be deleted on replace_group');
+    assert.ok(h.doc.layers.some(l=>l.id===h.original.id),'original source group must remain intact');
+  }
+  console.log('PASS arrangement: 1..128, group sources, replace_group, two-sample repeats, vector paths, XMP, identity, stale plan, rollback and lost exits');
 })().catch(e=>{console.error(e);process.exitCode=1;});

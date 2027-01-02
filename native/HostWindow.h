@@ -595,9 +595,26 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(IsRectEmpty(&r))return 0;
         return MAKELRESULT(lp?r.right:r.left,lp?r.bottom:r.top);
     }
-    if(menuToolsVisible() && menuTools.standaloneDimension &&
-       (msg==WM_CANCELMODE || msg==WM_KILLFOCUS || (msg==WM_CAPTURECHANGED && lp)))
-        menuTools.cancelDimensionNavigation();
+    if(menuToolsVisible() && menuTools.standaloneDimension){
+        const bool lost=msg==WM_CANCELMODE || msg==WM_KILLFOCUS ||
+            (msg==WM_ACTIVATEAPP && !wp) || (msg==WM_CAPTURECHANGED && lp);
+        if(lost){
+            menuTools.interruptDimensionGesture();
+            if(msg!=WM_CAPTURECHANGED && GetCapture()==hwnd)ReleaseCapture();
+        }
+        // Activation can arrive as a sent message during an idle wait.
+        // Queue one real wake to render the transition even without a mouse move.
+        if(msg==WM_ACTIVATEAPP || msg==WM_ACTIVATE || msg==WM_SETFOCUS || msg==WM_KILLFOCUS || lost){
+            frameDirty=true;
+            inputAnimationUntil=GetTickCount64()+120;
+            PostMessageW(hwnd,WM_APP+42,0,0);
+        }
+        // A fresh press can itself reactivate the editor. It must not be
+        // discarded while waiting for the release of an older gesture.
+        if(menuTools.dimensionWaitRelease && GetForegroundWindow()==hwnd &&
+           (msg==WM_LBUTTONDOWN || msg==WM_MBUTTONDOWN || msg==WM_RBUTTONDOWN) &&
+           !GetCapture())menuTools.dimensionWaitRelease=false;
+    }
     if(menuToolsVisible() && (msg==WM_LBUTTONUP || msg==WM_CAPTURECHANGED))menuTools.finishTableColumnDrag();
     const bool inspection=msg==WM_APP+11 || msg==WM_APP+18 || msg==WM_APP+19 || msg==WM_APP+24 ||
         msg==WM_APP+27 || msg==WM_APP+28 || msg==WM_APP+29 || msg==WM_APP+36;
@@ -856,7 +873,10 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     }
     if (msg==WM_SHOWWINDOW) {
         opened=wp!=0;
-        if(!opened)gradientMapMenuEpoch=0;
+        if(!opened){
+            dimensionWorkspace.restore();
+            gradientMapMenuEpoch=0;
+        }
         const bool keepTypeset=menuTools.active && menuTools.mode=="typeset" && !holdFinished;
         if(!opened)menuTools.closeFontSamples();
         if(gradientWindow){

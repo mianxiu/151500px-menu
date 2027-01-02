@@ -46,6 +46,13 @@ class Spine:
         t = (distance-self.distance[i-1])/(self.distance[i]-self.distance[i-1])
         return tuple(a+(b-a)*t for a,b in zip(self.points[i-1],self.points[i]))
 
+    def tangent_angle(self, fraction):
+        distance = self.length * number(fraction,0,1)
+        i = min(len(self.points)-1,max(1,bisect.bisect_right(self.distance,distance)))
+        dx = self.points[i][0]-self.points[i-1][0]
+        dy = self.points[i][1]-self.points[i-1][1]
+        return math.degrees(math.atan2(dy,dx))
+
 
 def _oklab(rgb):
     def linear(c):
@@ -132,6 +139,13 @@ def _stored_params(params):
     full.update(params)
     if not full.get('path'):
         full.pop('path', None)
+    if not full.get('stagger'):
+        full.pop('stagger', None)
+    if not full.get('orient'):
+        full.pop('orient', None)
+    if not full.get('gap_mode'):
+        full.pop('gap_mode', None)
+    full.pop('replace_group', None)
     return full
 
 
@@ -141,8 +155,8 @@ def plan(layers, params):
     layers = [_layer(layer) for layer in layers]
     if len({layer['id'] for layer in layers})!=len(layers):
         raise ValueError('源图层重复')
-    if params.keys()-{'mode','count','spacing','columns','step','center','sweep','scale','scale_y','rotate',
-                      'opacity','hue','jitter','seed','path','perceptual','morph'}:
+    if params.keys()-{'mode','count','spacing','columns','rows','step','center','sweep','scale','scale_y','rotate',
+                      'opacity','hue','jitter','seed','path','perceptual','morph','stagger','orient','gap_mode','replace_group'}:
         raise ValueError('存在不支持的阵列参数')
     mode = params.get('mode')
     if mode=='repeat':
@@ -155,6 +169,14 @@ def plan(layers, params):
     step = point(params.get('step',[0,0]))
     center = point(params.get('center',[0,0]))
     columns = number(params.get('columns',1),1,MAX_COPIES,integer=True)
+    if 'rows' in params:
+        number(params['rows'],1,MAX_COPIES,integer=True)
+    stagger = number(params.get('stagger',0),-2,2)
+    orient = params.get('orient',False)
+    gap_mode = params.get('gap_mode',False)
+    replace_group = params.get('replace_group',False)
+    if type(orient) is not bool or type(gap_mode) is not bool or type(replace_group) is not bool:
+        raise ValueError('无效的阵列选项')
     sweep = number(params.get('sweep',360),-360,360)
     scale = number(params.get('scale',100),1,1000)/100
     scale_y = number(params.get('scale_y',params.get('scale',100)),1,1000)/100
@@ -192,21 +214,31 @@ def plan(layers, params):
             n = math.ceil(ratio-1e-10)-1 if mode=='blend' else math.floor(ratio+1e-10)
         if n<1 or n+len(result)>MAX_COPIES:
             raise ValueError('过渡层或副本总数必须在 1 至 128 之间')
+        start_tangent = spine.tangent_angle(0) if spine and orient else 0.0
         for k in range(1,n+1):
             t=min(1,k*spacing/length) if spacing else k/(n+int(mode=='blend'))
+            auto_angle = 0.0
             if spine:
                 x,y=spine.at(t)
+                if orient:
+                    auto_angle = spine.tangent_angle(t) - start_tangent
             elif mode=='blend':
                 x,y=x0+t*dx,y0+t*dy
             elif mode=='radial':
                 cx,cy=center
                 if (cx,cy)==(x0,y0) or not sweep:
                     raise ValueError('环形阵列需要半径和旋转角度')
-                angle=math.radians(sweep*k/(n+int(abs(sweep)==360)))
+                deg = sweep*k/(n+int(abs(sweep)==360))
+                angle=math.radians(deg)
                 x=cx+(x0-cx)*math.cos(angle)-(y0-cy)*math.sin(angle)
                 y=cy+(x0-cx)*math.sin(angle)+(y0-cy)*math.cos(angle)
+                if orient:
+                    auto_angle = deg
             elif mode=='grid':
-                x,y=x0+k%columns*step[0],y0+k//columns*step[1]
+                row_idx = k // columns
+                col_idx = k % columns
+                row_shift = stagger * step[0] if (stagger and row_idx % 2 == 1) else 0.0
+                x,y=x0+col_idx*step[0]+row_shift,y0+row_idx*step[1]
             else:
                 x,y=x0+k*step[0],y0+k*step[1]
             if jitter:
@@ -219,7 +251,7 @@ def plan(layers, params):
             color=_mix(start['rgb'],end['rgb'],t,perceptual) if mode=='blend' else start['rgb']
             result.append(dict(source=start['id'],x=number(x,-LIMIT,LIMIT),y=number(y,-LIMIT,LIMIT),
                                width=number(width,.01,LIMIT),height=number(height,.01,LIMIT),
-                               angle=(rotation*fraction+180)%360-180,opacity=min(100,max(0,alpha)),
+                               angle=(rotation*fraction+auto_angle+180)%360-180,opacity=min(100,max(0,alpha)),
                                rgb=_turn(color,hue*fraction)))
             if morph:
                 result[-1].update(end=end['id'],fraction=t)
@@ -280,12 +312,20 @@ class Arrangement:
         if action=='arrange.plan':
             self.preview = copy.deepcopy(args)
             return {'revision':data['revision'],'items':rows}
-        if action!='arrange.apply' or approved!=args:
+        replace_group = args['params'].get('replace_group', False)
+        compare_args = {**args, 'params': {k: v for k, v in args['params'].items() if k != 'replace_group'}}
+        approved_compare = ({**approved, 'params': {k: v for k, v in approved['params'].items() if k != 'replace_group'}}
+                            if approved else None)
+        if action!='arrange.apply' or approved_compare!=compare_args:
             raise ValueError('请先预览当前阵列参数')
         await guard()
         if self.snapshot is not data:
             raise ValueError('阵列快照已过期')
         self.snapshot = self.preview = None
-        result = await self.app.bridge.execute_arrangement(
-            data['target'],{**args,'params':_stored_params(approved['params']),'items':rows},before_dispatch=guard)
-        return {'message':'已创建 %d 个副本，可一次撤销'%len(rows),'task_id':result.get('task_id')}
+        do_replace = bool(replace_group) and bool(data.get('edit_group_id'))
+        payload = {**compare_args,'params':_stored_params(compare_args['params']),'items':rows}
+        if do_replace:
+            payload['replace_group'] = True
+        result = await self.app.bridge.execute_arrangement(data['target'],payload,before_dispatch=guard)
+        verb = '已更新 %d 个副本，可一次撤销' if do_replace else '已创建 %d 个副本，可一次撤销'
+        return {'message':verb%len(rows),'task_id':result.get('task_id')}

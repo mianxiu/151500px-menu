@@ -246,6 +246,7 @@ class Application(web.Application):
         self.clients = set()
         self.stop_event = asyncio.Event()
         self.status_wake = asyncio.Event()
+        self.spring_tools = None
         self.desktop = self.tray = None
         self.control = ControlWindow(f"http://127.0.0.1:{port}", self.runtime, ManagerProtocol(self))
         self.panel_lock = asyncio.Lock()
@@ -1402,6 +1403,7 @@ class Application(web.Application):
                 elif action=='uxp.repair-registration':result=await asyncio.to_thread(self.uxp.repair_registration)
                 else:result=await asyncio.to_thread(getattr(self.uxp,action.split('.')[1]))
             if action in ('uxp.rollback','uxp.uninstall'):self.uxp_auto.set_enabled(False)
+            self.status_wake.set()
             await self.broadcast({'type':'status','data':await self.dispatch('status',{})})
             return result
         if action == "status":
@@ -1441,6 +1443,7 @@ class Application(web.Application):
                     "version": APP_VERSION, "settings": self.preferences.get(), "plugin": self.plugins.status(), 'uxp':uxp,
                     "data_dir": str(self.runtime),
                     "service": service_identity(),
+                    "spring_loaded_tools": self.spring_tools.state if getattr(self, "spring_tools", None) else "idle",
                     "application_update": self.application_updates.snapshot(),
                     "uxp_auto_update": self.uxp_auto.snapshot(), "diagnostics": self.diagnostics.snapshot(),
                     "filter_install": {**self.filter_install.state, **self.filter_install.inspection, "enabled": self.filter_install.enabled()},
@@ -1772,6 +1775,7 @@ class Application(web.Application):
         if action == "settings.save":
             previous_url = self.preferences.data["update_url"]
             data = self.preferences.save(args.get("settings"))
+            self.status_wake.set()
             if data["update_url"] != previous_url:
                 self.plugins.update = None
             if self.desktop:
@@ -1808,6 +1812,9 @@ class Application(web.Application):
         if action == "service.quit":
             if self.filter_installing:raise RuntimeError('请先完成或取消滤镜安装，再退出后台')
             if self.canvas_installing:raise RuntimeError('请先完成或取消画布组件安装，再退出后台')
+            spring = getattr(self, "spring_tools", None)
+            if spring and spring.task:
+                await asyncio.shield(spring.task)
             active_op = self.bridge.has_active_operation() if hasattr(self.bridge, 'has_active_operation') else self.bridge.busy
             if self.operation_lock.locked() or active_op:raise RuntimeError("请先关闭图层样式窗口或等待操作结束，再退出后台")
             style=getattr(self.desktop,'native_style',None)
@@ -2065,6 +2072,8 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
                 refresh=epoch is not None and refresh_attempts<4
                 if refresh:refresh_attempts+=1
                 status=await app.dispatch("status", {"refresh":True} if refresh else {})
+                if app.spring_tools:
+                    app.spring_tools.observe(status)
                 await app.broadcast({"type": "status", "data": status})
                 try:await app.auto_maintain(status)
                 except Exception:logging.exception('Auto maintenance check failed')
@@ -2134,6 +2143,8 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             if isinstance(app.bridge,UxpBridge):app.bridge.document_guard=app.desktop.require_home
             if isinstance(app.bridge,UxpBridge):
                 from .native_style import NativeStyleLock
+                from .spring_tools import SpringTools
+                app.spring_tools = SpringTools(app)
                 app.operation_lock=app.desktop.native_style=NativeStyleLock(app.runtime)
                 app.desktop.refresh_native_style=lambda owner:app.operation_lock.refresh(app.bridge.clipboard_protocol,
                     lambda:app.desktop.overlay_can_idle() and app.uxp.enabled and not app.closing and
@@ -2189,6 +2200,8 @@ async def run(port=15151, headless=False, no_desktop=False, runtime=None, open_c
             status_task.cancel()
             await asyncio.gather(status_task, return_exceptions=True)
         server.stop()
+        if app.spring_tools:
+            await app.spring_tools.close()
         for client in tuple(app.clients):
             client.close()
         if app.desktop:

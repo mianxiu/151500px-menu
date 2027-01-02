@@ -340,7 +340,7 @@ static ImVec4 actionTipBounds(int action) {
         const ImVec4 above={x,group.top-gap-height,x+width,group.top-gap};
         auto valid=[&](ImVec4 tip){
             if(tip.x<pos.x+8*scale || tip.y<pos.y+8*scale || tip.z>pos.x+size.x-8*scale || tip.w>pos.y+size.y-8*scale)return false;
-            if(tipOverlaps(tip,shapeEditor.bounds,2*scale) || tipOverlaps(tip,shapeEditor.maskBounds,2*scale) || tipOverlaps(tip,shapeModeBounds,2*scale) || tipOverlaps(tip,shapeEditor.channelBounds,2*scale))return false;
+            if(tipOverlaps(tip,shapeEditor.kindBounds,2*scale) || tipOverlaps(tip,shapeEditor.bounds,2*scale) || tipOverlaps(tip,shapeEditor.maskBounds,2*scale) || tipOverlaps(tip,shapeModeBounds,2*scale) || tipOverlaps(tip,shapeEditor.channelBounds,2*scale))return false;
             if(tipOverlaps(tip,centre,2*scale))return false;
             for(const auto& row:holdRows)if(tipOverlaps(tip,row,2*scale))return false;
             for(const auto& row:quickRows)if(tipOverlaps(tip,row,2*scale))return false;
@@ -365,7 +365,7 @@ static ImVec4 actionTipBounds(int action) {
         // instead of silently suppressing the tip when all four anchors fail.
         std::vector<float> rows={float(group.top),float(anchor.top),pos.y+8*scale,pos.y+size.y-height-8*scale};
         auto obstacle=[&](RECT r){if(r.right>r.left && r.bottom>r.top){rows.push_back(r.top-gap-height);rows.push_back(r.bottom+gap);}};
-        obstacle(centre);obstacle(shapeEditor.bounds);obstacle(shapeEditor.maskBounds);obstacle(shapeModeBounds);obstacle(shapeEditor.channelBounds);
+        obstacle(centre);obstacle(shapeEditor.kindBounds);obstacle(shapeEditor.bounds);obstacle(shapeEditor.maskBounds);obstacle(shapeModeBounds);obstacle(shapeEditor.channelBounds);
         obstacle({LONG(footerBounds.x),LONG(footerBounds.y),LONG(footerBounds.z),LONG(footerBounds.w)});
         for(const auto& r:holdRows)obstacle(r);
         for(const auto& r:quickRows)obstacle(r);
@@ -400,9 +400,9 @@ static ImVec4 actionTipBounds(int action) {
         for(auto r:quickRows)if(tipOverlaps(tip,r,2*scale))return false;
         for(auto r:shapeToolRows)if(tipOverlaps(tip,r,2*scale))return false;
         if(tipOverlaps(tip,toolRow,2*scale) || tipOverlaps(tip,tableToolRow,2*scale) || tipOverlaps(tip,newTextToolRow,2*scale) ||
-           tipOverlaps(tip,dimensionToolRow,2*scale) || tipOverlaps(tip,gradientMapToolRow,2*scale) || tipOverlaps(tip,gradientStyleGroup,2*scale))return false;
+           tipOverlaps(tip,dimensionToolRow,2*scale) || tipOverlaps(tip,arrangeToolRow,2*scale) || tipOverlaps(tip,gradientMapToolRow,2*scale) || tipOverlaps(tip,gradientStyleGroup,2*scale))return false;
         for(auto r:recentRows)if(tipOverlaps(tip,r,2*scale))return false;
-        if(tipOverlaps(tip,shapeModeBounds,2*scale) || tipOverlaps(tip,shapeEditor.channelBounds,2*scale))return false;
+        if(tipOverlaps(tip,shapeEditor.kindBounds,2*scale) || tipOverlaps(tip,shapeModeBounds,2*scale) || tipOverlaps(tip,shapeEditor.channelBounds,2*scale))return false;
         if(tipOverlaps(tip,shapeEditor.maskBounds,2*scale))return false;
         if(tipOverlaps(tip,gradientPasteBounds,2*scale))return false;
         if(panelKind==4 && tipOverlaps(tip,recentPanelBounds,2*scale))return false;
@@ -643,7 +643,7 @@ static void drawCapsBar() {
     ImGui::SetCursorScreenPos(savedCursor);
 }
 static void drawToolBar() {
-    toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};
+    toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};arrangeToolRow={};
     if(panelKind==3 || panelKind==4)return;
     const float h=menuControlHeight*scale;
     auto* draw=ImGui::GetWindowDrawList();POINT cursor{};GetCursorPos(&cursor);
@@ -709,6 +709,15 @@ static void drawToolBar() {
         row(tableToolRow,"表格","##canvas-table-tool",[]{menuTools.open("table");},top,canExecute(),86);
         row(newTextToolRow,"新建文字","##canvas-new-text",[]{menuTools.open("new-text");},top-step,canExecute(),0);
         row(dimensionToolRow,"尺寸标注","##canvas-dimension-tool",[]{menuTools.open("dimension");},top-2*step,canExecute(),128);
+        row(arrangeToolRow,"阵列复制","##canvas-arrange-tool",[]{menuTools.open("arrange");},top-3*step,canExecute(),0);
+    }else if(panelKind==2 && canExecute() && layerAware && layerCount>=1 && layerCount<=16 &&
+             IsRectEmpty(&shapeEditor.bounds) && IsRectEmpty(&shapeModeBounds)){
+        const LONG step=LONG(std::ceil(h+menuCompactGap*scale));
+        LONG top=holdRows[0].top;
+        if(!IsRectEmpty(&toolRow) || !IsRectEmpty(&gradientMapToolRow))top-=step;
+        if(!IsRectEmpty(&gradientStyleGroup))top=gradientStyleGroup.top-step;
+        row(arrangeToolRow,"阵列复制","##layers-arrange-tool",[]{menuTools.open("arrange");},top,canExecute(),0,true);
+        if(layerCount==1)row(tableToolRow,"表格","##layers-table-tool",[]{menuTools.open("table");},top-step,canExecute(),86,true);
     }
 }
 static void drawPie() {
@@ -720,7 +729,7 @@ static void drawPie() {
     if(panelKind==4)pieCenter.x=pos.x+270*scale;
     if(pieAnchorX>=0)pieCenter.x=pos.x+pieAnchorX;
     if(clipboardChoice.waiting || clipboardChoice.active){
-        holdRows={};labelRows={};capsRows={};quickRows={};toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};pieReady=false;pieAnimating=false;
+        holdRows={};labelRows={};capsRows={};quickRows={};toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};arrangeToolRow={};pieReady=false;pieAnimating=false;
         pieFrameOpacity=clipboardChoice.active && IsWindowVisible(window) && !holdFinished?1.f:0.f;
         if(clipboardChoice.active)clipboardChoice.draw(pieCenter,scale,canExecute() && taskRecovery.empty() && !holdFinished);
         return;
@@ -739,9 +748,9 @@ static void drawPie() {
         return;
     }
     if(menuToolsVisible()) {
-        holdRows={};labelRows={};capsRows={};quickRows={};toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};pieReady=false;
+        holdRows={};labelRows={};capsRows={};quickRows={};toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};arrangeToolRow={};pieReady=false;
         const bool localEditing=allowed || (capable && showingTextProof());
-        const HWND foreground=GetForegroundWindow(),owner=GetWindow(window,GW_OWNER);
+        const HWND foreground=GetForegroundWindow(),owner=menuWorkspace();
         DWORD foregroundPid=0;
         GetWindowThreadProcessId(foreground,&foregroundPid);
         const bool hostForeground=selfTest || foregroundPid==GetCurrentProcessId() ||
@@ -816,7 +825,7 @@ static void drawPie() {
     if(!editing){
         drawCapsBar();
         drawToolBar();
-    }else {toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};}
+    }else {toolRow={};tableToolRow={};newTextToolRow={};dimensionToolRow={};arrangeToolRow={};}
     POINT cursor{};GetCursorPos(&cursor);
     if(!editing)drawShapeTools(cursor);
     if(window && shapeStyleReady && shapeToolsEnabled() && !editing && !pieAnimating && !holdFinished &&
@@ -970,6 +979,8 @@ static void drawPie() {
     const LONG seamGap=LONG(std::ceil((menuPanelGap+quickGroupGap+2)*scale));
     shapeMenuSurface.addRect(shapeEditor.channelBounds,surfacePad);
     shapeMenuSurface.addRect(shapeEditor.bounds,surfacePad);
+    shapeMenuSurface.addRect(shapeEditor.kindBounds,surfacePad);
+    shapeMenuSurface.addHSeam(shapeEditor.kindBounds,shapeEditor.bounds,seamGap,surfacePad);
     shapeMenuSurface.addRect(shapeEditor.maskBounds,surfacePad);
     shapeMenuSurface.addRect(shapeModeBounds,surfacePad);
     shapeMenuSurface.addRect(gradientPasteBounds,surfacePad);
@@ -984,6 +995,7 @@ static void drawPie() {
         shapeMenuSurface.addRect(tableToolRow,surfacePad);
         shapeMenuSurface.addRect(newTextToolRow,surfacePad);
         shapeMenuSurface.addRect(dimensionToolRow,surfacePad);
+        shapeMenuSurface.addRect(arrangeToolRow,surfacePad);
         shapeMenuSurface.addRect(gradientMapToolRow,surfacePad);
         shapeMenuSurface.addRect(gradientStyleGroup,surfacePad);
         for(const auto& r:holdRows)shapeMenuSurface.addRect(r,surfacePad);

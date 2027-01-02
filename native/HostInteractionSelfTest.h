@@ -1197,6 +1197,17 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 WS_POPUP,100,100,10,10,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
             if(!workspace || !cover)throw std::runtime_error("Gradient stack fixture unavailable");
             constexpr UINT placement=SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW;
+            SetWindowPos(cover,HWND_TOP,100,100,0,0,placement);
+            SetWindowPos(workspace,HWND_TOP,100,100,0,0,placement);
+            if(!DimensionWorkspace::coveredByWorkspace(cover,workspace) ||
+               DimensionWorkspace::coveredByWorkspace(workspace,cover))
+                throw std::runtime_error("Detached dimension editor: invalid workspace stacking");
+            SetWindowPos(cover,HWND_TOP,100,100,0,0,placement);
+            if(DimensionWorkspace::coveredByWorkspace(cover,workspace))
+                throw std::runtime_error("Detached dimension editor: repeated raise");
+            SetWindowPos(workspace,HWND_TOP,140,100,0,0,placement);
+            if(DimensionWorkspace::coveredByWorkspace(cover,workspace))
+                throw std::runtime_error("Detached dimension editor: unrelated area");
             std::vector<RECT> workAreas;
             EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR id,HDC,LPRECT,LPARAM data)->BOOL{
                 MONITORINFO monitor{sizeof(monitor)};
@@ -2071,35 +2082,6 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             if(!editor.tablePlaced || std::string(editor.draft)!="Text frame contents")
                 throw std::runtime_error("Undoing frame input: "+Json{{"placed",editor.tablePlaced},{"draft",editor.draft}}.dump());
             editor.pending=false;editor.textDirty=false;
-            const auto unitClick=[&]{
-                const auto before=editor.request;
-                activateIcon(options,"##tidy-unit",0,"单位大写  20cm → 20CM");
-                if(editor.request==before)activateIcon(options,"##tidy-unit",0,"单位大写");
-            };
-            unitClick();
-            if(!editor.pending || testedMenuToolRequest.at("args").at("operation")!="unit-upper")
-                throw std::runtime_error("The unit button did not request a draft-only transformation");
-            const auto unitRequest=editor.request;
-            activateIcon(options,"##tidy-case",0,"全文大写");
-            if(editor.request!=unitRequest || editor.tidyMode!=9)
-                throw std::runtime_error("A pending tidy operation was replaced");
-            editor.receive(Json{{"type","menu.tools.result"},{"epoch",menuEpoch},{"request",unitRequest},{"action","text.preview"},{"ok",true},
-                {"result",{{"plan_id","inline-units"},{"preview","Text frame contents"},{"value","Text frame contents"},{"kind","replace"},{"count",0}}}});
-            ImGui::ClearActiveID();boxFrame();boxFrame();
-            if(editor.pending || editor.directTextTool!=-1 || editor.textTab!=0 || std::string(editor.draft)!="Text frame contents")
-                throw std::runtime_error("Completing unchanged units must leave the draft ready");
-            if(editor.unitStatus!="没有需要大写的单位")throw std::runtime_error("Missing no-op unit feedback");
-            editor.setDraft("Abc 20cm 500ml");editor.textDirty=false;boxFrame();
-            unitClick();
-            if(!editor.pending || testedMenuToolRequest.at("args").at("operation")!="unit-upper")
-                throw std::runtime_error("Unit transform did not use current draft");
-            editor.receive(Json{{"type","menu.tools.result"},{"epoch",menuEpoch},{"request",editor.request},{"action","text.preview"},{"ok",true},
-                {"result",{{"plan_id","inline-units"},{"preview","Abc 20CM 500ML"},{"value","Abc 20CM 500ML"},{"kind","replace"},
-                           {"draft_origins",{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14}},{"count",2}}}});
-            if(std::string(editor.draft)!="Abc 20CM 500ML" || editor.unitStatus!="已转大写 · 2 处单位")
-                throw std::runtime_error("Unit uppercase did not reach the active draft: "+editor.error);
-            editor.restoreDraft(false);
-            if(std::string(editor.draft)!="Abc 20cm 500ml" || !editor.unitStatus.empty())throw std::runtime_error("Undo units failed");
             editor.setDraft("Text frame contents");editor.textDirty=false;ImGui::ClearActiveID();boxFrame();
             activateIcon(options,"##tidy-case",0,"全文大写");
             if(!editor.pending || testedMenuToolRequest.at("args").at("operation")!="upper")
@@ -3464,6 +3446,24 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             pieAnchorX=right?int(std::lround(200*scale)):int(std::floor(io.DisplaySize.x-pieRightInset*scale));
             shapePanelRight=right;numberFrame(ImGuiKey_None,false);
             const auto paint=shapeEditor.bounds,mask=shapeEditor.maskBounds,button=capsRows[10];
+            const auto rail=shapeEditor.kindBounds;
+            if(IsRectEmpty(&rail) || rail.left<ImGui::GetMainViewport()->Pos.x ||
+               std::abs(paint.left-rail.right-menuPanelGap*scale)>1 || rail.bottom>paint.bottom+1 ||
+               rail.top<paint.top || !EqualRect(&shapeEditor.gradientKindBounds,&shapeTipRows[3]) ||
+               !shapeMenuSurface.hit({(rail.right+paint.left)/2,(rail.top+rail.bottom)/2}))
+                throw std::runtime_error("Paint choices must stay beside the picker, inside the menu sampling guard");
+            LONG nextTop=rail.top;
+            for(int tip:{5,2,3,4}){
+                const auto& part=shapeTipRows[tip];
+                const POINT hit{(part.left+part.right)/2,(part.top+part.bottom)/2};
+                if(std::abs(part.top-nextTop)>1 || part.left!=rail.left || std::abs(part.right-rail.right)>1 ||
+                   part.bottom<=part.top || holdActionAt(hit)!=100 || !shapeMenuSurface.hit(hit) ||
+                   IntersectRect(&panelOverlap,&part,&paint) || IntersectRect(&panelOverlap,&part,&mask))
+                    throw std::runtime_error("Vertical paint choice drawn outside its hit area");
+                for(const auto& quick:quickRows)if(IntersectRect(&panelOverlap,&part,&quick))
+                    throw std::runtime_error("Paint choice overlaps a quick action");
+                nextTop=part.bottom;
+            }
             const auto titleExtent=menuFont(MenuTextRole::Body)->CalcTextSizeA(menuFont(MenuTextRole::Body)->LegacySize,FLT_MAX,0,panelTitle());
             const RECT titleBox={LONG(std::floor(pieCenter.x-std::max(19*scale,titleExtent.x*.5f))),LONG(std::floor(pieCenter.y-40*scale)),
                 LONG(std::ceil(pieCenter.x+std::max(19*scale,titleExtent.x*.5f))),LONG(std::ceil(pieCenter.y+19*scale))};
@@ -3894,6 +3894,15 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         }
         if(shapeEditor.dirty)throw std::runtime_error("Toggling paint twice did not restore the draft");
         testedMaskEvents.resize(beforePaintEvents);shapeEditor.prepare(shapeFixture);numberFrame(ImGuiKey_None,false);
+    }
+    {
+        const auto& part=shapeTipRows[4];
+        const RECT divider{part.left,part.top,part.right,part.top};
+        io.AddMousePosEvent((divider.left+divider.right)*.5f,float(divider.top));
+        io.AddMouseButtonEvent(0,true);numberFrame(ImGuiKey_None,false);
+        io.AddMouseButtonEvent(0,false);numberFrame(ImGuiKey_None,false);
+        if(shapeEditor.draft!=beforePaintDraft || beforePaintEvents!=testedMaskEvents.size())
+            throw std::runtime_error("Paint divider changed the draft");
     }
     clickPaintChoice(5);
     if(shapeEditor.current().value("enabled",true) || shapeEditor.current()["rgb"]!=beforePaintDraft["fill"]["rgb"] ||
@@ -5275,6 +5284,42 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         if(bareGeom.displayText!="185 mm")
             throw std::runtime_error("Bare numeric actual-distance input did not auto-append unit: "+bareGeom.displayText);
         {
+            auto check=menuTools.dimensionModel;
+            check.style.uppercaseUnits=true;
+            check.setDirectScale(DimensionMath::Unit::cm,1,10.);
+            auto& measure=check.items[0];
+            measure.customLabel="Width 20cm × 3 mm model 7mini";
+            const auto label=[&](){return DimensionMath::computeGeometry(check.directRig,measure,check.style).displayText;};
+            if(label()!="Width 20CM × 3 MM model 7mini" || measure.customLabel!="Width 20cm × 3 mm model 7mini")
+                throw std::runtime_error("Unit display changed the draft or unrelated words");
+            measure.customLabel="20";measure.measureKind=2;
+            if(label()!="R 20 CM")throw std::runtime_error("Bare radius lost uppercase unit");
+            measure.customLabel.clear();
+            DimensionMath::EllipseGuide ellipse{{300,300},{80,60},43};
+            ellipse.measure(measure,1,1.2,true);
+            const auto saved=check.toJson();
+            DimensionMath::DocumentModel loaded;
+            if(label()!="Ø 20.0 CM" || saved.at("direct_unit")!="cm" || !loaded.fromJson(saved) ||
+               !loaded.style.uppercaseUnits || loaded.toCommitPayload(72.,false).at("rendered")[0].at("text")!=label())
+                throw std::runtime_error("Dimension preview, units or commit diverged");
+            const auto guide=DimensionMath::EllipseGuide::fromItem(loaded.items[0]);
+            if((guide.radius-ellipse.radius).length()>.01 || std::abs(guide.depth-ellipse.depth)>.01 ||
+               (guide.point(loaded.items[0].ellipseAngle)-measure.p2).length()>.01)
+                throw std::runtime_error("Ellipse guide changed on reopening an oblique measurement");
+            check.style.uppercaseUnits=false;
+            if(label()!="Ø 20.0 cm")throw std::runtime_error("Case toggle changed measurement");
+            menuTools.dimensionTextClickPending=true;
+            menuTools.dimensionDragPending=true;menuTools.dimensionDragKind=2;
+            menuTools.dimensionCorner=1;menuTools.dimensionEllipse.drag=3;
+            menuTools.canvasPanning=true;menuTools.panBefore={10.f,12.f};menuTools.canvasPan={51.f,72.f};
+            procedure(window,WM_ACTIVATEAPP,FALSE,0);
+            if(menuTools.dimensionDragKind || menuTools.dimensionDragPending || menuTools.dimensionCorner!=-1 ||
+               menuTools.dimensionEllipse.drag!=-1 ||
+               !menuTools.dimensionWaitRelease || menuTools.canvasPanning || menuTools.dimensionTextClickPending ||
+               menuTools.canvasPan.x!=10.f || menuTools.canvasPan.y!=12.f || !menuTools.standaloneDimension ||
+               menuTools.dimensionModel.items.size()!=1 || !menuTools.dimensionUndo.empty())
+                throw std::runtime_error("Dimension focus loss leaked a gesture or changed the draft");
+            menuTools.canvasPan={};
             IdleQueueGuard idle;
             for(int n=0;n<8;++n)if(idle.burst(120))throw std::runtime_error("Early idle pacing");
             if(!idle.burst(121) || idle.burst(153))throw std::runtime_error("Idle wake guard burst");

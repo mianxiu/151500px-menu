@@ -166,6 +166,21 @@ class ArrangementTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 plan([source()],params)
 
+    def test_grid_stagger_and_radial_path_orient(self):
+        staggered=plan([source(x=10,y=20)],dict(mode='grid',count=3,columns=2,step=[40,30],stagger=.5))
+        # k=1 -> row 0 col 1 (50,20); k=2 -> row 1 col 0 shifted +20 (30,50); k=3 -> row 1 col 1 shifted +20 (70,50)
+        self.assertEqual([(round(r['x']),round(r['y'])) for r in staggered],[(50,20),(30,50),(70,50)])
+        oriented_radial=plan([source(x=100,y=0)],dict(mode='radial',count=3,center=[0,0],sweep=360,orient=True))
+        self.assertEqual([round(r['angle']) for r in oriented_radial],[90,-180,-90])
+        oriented_path=plan([source(x=0,y=0)],dict(mode='path',count=4,path=[[0,0],[100,0],[100,100]],orient=True))
+        # t=0.25 on horizontal segment (0 deg), t=0.75 and 1.0 on vertical segment (+90 deg)
+        self.assertAlmostEqual(oriented_path[0]['angle'],0)
+        self.assertAlmostEqual(oriented_path[2]['angle'],90)
+        self.assertAlmostEqual(oriented_path[3]['angle'],90)
+        for bad in (dict(stagger=3),dict(orient=1),dict(gap_mode='yes'),dict(rows=0)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                plan([source()],{**dict(mode='grid',count=2,columns=2,step=[10,10]),**bad})
+
     def test_reject_invalid_sources_and_bounds_before_writes(self):
         for update in (dict(count=True),dict(count=129),dict(count=0),
                        dict(seed=-1),dict(rotate=float('nan')),dict(scale=float('inf')),
@@ -277,6 +292,25 @@ class ArrangementSessionTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await self.tool.dispatch('arrange.apply',self.args,self.guard)
         self.app.bridge.execute_arrangement.assert_not_awaited()
+
+    async def test_replace_group_when_reopening_existing_arrangement(self):
+        self.target.update(active_layer_id=9,layer_ids=[9])
+        self.observed['edit_group_id']=9
+        self.observed['saved']=dict(mode='grid',count=3,columns=2,rows=2,step=[40,30],center=[0,0],
+                                    sweep=360,scale=100,rotate=0,opacity=0,hue=0,jitter=0,seed=0,
+                                    spacing=0,perceptual=True,stagger=.5,gap_mode=True)
+        data=await self.tool.dispatch('arrange.read',{},self.guard)
+        self.assertEqual(data['edit_group_id'],9)
+        plan_args=dict(revision='rev',params=dict(mode='grid',count=3,columns=2,rows=2,step=[40,30],stagger=.5,gap_mode=True))
+        await self.tool.dispatch('arrange.plan',plan_args,self.guard)
+        apply_args=dict(revision='rev',params={**plan_args['params'],'replace_group':True})
+        res=await self.tool.dispatch('arrange.apply',apply_args,self.guard)
+        self.assertIn('已更新',res['message'])
+        payload=self.app.bridge.execute_arrangement.await_args.args[1]
+        self.assertTrue(payload.get('replace_group'))
+        self.assertNotIn('replace_group',payload['params'])
+        self.assertEqual(payload['params']['stagger'],.5)
+        self.assertTrue(payload['params']['gap_mode'])
 
     async def test_unknown_write_never_retried_or_reused(self):
         from backend.uxp_bridge import UxpResultUnknown

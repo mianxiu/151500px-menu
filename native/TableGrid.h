@@ -101,4 +101,77 @@ inline bool clearRange(Grid& grid,Range range){
     }
     return changed;
 }
+
+struct Merge {
+    int row=0,col=0,rowSpan=1,colSpan=1;
+    constexpr int bottom()const{return row+rowSpan;}
+    constexpr int right()const{return col+colSpan;}
+    constexpr bool contains(int r,int c)const{return r>=row && r<bottom() && c>=col && c<right();}
+    constexpr bool isAnchor(int r,int c)const{return r==row && c==col;}
+    constexpr bool valid(int rows,int columns)const{
+        return row>=0 && col>=0 && rowSpan>=1 && colSpan>=1 && (rowSpan>1 || colSpan>1) &&
+            row+rowSpan<=rows && col+colSpan<=columns;
+    }
+    constexpr bool overlaps(Range range)const{
+        return row<range.bottom && bottom()>range.top && col<range.right && right()>range.left;
+    }
+    constexpr bool operator==(const Merge& other)const{
+        return row==other.row && col==other.col && rowSpan==other.rowSpan && colSpan==other.colSpan;
+    }
+};
+
+inline const Merge* findMerge(const std::vector<Merge>& merges,int r,int c){
+    for(const auto& m:merges)if(m.contains(r,c))return &m;
+    return nullptr;
+}
+
+inline bool isCovered(const std::vector<Merge>& merges,int r,int c){
+    const auto* m=findMerge(merges,r,c);
+    return m!=nullptr && !m->isAnchor(r,c);
+}
+
+inline Range expandRangeForMerges(const std::vector<Merge>& merges,Range range){
+    bool grew=true;
+    while(grew){
+        grew=false;
+        for(const auto& m:merges){
+            if(m.overlaps(range)){
+                if(m.row<range.top){range.top=m.row;grew=true;}
+                if(m.col<range.left){range.left=m.col;grew=true;}
+                if(m.bottom()>range.bottom){range.bottom=m.bottom();grew=true;}
+                if(m.right()>range.right){range.right=m.right();grew=true;}
+            }
+        }
+    }
+    return range;
+}
+
+inline void pruneMerges(std::vector<Merge>& merges,int rows,int columns){
+    std::vector<Merge> kept;
+    for(const auto& m:merges){
+        if(!m.valid(rows,columns))continue;
+        Range r{m.row,m.col,m.bottom(),m.right()};
+        bool conflict=false;
+        for(const auto& k:kept)if(k.overlaps(r)){conflict=true;break;}
+        if(!conflict)kept.push_back(m);
+    }
+    merges=std::move(kept);
+}
+
+inline void remapMergesForStructure(std::vector<Merge>& merges,bool rowAxis,int index,int delta,int rows,int columns){
+    std::vector<Merge> next;
+    for(auto m:merges){
+        int& start=rowAxis?m.row:m.col;
+        int& span=rowAxis?m.rowSpan:m.colSpan;
+        if(delta>0){
+            if(index<=start)start+=delta;
+            else if(index<start+span)span+=delta;
+        }else if(delta<0){
+            if(index<start)start-=1;
+            else if(index<start+span)span-=1;
+        }
+        if(m.valid(rows,columns))next.push_back(m);
+    }
+    merges=std::move(next);
+}
 }

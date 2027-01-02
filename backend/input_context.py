@@ -39,6 +39,11 @@ def _context_library(cache, content):
         # On migrated installations PS can pin the archive path plus every
         # legacy image until exit. Keep two fixed slots for a live handoff.
         slots.extend(cache/name/'InputContext.dll' for name in ('handoff','reserve'))
+    else:
+        # Long-running PS sessions retain mapped images across service
+        # changes. Reuse free paths first, with a fixed upper bound of eight.
+        slots.extend(cache/name/'InputContext.dll' for name in
+                     ('quaternary','live-1','live-2','live-3','live-4'))
     for library in slots:
         plain_path(library)
         if library.exists() and library.read_bytes()==content:

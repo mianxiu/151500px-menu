@@ -135,7 +135,7 @@ struct MenuToolsPanel {
     ImVec2 proofNativeSize{};
     double proofZoomChanged=0;
     double canvasInteraction=0;
-    bool tableObject=false,standaloneTable=false,standaloneDimension=false,newText=false;
+    bool tableObject=false,standaloneTable=false,standaloneDimension=false,standaloneArrange=false,newText=false;
     struct DimensionExistingGroup {
         int id=0;
         std::string name;
@@ -175,6 +175,9 @@ struct MenuToolsPanel {
     struct EllipseEditor {
         bool active=false;
         int index=-1, drag=-1;
+        int previewKind=1;
+        double rayAngle=0.0;
+        bool keepPlane=false, trueCircle=true;
         DimensionMath::EllipseGuide guide;
         DimensionMath::Vec2 origin;
     } dimensionEllipse;
@@ -188,7 +191,7 @@ struct MenuToolsPanel {
         }
         dimensionDragPending=false;dimensionDragKind=0;
     }
-    std::array<RECT,26> dimensionQA{}; // Read-only geometry for guest mouse tests, slot 15 reserved for the menu.
+    std::array<RECT,27> dimensionQA{}; // Read-only geometry for guest mouse tests, slot 15 reserved for the menu.
     void dimensionButtonBounds(int slot){
         const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
         if(ImGui::IsItemVisible() && !(ImGui::GetItemFlags() & ImGuiItemFlags_Disabled))
@@ -219,6 +222,20 @@ struct MenuToolsPanel {
         canvasPanning=dimensionZoomScrub=dragging=false;
         dimensionPanButton=-1;
         dimensionWaitRelease=true;
+    }
+    void interruptDimensionGesture(){
+        cancelDimensionNavigation();
+        dimensionTextClickPending=false;
+        if(dimensionDragKind==9)finishDimensionMove(false);
+        // Other edits already own a checkpoint. Keep the last valid coordinates
+        // and end the gesture without waiting for an up sent to another window.
+        dimensionDragKind=0;
+        dimensionDragPending=false;
+        dimensionDragIndex=-1;
+        dimensionCorner=-1;
+        dimensionCornerChanged=false;
+        dimensionEllipse.drag=-1;
+        windowResize=0;
     }
     float dimensionZoomScrubStart=1.f;
     ImVec2 dimensionZoomScrubPos{};
@@ -328,6 +345,16 @@ struct MenuToolsPanel {
     inline static constexpr const char* tableAlignKeys[]={"left","center","right"};
     inline static constexpr const char* tableVerticalKeys[]={"top","center","bottom"};
     inline static constexpr const char* tableColumnAlignKeys[]={"inherit","left","center","right"};
+    inline static constexpr const char* tableModeKeys[]={"grid","tags","flow-tags"};
+    inline static constexpr const char* tableFlowAlignKeys[]={"left","center","right","justify"};
+    bool tablePill=false,tableFlowWrap=true;
+    int tableFlowAlign=0,tableGapX=-1,tableGapY=-1,tableTagMinWidth=0;
+    bool tableFirstColHeader=false,tableFirstColBold=false,tableFirstColFillEnabled=false,tableFirstColTextEnabled=false;
+    std::array<float,3> tableFirstColFill{.95f,.96f,.98f},tableFirstColText{.125f,.125f,.125f};
+    std::vector<TableGrid::Merge> tableMerges;
+    char tableBatchTags[2049]{};
+    struct FlowTagBox { int row=0,col=0; ImRect rect{}; };
+    std::vector<FlowTagBox> tableFlowBoxes;
     float canvasZoom=1,canvasAngle=0;
     float sourceCanvasScale=0.f,lastBaseFit=0.f;
     bool applySourceCanvasZoom=false;
@@ -388,7 +415,7 @@ struct MenuToolsPanel {
     std::string stylePresetError;
     Json formatPainterStyles=Json::object();
     bool formatPainterArmed=false,formatPainterLocked=false;
-    std::string formatPainterStatus,unitStatus;
+    std::string formatPainterStatus;
     Json tablePresetLibrary=Json::object();
     char tablePresetName[193]{};
     std::string selectedTablePreset,tablePresetError;
@@ -420,7 +447,12 @@ struct MenuToolsPanel {
     } tableCellDrag;
     TableGrid::Range tableRange;
     std::map<std::pair<int,int>,std::array<int,3>> tableCellFills;
+    std::map<std::pair<int,int>,std::array<int,3>> tableCellTextColors;
+    std::map<std::pair<int,int>,std::array<int,3>> tableCellBorderColors;
+    std::set<std::pair<int,int>> tableCellBolds;
     std::array<float,3> tableCellFillDraft{1.f,.94f,.72f};
+    std::array<float,3> tableCellTextDraft{.125f,.125f,.125f};
+    std::array<float,3> tableCellBorderDraft{.22f,.42f,.83f};
     int lastTableEdit=-1;
     std::string tableEditOriginal,tablePasteStatus;
 
@@ -437,6 +469,18 @@ struct MenuToolsPanel {
     void remapTableCellFillsForStructure(bool rowAxis,int index,int delta);
     void pruneTableCellFills();
     bool applyTableSelectionFill(const std::array<int,3>* color);
+    bool applyTableSelectionTextColor(const std::array<int,3>* color);
+    bool applyTableSelectionBorderColor(const std::array<int,3>* color);
+    bool toggleTableSelectionBold();
+    bool mergeSelectedTableCells();
+    bool splitSelectedTableCells();
+    bool canMergeSelectedCells()const;
+    bool hasMergedCellInSelection()const;
+    bool importBatchTags(std::string_view input);
+    void applyTagPalette(bool clearOnly=false);
+    void addFlowTagCell();
+    void drawFlowTagsCanvas(ImDrawList& draw,ImVec2 p,ImVec2 end,ImVec2 origin,ImVec2 size,float fit,float scale,
+                            bool available,bool over,bool draggingTable,ImVec2 mouse,const CanvasViewTransform& view);
     bool reorderTable(bool rowAxis,int source,int destination);
     bool trackTableHeaderDrag(const ImRect& bounds,float fit,float scale,const float* rows,const float* columns,
                               bool available,bool over,bool resizeHit,bool reorderColumns=true);
@@ -757,7 +801,7 @@ struct MenuToolsPanel {
         origins.insert(origins.begin()+first,newEnd-first,inherited);
         findOriginAnchor=draft;
     }
-    void changedText(){unitStatus.clear();pendingCommitAction.clear();pendingCommitArgs=nullptr;if(directTextTool>=0||localListRange[0]>=0){directTextTool=-1;textTab=0;localListRange={-1,-1};}remapKerning();remapStyleRange();remapFindOrigins();if(!scopedStyles)styleAnchor=draft;if(multiText && multiLayerFocus>=0)syncActiveMultiLayerToSlot();proofCurrent=false;proofAttempt.clear();sharpAttempt=sharpProofScale=1;++draftGeneration;planId.clear();resultValue.clear();resultPreview.clear();resultKind.clear();resultDraftOrigins.clear();textMatches.clear();matchSource.clear();error.clear();textDirty=!multiText;textChanged=ImGui::GetTime();}
+    void changedText(){pendingCommitAction.clear();pendingCommitArgs=nullptr;if(directTextTool>=0||localListRange[0]>=0){directTextTool=-1;textTab=0;localListRange={-1,-1};}remapKerning();remapStyleRange();remapFindOrigins();if(!scopedStyles)styleAnchor=draft;if(multiText && multiLayerFocus>=0)syncActiveMultiLayerToSlot();proofCurrent=false;proofAttempt.clear();sharpAttempt=sharpProofScale=1;++draftGeneration;planId.clear();resultValue.clear();resultPreview.clear();resultKind.clear();resultDraftOrigins.clear();textMatches.clear();matchSource.clear();error.clear();textDirty=!multiText;textChanged=ImGui::GetTime();}
     void changedStyle(){
         styleBytes=selectedStyleBytes(styleScope);styleAnchor=draft;
         styleEndOfText=styleBytes[1]>int(styleAnchor.size());
@@ -897,6 +941,7 @@ struct MenuToolsPanel {
     bool searchDue(double now)const{return searchDirty && !pending && !previewPending && ready && now-searchChanged>=.18;}
     bool needsIdleTick()const{
         const auto now=ImGui::GetTime();
+        if(standaloneArrange)return viewDirty || (arrangement.dirty && !pending && ready);
         if(mode=="arrange")return arrangement.dirty && !pending && ready;
         if(mode=="search")return (searchDirty && !pending && !previewPending && ready) ||
             (previewHovered>=0 && now-previewAt<.25);
@@ -986,8 +1031,9 @@ struct MenuToolsPanel {
         if(event.value("type",std::string())=="menu.tools.opened") {
             if(!event.value("ok",true)){reset();active=true;error=event.value("error",std::string("面板未能打开"));requireText(error);return;}
             reset();active=ready=focus=true;mode=event.at("mode").get<std::string>();
-            standaloneTable=mode=="table";standaloneDimension=mode=="dimension";newText=mode=="new-text";
-            if(standaloneTable || standaloneDimension || newText)mode="typeset";
+            standaloneTable=mode=="table";standaloneDimension=mode=="dimension";standaloneArrange=mode=="arrange";newText=mode=="new-text";
+            if(standaloneTable || standaloneDimension || standaloneArrange || newText)mode="typeset";
+            if(standaloneDimension && !selfTest)dimensionWorkspace.separate();
             if(mode=="typeset"){
                 openedAt=GetTickCount64();
                 focusFromPhotoshop();
@@ -998,7 +1044,7 @@ struct MenuToolsPanel {
                 tablePresetLibrary=event.value("table_presets",Json::object());
                 for(const auto& item:tablePresetLibrary.items())requireText(item.key());
             }
-            if(mode=="arrange"){focusFromPhotoshop();submit("arrange.read",Json::object());}
+            if(standaloneArrange){submit("arrange.read",Json::object());}
             else if(standaloneDimension)submit("dimension.read",Json::object());
             else if(mode=="split" || mode=="typeset")submit("text.read",Json::object());
             else changeSearch(ImGui::GetTime()-.18);
@@ -1101,6 +1147,19 @@ struct MenuToolsPanel {
             return;
         }
         const auto action=event.value("action",std::string());const auto& result=event.at("result");
+        if(standaloneArrange && action.rfind("arrange.",0)==0){
+            if(action=="arrange.apply"){saveViewSettings();send("hide");reset();}
+            else{
+                arrangement.receive(action,result);
+                if(action=="arrange.read"){
+                    revision=arrangement.revision;
+                    canvasAvailable=result.value("canvas_available",false);
+                    if(canvasAvailable && !thumbnail && canvasState==CanvasState::idle)requestCanvas();
+                    else if(!canvasAvailable){canvasState=CanvasState::limited;canvasMessage.clear();}
+                }
+            }
+            return;
+        }
         if(mode=="arrange"){
             if(action=="arrange.apply"){send("hide");reset();}
             else arrangement.receive(action,result);
@@ -1300,7 +1359,7 @@ struct MenuToolsPanel {
             if(actualRevision.empty()){
                 canvasState=CanvasState::failed;canvasMessage="画布回执缺少文字版本，请重试背景";return;
             }
-            if(revision!=actualRevision){revision=actualRevision;if(!standaloneDimension)changedText();}
+            if(revision!=actualRevision){revision=actualRevision;if(!standaloneDimension && !standaloneArrange)changedText();}
             if(!loadCanvas(result)){
                 canvasState=CanvasState::failed;canvasMessage="画布图像已过期，请重试背景";
                 traceTypeset("background-image-unavailable");
@@ -1310,7 +1369,7 @@ struct MenuToolsPanel {
                 canvasSourceWidth=result.value("source_width",0.f);
                 canvasSourceHeight=result.value("source_height",0.f);
                 tableLayoutDirty=true;
-                if(!standaloneDimension){
+                if(!standaloneDimension && !standaloneArrange){
                     const auto frame=objectTextFrame.is_object()?objectTextFrame:result.value("text_frame",Json(nullptr));
                     canvasReference=result.value("reference",false);
                     canvasTextFrame=(!canvasReference || newText) && frame.is_object();
@@ -1323,7 +1382,7 @@ struct MenuToolsPanel {
                     }
                 }
             }
-            if(!standaloneDimension)maybePrefetchFonts();
+            if(!standaloneDimension && !standaloneArrange)maybePrefetchFonts();
         } else if(action=="text.proof"){
             if(result.value("isolated",false)!=(backgroundMode!=0))return;
             if(result.value("table",false)){
@@ -1375,13 +1434,7 @@ struct MenuToolsPanel {
             if(directTextTool==textTab && resultKind=="replace"){
                 directTextTool=-1;
                 const bool preserveFocus=listPreserveFocus;listPreserveFocus=false;
-                const bool units=textTab==2 && tidyMode==9;
-                const int converted=resultCount;
                 continueTextResult(false,!preserveFocus);
-                if(units){
-                    unitStatus=converted>0?"已转大写 · "+std::to_string(converted)+" 处单位":"没有需要大写的单位";
-                    requireText(unitStatus);
-                }
                 tableEditing=tableFocus=false;
             }else if(!pendingCommitAction.empty()){
                 const bool expectedSplit=textTab==3;
@@ -1430,6 +1483,9 @@ struct MenuToolsPanel {
     void setTableSize(float width,float height);
     void drawStandaloneTable(float scale,float gap,float h,ImU32 pasteboardColor,bool available,bool hostForeground,
                              bool toolbarInTitle,ImVec2 titleStart,float windowButtonsX,float titleHeight);
+    void drawArrangeCanvas(float scale,ImU32 pasteboard,bool available);
+    void drawStandaloneArrange(float scale,float gap,float h,ImU32 pasteboardColor,bool available,bool hostForeground,
+                               bool toolbarInTitle,ImVec2 titleStart,float windowButtonsX,float titleHeight);
     void drawTableInspector(ImVec2 panelSize,float scale);
     void drawTable(float scale);
     ImVec2 tableSize()const;
@@ -1619,6 +1675,9 @@ struct MenuToolsPanel {
                         dimensionFlushAutoSave(true);
                         saveViewSettings();send("hide");ImGui::EndChild();reset();return;
                     }
+                    if(standaloneArrange){
+                        saveViewSettings();send("hide");ImGui::EndChild();reset();return;
+                    }
                     const bool tableDirty=(standaloneTable || tableObject)?!undoDrafts.empty():tablePlaced;
                     const bool anyDirty=multiText?multiModifiedCount()>0:(draft!=sourceDisplay || hasStyles() || draftListChanged || tableDirty);
                     if(anyDirty)ImGui::OpenPopup("关闭排版草稿");
@@ -1648,10 +1707,8 @@ struct MenuToolsPanel {
         if(pending && !writeProgress.empty())ImGui::TextWrapped("%s",writeProgress.c_str());
         const bool editableRead=typeset && (pendingAction=="text.canvas" || pendingAction=="text.fonts" || pendingAction=="text.find");
         ImGui::BeginDisabled((pending && mode!="search" && !editableRead && pendingAction!="text.preview" && pendingAction!="text.proof" && pendingAction!="arrange.plan") || !available);
-        if(mode=="arrange"){
-            arrangement.draw(scale,pending,hostForeground && available && !composingText() &&
-                (!pending || pendingAction=="arrange.plan"),error,
-                [&](const char* action,const Json& args){submit(action,args);});
+        if(standaloneArrange){
+            drawStandaloneArrange(scale,gap,h,pasteboardColor,available,hostForeground,toolbarInTitle,titleStart,windowButtonsX,titleHeight);
         }else if(standaloneDimension){
             drawStandaloneDimension(scale,gap,h,pasteboardColor,available,hostForeground,toolbarInTitle,titleStart,windowButtonsX,titleHeight);
         }else if(standaloneTable){
@@ -1918,4 +1975,5 @@ struct MenuToolsPanel {
 #include "TypesetInspector.h"
 #include "TypesetSidebar.h"
 #include "TablePanel.h"
+#include "ArrangeWorkspace.h"
 #include "DimensionPanel.h"

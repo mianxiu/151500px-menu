@@ -311,12 +311,17 @@ def _visible_cell(value):
     return any(not c.isspace() and c not in '\u200b\u200c\u200d\ufeff' for c in value)
 
 
-def _table_outlines(rows, family, bold_header):
+def _table_outlines(rows, family, bold_header, *, first_col_bold=False, cell_bolds=(), covered=()):
     glyph_options = {'text_family': family} if family else {}
     regular, bold = {}, {}
+    bold_set = set(cell_bolds) if cell_bolds else ()
+    covered_set = set(covered) if covered else ()
     for row, values in enumerate(rows):
-        cells = bold if row == 0 and bold_header else regular
-        for value in values:
+        for col, value in enumerate(values):
+            if covered_set and (row, col) in covered_set:
+                continue
+            is_bold = (row == 0 and bold_header) or (col == 0 and first_col_bold) or (f'{row},{col}' in bold_set)
+            cells = bold if is_bold else regular
             for line in value.split('\n'):
                 if _visible_cell(line):
                     cells[line] = None
@@ -466,8 +471,9 @@ def _draw_wrapped_cell(ops, name, outline, box, em, vertical, ink):
                 _op(ink,scale,0,0,scale,x,top,'cm',name,'Do Q')])
 
 
-def _table_rules(ops, width, height, edges, row_edges, radius, rule, kind, color, header_rule):
+def _table_rules(ops, width, height, edges, row_edges, radius, rule, kind, color, header_rule, merge_owner=None):
     count = len(row_edges)-1
+    cols = len(edges)-1
     if kind in ('grid','outer'):
         stroke_ink = _op(*(v / 255 for v in color), 'RG') if color else _op(.125, 'G')
         ops.extend([_op(stroke_ink,rule,'w'),_rect(rule/2,rule/2,width-rule,height-rule,radius-rule/2)+' S'])
@@ -483,12 +489,30 @@ def _table_rules(ops, width, height, edges, row_edges, radius, rule, kind, color
         return
     ops.extend(['q',_rect(0,0,width,height,radius)+' W n',_color(color) if color else '.125 g'])
     if kind=='grid':
-        ops.extend(_op(x-rule/2,0,rule,height,'re f') for x in edges[1:-1])
+        if not merge_owner:
+            ops.extend(_op(x-rule/2,0,rule,height,'re f') for x in edges[1:-1])
+        else:
+            for c in range(1, cols):
+                x = edges[c] - rule/2
+                for r in range(count):
+                    left_owner = merge_owner.get((r, c-1))
+                    right_owner = merge_owner.get((r, c))
+                    if left_owner is not None and left_owner == right_owner:
+                        continue
+                    ops.append(_op(x, row_edges[r], rule, row_edges[r+1]-row_edges[r], 're f'))
     for row in row_indices:
         if row == 0 or row == count:
             ops.append(_op(radius,0 if row == 0 else height-rule,width-2*radius,rule,'re f'))
-        else:
+        elif not merge_owner:
             ops.append(_op(0,row_edges[row]-rule/2,width,rule,'re f'))
+        else:
+            y = row_edges[row] - rule/2
+            for c in range(cols):
+                top_owner = merge_owner.get((row-1, c))
+                bot_owner = merge_owner.get((row, c))
+                if top_owner is not None and top_owner == bot_owner:
+                    continue
+                ops.append(_op(edges[c], y, edges[c+1]-edges[c], rule, 're f'))
     ops.append('Q')
 
 
@@ -545,10 +569,205 @@ def prepare_wrap(model):
     return _compose(model)
 
 
+def _compose_flow_tags(model, digest, progress=None):
+    rows, canvas = model['table'], model['canvas']
+    style = model.get('style', {})
+    width, height = canvas['width'], canvas['height']
+    density = canvas['resolution'] / 72
+    forms, resources = {}, []
+    if progress:
+        progress('正在生成标签字形')
+    header = style.get('header', False)
+    first_col = style.get('first_column_header', False)
+    bold_header = header and style.get('header_bold', False)
+    first_col_bold = first_col and style.get('first_column_bold', False)
+    cell_bolds = set(style.get('cell_bolds') or ())
+    outlines = _table_outlines(rows, style.get('font_family'), bold_header,
+                               first_col_bold=first_col_bold, cell_bolds=cell_bolds)
+    for i, (key, outline) in enumerate(outlines):
+        x, y, w, h = outline['bounds']
+        if not all(math.isfinite(v) for v in (x, y, w, h)) or min(w, h) <= 0:
+            raise ValueError('单元格没有可见的矢量轮廓')
+        name = f'/C{i}'
+        resources.append(_TableForm(name, (x-.02, y-.02, x+w+.02, y+h+.02), outline['path']))
+        forms[key] = name, x, y, w, h, outline.get('baseline', y+h), outline.get('advance', w)
+
+    font_size = style.get('font_size')
+    em = font_size * density if font_size is not None else min(12 * density, height * .45)
+    em = max(1e-2, em)
+    scale = em / 100
+    if 'padding_sides' in style:
+        pt, pr, pb, pl = (float(v) for v in style['padding_sides'])
+    elif 'padding' in style:
+        p = float(style['padding'])
+        pt, pr, pb, pl = p, p, p, p
+    else:
+        pt = pb = 6 * density
+        pl = pr = 12 * density
+    gap_x = float(style.get('gap_x', round(8 * density)))
+    gap_y = float(style.get('gap_y', round(8 * density)))
+    tag_min_w = float(style.get('tag_min_width', 0))
+    flow_wrap = style.get('flow_wrap', True)
+    flow_align = style.get('flow_align', 'left')
+    vertical_align = style.get('vertical_align', 'center')
+    pill = style.get('pill', False)
+    radius = float(style.get('radius', 0))
+    tag_border = style.get('tag_border', True)
+    border_width = float(style.get('border_width', density))
+    border_color = style.get('border_color')
+    fill, alternate = style.get('fill'), style.get('alternate_fill')
+    header_fill = style.get('header_fill') if header else None
+    header_text_color = style.get('header_text_color') if header else None
+    first_col_fill = style.get('first_column_fill') if first_col else None
+    first_col_text = style.get('first_column_text_color') if first_col else None
+    cell_fills = style.get('cell_fills') or {}
+    cell_text_colors = style.get('cell_text_colors') or {}
+    cell_border_colors = style.get('cell_border_colors') or {}
+
+    single_cells = {(value, (r == 0 and bold_header) or (c == 0 and first_col_bold) or (f'{r},{c}' in cell_bolds))
+                    for r, row in enumerate(rows) for c, value in enumerate(row) if '\n' not in value}
+    baseline_ratios = {}
+    for bold in (False, True):
+        matched = [outline for key, outline in forms.items() if key in single_cells and key[1] == bold]
+        above = max((b - y for _, _, y, _, _, b, _ in matched), default=0)
+        below = max((y + h - b for _, _, y, _, h, b, _ in matched), default=0)
+        baseline_ratios[bold] = (above - below) / 2
+
+    def measure_tag(r, c, value):
+        bold = (r == 0 and bold_header) or (c == 0 and first_col_bold) or (f'{r},{c}' in cell_bolds)
+        if '\n' in value:
+            parts = [forms.get((line, bold)) for line in value.split('\n')]
+            text_w = max((max(p[3], p[6]) for p in parts if p is not None), default=0) * scale
+            text_h = len(parts) * em * _CELL_LINE_HEIGHT
+        else:
+            _, _, _, gw, gh, _, advance = forms[(value, bold)]
+            text_w = max(gw, advance) * scale
+            text_h = max(gh * scale, em * _CELL_LINE_HEIGHT)
+        tag_w = min(width, max(tag_min_w, text_w + pl + pr, 1.0))
+        tag_h = max(text_h + pt + pb, em * _CELL_LINE_HEIGHT + pt + pb, 1.0)
+        return {'r': r, 'c': c, 'value': value, 'bold': bold, 'w': tag_w, 'h': tag_h}
+
+    lines = []
+    if flow_wrap:
+        current = []
+        cursor = 0.0
+        for r, row in enumerate(rows):
+            for c, value in enumerate(row):
+                if not _visible_cell(value):
+                    continue
+                item = measure_tag(r, c, value)
+                needed = item['w'] if not current else cursor + gap_x + item['w']
+                if current and needed > width + 1e-4:
+                    lines.append(current)
+                    current = [item]
+                    cursor = item['w']
+                else:
+                    current.append(item)
+                    cursor = needed
+        if current:
+            lines.append(current)
+    else:
+        for r, row in enumerate(rows):
+            current = [measure_tag(r, c, value) for c, value in enumerate(row) if _visible_cell(value)]
+            if current:
+                raw_w = sum(item['w'] for item in current) + gap_x * max(0, len(current) - 1)
+                if raw_w > width and raw_w > 0:
+                    shrink_x = width / raw_w
+                    for item in current:
+                        item['w'] = max(1.0, item['w'] * shrink_x)
+                lines.append(current)
+
+    line_heights = [max(item['h'] for item in line) for line in lines]
+    effective_gap_y = gap_y
+    total_h = sum(line_heights) + effective_gap_y * max(0, len(lines) - 1)
+    if total_h > height and total_h > 0:
+        v_scale = height / total_h
+        line_heights = [max(1.0, h * v_scale) for h in line_heights]
+        effective_gap_y *= v_scale
+        total_h = sum(line_heights) + effective_gap_y * max(0, len(lines) - 1)
+
+    spare_y = max(0.0, height - total_h)
+    y_cursor = spare_y if vertical_align == 'bottom' else spare_y / 2 if vertical_align == 'center' else 0.0
+
+    ops = [_op(1/density, 0, 0, -1/density, 0, height/density, 'cm')]
+    for line_idx, (line, line_h) in enumerate(zip(lines, line_heights)):
+        sum_w = sum(item['w'] for item in line)
+        effective_gap_x = gap_x
+        if not flow_wrap and len(line) > 1 and sum_w + effective_gap_x * (len(line) - 1) > width:
+            effective_gap_x = max(0.0, (width - sum_w) / (len(line) - 1))
+        line_w = sum_w + effective_gap_x * max(0, len(line) - 1)
+        if flow_align == 'center':
+            x_cursor = max(0.0, (width - line_w) / 2)
+        elif flow_align == 'right':
+            x_cursor = max(0.0, width - line_w)
+        elif flow_align == 'justify' and len(line) > 1:
+            x_cursor = 0.0
+            effective_gap_x = max(0.0, (width - sum_w) / (len(line) - 1))
+        else:
+            x_cursor = 0.0
+
+        for item in line:
+            r, c, value, bold = item['r'], item['c'], item['value'], item['bold']
+            x, y, w, h = x_cursor, y_cursor, item['w'], line_h
+            x_cursor += w + effective_gap_x
+            coord = f'{r},{c}'
+            custom_fill = cell_fills.get(coord)
+            bg = (custom_fill if custom_fill is not None else
+                  header_fill if r == 0 and header_fill else
+                  first_col_fill if c == 0 and first_col_fill else
+                  alternate if r % 2 and alternate else fill)
+            tag_r = min(w, h) / 2 if pill else min(radius, w / 2, h / 2)
+            custom_border = cell_border_colors.get(coord)
+            draw_outline = tag_border or custom_border is not None
+            stroke_limit = min(w, h) * .49 if 'border_width' in style else min(w / 12, h / 12)
+            cell_rule = min(border_width, stroke_limit) if draw_outline else 0.0
+            if bg:
+                ops.extend([_color(bg), _rect(x, y, w, h, tag_r) + ' f'])
+            if draw_outline and cell_rule > 0:
+                b_col = custom_border if custom_border is not None else border_color
+                stroke_ink = _op(*(v / 255 for v in b_col), 'RG') if b_col else _op(.125, 'G')
+                ops.extend([_op(stroke_ink, cell_rule, 'w'),
+                            _rect(x + cell_rule/2, y + cell_rule/2, w - cell_rule, h - cell_rule, max(0.0, tag_r - cell_rule/2)) + ' S'])
+
+            pad_t, pad_r, pad_b, pad_l = _fit_sides((pt, pr, pb, pl), w, h, 2/3)
+            pad_t, pad_r, pad_b, pad_l = (max(cell_rule, v) for v in (pad_t, pad_r, pad_b, pad_l))
+            cw, ch = max(1e-3, w - pad_l - pad_r), max(1e-3, h - pad_t - pad_b)
+            tone = 1 if bg and sum(a * b for a, b in zip(bg, (.299, .587, .114))) < 255 * .42 else .125
+            t_col = (cell_text_colors.get(coord) or
+                     (header_text_color if r == 0 and header_text_color else None) or
+                     (first_col_text if c == 0 and first_col_text else None) or
+                     style.get('text_color'))
+            ink = _color(t_col) if t_col is not None else _op(tone, 'g')
+            if '\n' in value:
+                _draw_cell_lines(ops, value, bold, forms, (x + pad_l, y + pad_t, cw, ch), em, 'center', 'center', ink)
+            else:
+                name, gx, gy, gw, gh, baseline, _ = forms[(value, bold)]
+                item_scale = scale
+                shrink = min(1.0, cw / (gw * item_scale), ch / (gh * item_scale))
+                if shrink < 1.0:
+                    item_scale *= shrink * .98
+                if item_scale < 1e-4:
+                    raise ValueError('表格单元格过小')
+                left = pad_l + (cw - gw * item_scale) / 2
+                top = pad_t + ch / 2 + baseline_ratios[bold] * item_scale + (gy - baseline) * item_scale
+                top = max(pad_t, min(h - pad_b - gh * item_scale, top))
+                ops.append(_op('q', ink, item_scale, 0, 0, item_scale, x + left - gx * item_scale, y + top - gy * item_scale, 'cm', name, 'Do Q'))
+        y_cursor += line_h + effective_gap_y
+        if progress:
+            progress(f'标签已排版 {line_idx+1}/{len(lines)} 行')
+
+    row_edges = [0.0, float(height)]
+    col_edges = [0.0, float(width)]
+    return TableLayout(digest, width, height, density, tuple(row_edges), 0., tuple(col_edges),
+                       (), tuple(resources), tuple(ops))
+
+
 def _compose(model, progress=None):
     digest = hashlib.sha256(source(model)).hexdigest()
     rows, canvas = model['table'], model['canvas']
     style = model.get('style', {})
+    if style.get('mode') == 'flow-tags':
+        return _compose_flow_tags(model, digest, progress)
     width, height = canvas['width'], canvas['height']
     density = canvas['resolution'] / 72
     forms, resources = {}, []
@@ -563,15 +782,41 @@ def _compose(model, progress=None):
     stroke_limit = min(smallest,row_h)*.49 if 'border_width' in style else min(smallest/12,row_h/12)
     rule = min(style.get('border_width',density),stroke_limit)
     tags = style.get('mode')=='tags'
+    has_tag_gaps = tags and ('gap_x' in style or 'gap_y' in style) and 'margin' not in style and 'margin_sides' not in style
+    if has_tag_gaps:
+        gx = style.get('gap_x', round(6 * density))
+        gy = style.get('gap_y', round(6 * density))
+        effective_style = {**style, 'margin_sides': [gy / 2, gx / 2, gy / 2, gx / 2]}
+    else:
+        effective_style = style
     separated = tags or style.get('margin',0)>0 or any(style.get('margin_sides',()))
     radius = style.get('radius',0)
+    pill = style.get('pill', False)
     outer = min(radius,smallest/2,row_h/2)
     fill, alternate = style.get('fill'), style.get('alternate_fill')
     cell_fills = style.get('cell_fills') or {}
+    cell_text_colors = style.get('cell_text_colors') or {}
+    cell_border_colors = style.get('cell_border_colors') or {}
+    cell_bolds = set(style.get('cell_bolds') or ())
     header = style.get('header',False)
     header_fill = style.get('header_fill') if header else None
     header_text_color = style.get('header_text_color') if header else None
     header_rule = header and not tags and len(rows) > 1 and style.get('header_rule',False)
+    first_col = style.get('first_column_header', False)
+    first_col_fill = style.get('first_column_fill') if first_col else None
+    first_col_text = style.get('first_column_text_color') if first_col else None
+    first_col_bold = first_col and style.get('first_column_bold', False)
+    merges = style.get('merges') or []
+    merge_anchor = {}
+    merge_owner = {}
+    covered = set()
+    for r0, c0, rs, cs in merges:
+        merge_anchor[(r0, c0)] = (rs, cs)
+        for rr in range(r0, r0 + rs):
+            for cc in range(c0, c0 + cs):
+                merge_owner[(rr, cc)] = (r0, c0)
+                if (rr, cc) != (r0, c0):
+                    covered.add((rr, cc))
     border_kind = style.get('border_style','grid') if not tags else 'grid'
     cell_outline = border_kind=='grid' and (not tags or style.get('tag_border',True))
     content_rule = rule if cell_outline or (not tags and border_kind!='none') or header_rule else 0
@@ -589,7 +834,15 @@ def _compose(model, progress=None):
         outer = min(radius,smallest/2,min(row_heights)/2)
     else:
         row_edges = [row*row_h for row in range(len(rows)+1)]
-    outlines = wrap.outlines.items() if wrap else _table_outlines(rows,style.get('font_family'),bold_header)
+    outline_extra = {}
+    if first_col_bold:
+        outline_extra['first_col_bold'] = True
+    if cell_bolds:
+        outline_extra['cell_bolds'] = cell_bolds
+    if covered:
+        outline_extra['covered'] = covered
+    outlines = (wrap.outlines.items() if wrap else
+                _table_outlines(rows,style.get('font_family'),bold_header,**outline_extra))
     for i, (key, outline) in enumerate(outlines):
         x, y, w, h = outline['bounds']
         if not all(math.isfinite(v) for v in (x,y,w,h)) or min(w,h)<=0:
@@ -604,24 +857,37 @@ def _compose(model, progress=None):
     if not separated:
         if fill:
             ops.extend([_color(fill),_rect(0,0,width,height,outer)+' f'])
+        if first_col_fill:
+            ops.extend(['q',_rect(0,0,width,height,outer)+' W n',_color(first_col_fill),_op(0,0,edges[1],height,'re f'),'Q'])
         if header_fill:
             ops.extend(['q',_rect(0,0,width,height,outer)+' W n',_color(header_fill),_op(0,0,width,row_heights[0],'re f'),'Q'])
         if alternate:
             ops.extend(['q',_rect(0,0,width,height,outer)+' W n',_color(alternate)])
-            ops.extend(_op(0,row_edges[r],width,row_heights[r],'re f') for r in range(1,len(rows),2))
+            if first_col_fill:
+                ops.extend(_op(edges[1],row_edges[r],width-edges[1],row_heights[r],'re f') for r in range(1,len(rows),2))
+            else:
+                ops.extend(_op(0,row_edges[r],width,row_heights[r],'re f') for r in range(1,len(rows),2))
             ops.append('Q')
-        if cell_fills:
+        if cell_fills or merges:
             ops.extend(['q',_rect(0,0,width,height,outer)+' W n'])
             for r in range(len(rows)):
                 for c in range(len(rows[0])):
+                    if (r, c) in covered:
+                        continue
+                    rs, cs = merge_anchor.get((r, c), (1, 1))
                     custom_fill = cell_fills.get(f'{r},{c}')
                     if custom_fill is not None:
-                        ops.extend([_color(custom_fill),_op(edges[c],row_edges[r],edges[c+1]-edges[c],row_heights[r],'re f')])
+                        ops.extend([_color(custom_fill),_op(edges[c],row_edges[r],edges[c+cs]-edges[c],row_edges[r+rs]-row_edges[r],'re f')])
+                    elif (rs > 1 or cs > 1):
+                        bg_m = header_fill if r==0 and header_fill else first_col_fill if c==0 and first_col_fill else alternate if r%2 and alternate else fill
+                        if bg_m:
+                            ops.extend([_color(bg_m),_op(edges[c],row_edges[r],edges[c+cs]-edges[c],row_edges[r+rs]-row_edges[r],'re f')])
             ops.append('Q')
-        _table_rules(ops,width,height,edges,row_edges,outer,rule,border_kind,border_color,header_rule)
+        _table_rules(ops,width,height,edges,row_edges,outer,rule,border_kind,border_color,header_rule,merge_owner or None)
     vertical_align = style.get('vertical_align', 'top' if 'padding_sides' in style else 'center')
     nominal_scale = nominal_em/100
-    single_cells = {(value,r==0 and bold_header) for r,row in enumerate(rows) for value in row if '\n' not in value}
+    single_cells = {(value,(r==0 and bold_header) or (c==0 and first_col_bold) or (f'{r},{c}' in cell_bolds))
+                    for r,row in enumerate(rows) for c,value in enumerate(row) if '\n' not in value and (r,c) not in covered}
     baseline_ratios = {}
     for bold in (False,True):
         outlines = [outline for key,outline in forms.items() if key in single_cells and key[1]==bold]
@@ -630,35 +896,54 @@ def _compose(model, progress=None):
         baseline_ratios[bold] = (above-below)/2
     if separated:
         if border_kind!='grid':
-            _table_rules(ops,width,height,edges,row_edges,outer,rule,border_kind,border_color,header_rule)
+            _table_rules(ops,width,height,edges,row_edges,outer,rule,border_kind,border_color,header_rule,merge_owner or None)
         elif header_rule:
-            _table_rules(ops,width,height,edges,row_edges,outer,rule,'none',border_color,True)
+            _table_rules(ops,width,height,edges,row_edges,outer,rule,'none',border_color,True,merge_owner or None)
     frames = []
     for r,row in enumerate(rows):
         if wrap:
             frames.append([])
         for c,value in enumerate(row):
-            bold = r==0 and bold_header
+            if (r, c) in covered:
+                if wrap:
+                    frames[-1].append(_TableCellFrame((edges[c],row_edges[r],0,0),(edges[c],row_edges[r],0,0),1))
+                continue
+            coord = f'{r},{c}'
+            bold = (r==0 and bold_header) or (c==0 and first_col_bold) or (coord in cell_bolds)
             key = value,bold
-            span = edges[c+1]-edges[c]
-            margin, padding, cell_rule = wrap.insets[c] if wrap else _cell_insets(style,span,row_h,density,content_rule,tags)
+            rs, cs = merge_anchor.get((r, c), (1, 1))
+            span = edges[c+cs]-edges[c]
+            cell_h_total = row_edges[r+rs]-row_edges[r]
+            margin, padding, cell_rule = (wrap.insets[c] if (wrap and rs==1 and cs==1)
+                                          else _cell_insets(effective_style,span,cell_h_total,density,content_rule,tags))
             mt, mr, mb, ml = margin
-            x,y,w,h = edges[c]+ml,row_edges[r]+mt,span-mr-ml,row_heights[r]-mt-mb
+            x,y,w,h = edges[c]+ml,row_edges[r]+mt,span-mr-ml,cell_h_total-mt-mb
             if wrap:
                 cell_rule = min(cell_rule, min(w,h)*.49)
             pt, pr, pb, pl = padding
-            custom_fill = cell_fills.get(f'{r},{c}')
-            bg = custom_fill if custom_fill is not None else (header_fill if r==0 and header_fill else alternate if r%2 and alternate else fill)
+            custom_fill = cell_fills.get(coord)
+            bg = (custom_fill if custom_fill is not None else
+                  header_fill if r==0 and header_fill else
+                  first_col_fill if c==0 and first_col_fill else
+                  alternate if r%2 and alternate else fill)
             has_ink = _visible_cell(value)
             if wrap:
                 line_count = wrap.outlines[wrap.cells[r,c]]['line_count'] if has_ink else value.count('\n')+1
                 frames[-1].append(_TableCellFrame((x,y,w,h),(x+pl,y+pt,w-pl-pr,h-pt-pb),line_count))
+            custom_border = cell_border_colors.get(coord)
             if separated and (not tags or has_ink):
+                cell_r = min(w, h) / 2 if (tags and pill) else radius
                 if bg:
-                    ops.extend([_color(bg),_rect(x,y,w,h,radius)+' f'])
-                if cell_outline:
-                    ops.extend([_op(stroke_ink,cell_rule,'w'),
-                        _rect(x+cell_rule/2,y+cell_rule/2,w-cell_rule,h-cell_rule,radius-cell_rule/2)+' S'])
+                    ops.extend([_color(bg),_rect(x,y,w,h,cell_r)+' f'])
+                if cell_outline or custom_border is not None:
+                    b_ink = _op(*(v / 255 for v in custom_border), 'RG') if custom_border is not None else stroke_ink
+                    b_rule = cell_rule if cell_rule > 0 else min(rule, min(w,h)*.49)
+                    ops.extend([_op(b_ink,b_rule,'w'),
+                        _rect(x+b_rule/2,y+b_rule/2,w-b_rule,h-b_rule,max(0.0,cell_r-b_rule/2))+' S'])
+            elif not separated and custom_border is not None:
+                b_ink = _op(*(v / 255 for v in custom_border), 'RG')
+                b_rule = min(rule, min(w,h)*.49)
+                ops.extend([_op(b_ink,b_rule,'w'),_rect(x+b_rule/2,y+b_rule/2,w-b_rule,h-b_rule,0)+' S'])
             if not has_ink:
                 continue
             scale = nominal_scale if font_size is not None else min(12*density,h*.55)/100
@@ -666,7 +951,10 @@ def _compose(model, progress=None):
             if align=='inherit':
                 align = model.get('align','left')
             tone = 1 if bg and sum(a*b for a,b in zip(bg,(.299,.587,.114)))<255*.42 else .125
-            color = header_text_color if r==0 and header_text_color else style.get('text_color')
+            color = (cell_text_colors.get(coord) or
+                     (header_text_color if r==0 and header_text_color else None) or
+                     (first_col_text if c==0 and first_col_text else None) or
+                     style.get('text_color'))
             ink = _color(color) if color is not None else _op(tone,'g')
             if wrap:
                 cell = wrap.cells[r,c]

@@ -391,9 +391,15 @@ inline void MenuToolsPanel::dimensionStartEllipse(int index){
     dimensionEllipse={};
     dimensionEllipse.active=true;
     dimensionEllipse.index=index;
+    dimensionEllipse.previewKind=(index>=0 && dimensionModel.items[index].measureKind==2)?2:1;
+    dimensionEllipse.rayAngle=0.0;
+    dimensionEllipse.trueCircle=true;
     auto& g=dimensionEllipse.guide;
-    if(index>=0)g=DimensionMath::EllipseGuide::fromItem(dimensionModel.items[index]);
-    else{
+    if(index>=0){
+        g=DimensionMath::EllipseGuide::fromItem(dimensionModel.items[index]);
+        dimensionEllipse.rayAngle=dimensionModel.items[index].ellipseAngle;
+        dimensionEllipse.trueCircle=(dimensionModel.items[index].ellipseTrueRadius>0.0);
+    }else{
         const double fit=std::max(.01f,lastBaseFit*canvasZoom);
         const DimensionMath::Vec2 center{dimensionDocSize.x*.5-canvasPan.x/fit,dimensionDocSize.y*.5-canvasPan.y/fit};
         if(!dimensionModel.perspective.inverse(center,g.center))g.center=center;
@@ -405,7 +411,7 @@ inline void MenuToolsPanel::dimensionStartEllipse(int index){
 }
 
 inline void MenuToolsPanel::dimensionPlaceEllipse(int kind){
-    const auto& e=dimensionEllipse;
+    auto& e=dimensionEllipse;
     if(!e.active || e.drag>=0 || (kind!=1 && kind!=2) || e.guide.radius.length()<1. || e.guide.depth<1.)return;
     if(e.index>=int(dimensionModel.items.size()) || (e.index<0 && !dimensionModel.canAdd()))return;
     dimensionCheckpoint();
@@ -415,9 +421,15 @@ inline void MenuToolsPanel::dimensionPlaceEllipse(int kind){
         item.id=dimensionModel.nextId++;
         item.offset=0.;
     }else dimensionSelected=e.index;
-    e.guide.measure(dimensionModel.items[dimensionSelected],kind);
+    e.guide.measure(dimensionModel.items[dimensionSelected],kind,e.rayAngle,e.trueCircle);
     dimensionCustomLabelId=-1;
-    dimensionEllipse={};
+    e.previewKind=kind;
+    if(e.keepPlane && e.index<0 && dimensionModel.canAdd()){
+        // Keep the ellipse plane active so the user can establish additional R / Ø dimensions on it.
+        e.rayAngle=std::fmod(e.rayAngle+0.7853981633974483+3.141592653589793,6.283185307179586)-3.141592653589793;
+    }else{
+        dimensionEllipse={};
+    }
 }
 
 inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,bool available){
@@ -627,7 +639,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         const auto key=face+"\n"+text;
         auto& glyph=dimensionGlyphs[key];
         if(!glyph.image && glyph.frame!=glyphFrame && glyph.widthEm>=0){
-            if(!fontSampleScope)fontSampleScope=fontSampleWork().begin(GetWindow(window,GW_OWNER),window);
+            if(!fontSampleScope)fontSampleScope=fontSampleWork().begin(menuWorkspace(),window);
             auto result=fontSampleWork().request(fontSampleScope,glyphFrame,key,wideText,wideText(text),1024,64,32.f,face);
             if(result){
                 if(result->status==FontSampleRaster::Result::pixels &&
@@ -803,10 +815,10 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             const auto botLR=rig.cylLeftRight(0.0),topLR=rig.cylLeftRight(1.0);
             const ImVec2 sB0=toScreen(botLR[0]),sB1=toScreen(botLR[1]),sT1=toScreen(topLR[1]),sC0=toScreen(rig.origin);
             activeBadgeRects[0]=calcBadge({(sB0.x+sB1.x)*.5f,sC0.y+float(rig.cylBottomRadiusPx()*rig.cylFlatness())*fit+10.f*scale},
-                rig.formatLength(rig.refLength[0],int(DimensionMath::MeasureKind::Diameter)));
+                rig.formatLength(rig.refLength[0],int(DimensionMath::MeasureKind::Diameter),dimensionModel.style.uppercaseUnits));
             activeBadgeValid[0]=true;
             activeBadgeRects[2]=calcBadge({(sB1.x+sT1.x)*.5f+26.f*scale,(sB1.y+sT1.y)*.5f},
-                "H "+rig.formatLength(rig.refLength[2]));
+                "H "+rig.formatLength(rig.refLength[2],0,dimensionModel.style.uppercaseUnits));
             activeBadgeValid[2]=true;
         }else{
             const ImVec2 sO=toScreen(rig.origin);
@@ -814,7 +826,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             const char* tags[3]={"X","Y","Z"};
             for(int k=0;k<3;++k){
                 const ImVec2 mid{(sO.x+ends[k].x)*.5f,(sO.y+ends[k].y)*.5f};
-                activeBadgeRects[k]=calcBadge(mid,std::string(tags[k])+" "+rig.formatLength(rig.effectiveRefLength(k)));
+                activeBadgeRects[k]=calcBadge(mid,std::string(tags[k])+" "+rig.formatLength(rig.effectiveRefLength(k),0,dimensionModel.style.uppercaseUnits));
                 activeBadgeValid[k]=true;
             }
         }
@@ -1187,6 +1199,8 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             }else if(dimensionDragKind==4){
                 it.offset=DimensionMath::computeOffset(itemRig,it.p1,it.p2,it.axis,it.extAxis,mouseDoc,it.customExt,it.customExtDir);
             }
+            if((dimensionDragKind==2 || dimensionDragKind==3) && it.ellipseRatio>0 && it.ellipseTrueRadius>0)
+                it.ellipseTrueRadius=DimensionMath::EllipseGuide::fromItem(it).majorRadius();
         }
         if(dimensionDragKind && ImGui::IsMouseReleased(0)){
             dimensionDragKind=0;
@@ -1294,9 +1308,9 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
                     draw.AddText({ba.x+3.f*scale,ba.y+2.f*scale},col,text.c_str());
                 };
                 drawBadge({(sB0.x+sB1.x)*.5f,sC0.y+float(r.cylBottomRadiusPx()*r.cylFlatness())*fit+10.f*scale},
-                          cCyl,r.formatLength(r.refLength[0],int(DimensionMath::MeasureKind::Diameter)));
+                          cCyl,r.formatLength(r.refLength[0],int(DimensionMath::MeasureKind::Diameter),dimensionModel.style.uppercaseUnits));
                 drawBadge({(sB1.x+sT1.x)*.5f+26.f*scale,(sB1.y+sT1.y)*.5f},
-                          cZ,"H "+r.formatLength(r.refLength[2]));
+                          cZ,"H "+r.formatLength(r.refLength[2],0,dimensionModel.style.uppercaseUnits));
                 const float hr=(dimensionToolMode==0?6.f:4.f)*scale;
                 const char* hLabels[5]={"C0","R0","E","C1","R1"};
                 const ImU32 hCols[5]={rgba(255,255,255,1.f),cCyl,cY,cZ,rgba(240,210,90,.95f)};
@@ -1357,7 +1371,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
             draw.AddLine(sO,ends[k],axisCols[k],2.2f*scale);
             if(isActive){
                 const ImVec2 mid{(sO.x+ends[k].x)*.5f,(sO.y+ends[k].y)*.5f};
-                const std::string badge=std::string(tags[k])+" "+r.formatLength(r.effectiveRefLength(k));
+                const std::string badge=std::string(tags[k])+" "+r.formatLength(r.effectiveRefLength(k),0,dimensionModel.style.uppercaseUnits);
                 MenuTextStyle sec(MenuTextRole::Secondary);
                 const auto ts=ImGui::CalcTextSize(badge.c_str());
                 const ImVec2 ba{mid.x-ts.x*.5f-3.f*scale,mid.y-ts.y*.5f-2.f*scale};
@@ -1583,7 +1597,7 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
               :(dimensionDraftItem.p2-dimensionDraftItem.p1).length()/std::max(1e-6,draftRig.pxPerUnit(0)));
         const char* axisTag[]={"X","Y","Z","2D"};
         const std::string tag=dimensionDraftItem.measureKind==1?"Ø":dimensionDraftItem.measureKind==2?"R":axisTag[std::clamp(dimensionDraftItem.axis,0,3)];
-        const std::string tip=tag+" · "+draftRig.formatLength(v,dimensionDraftItem.measureKind);
+        const std::string tip=tag+" · "+draftRig.formatLength(v,dimensionDraftItem.measureKind,dimensionModel.style.uppercaseUnits);
         MenuTextStyle sec(MenuTextRole::Secondary);
         const auto ts=ImGui::CalcTextSize(tip.c_str());
         const ImVec2 bp{s2.x+10.f*scale,s2.y-ts.y-6.f*scale};
@@ -1667,60 +1681,133 @@ inline void MenuToolsPanel::drawDimensionCanvas(float scale,ImU32 pasteboard,boo
         auto& g=edit.guide;
         const auto handles=[&]{
             const auto v=g.crossRadius();
-            return std::array<DimensionMath::Vec2,5>{g.center,g.center+g.radius,g.center-g.radius,g.center+v,g.center-v};
+            return std::array<DimensionMath::Vec2,6>{
+                g.center,g.center+g.radius,g.center-g.radius,g.center+v,g.center-v,
+                g.point(edit.rayAngle)+g.rayVector(edit.rayAngle).normalized()*(18.*scale/fit)};
         };
-        int hot=-1;
-        if(canInteract && canvasOver && mapped){
-            const auto pts=handles();
-            float best=10.f*scale;
-            for(int k=0;k<5;k++){
-                const auto p=toScreen(pts[k]);
-                const float d=std::hypot(p.x-io.MousePos.x,p.y-io.MousePos.y);
-                if(d<best){hot=k;best=d;}
-            }
-            if(hot<0 && g.contains(mouseDoc))hot=0;
-            if(ImGui::IsMouseClicked(0)){
-                edit.drag=hot<0?5:hot;
-                edit.origin=hot==0?mouseDoc-g.center:mouseDoc;
-            }
-            const int part=edit.drag>=0?edit.drag:hot;
-            if(part==0)canvasCursor=ImGuiMouseCursor_ResizeAll;
-            else if(part==1 || part==2)navigationPointer=CanvasPointer::rotate;
-            else if(part==3 || part==4)canvasCursor=resizePointer(toScreen(pts[0]),toScreen(pts[part]));
-            else navigationPointer=CanvasPointer::focus;
-        }
-        if(edit.drag>=0){
-            if(canInteract && mapped && (ImGui::IsMouseDown(0) || ImGui::IsMouseReleased(0))){
-                const auto v=mouseDoc-g.center;
-                if(edit.drag==0)g.center=mouseDoc-edit.origin;
-                else if(edit.drag==5){
-                    if((mouseDoc-edit.origin).length()*fit>3.*scale)g.fitBox(edit.origin,mouseDoc,io.KeyShift);
-                }else if(edit.drag<=2 && v.length()>=1.){
-                    g.radius=v*(edit.drag==1?1.:-1.);
-                    if(io.KeyShift)g.depth=v.length();
-                }else if(edit.drag>=3)g.depth=std::max(1.,std::abs(v.dot(g.radius.normalized().perp())));
-            }
-            if(!canInteract || !ImGui::IsMouseDown(0))edit.drag=-1;
-        }
-        const auto pts=handles();
-        const ImU32 blue=rgba(46,147,255),mint=rgba(51,212,193),edge=rgba(12,20,34,.84f);
+        // Floating canvas action pills directly below the ellipse plane for one-click Ø / R creation!
+        const auto ellScreenCenter=toScreen(g.center);
+        float ellBottomY=ellScreenCenter.y;
         std::array<ImVec2,96> ring;
-        for(size_t k=0;k<ring.size();++k)ring[k]=toScreen(g.point(double(k)*6.283185307179586/ring.size()));
-        draw.AddPolyline(ring.data(),int(ring.size()),edge,ImDrawFlags_Closed,3.5f*scale);
-        draw.AddPolyline(ring.data(),int(ring.size()),mint,ImDrawFlags_Closed,1.5f*scale);
-        for(int i:{1,3}){
-            draw.AddLine(toScreen(pts[i]),toScreen(pts[i+1]),edge,3.f*scale);
-            draw.AddLine(toScreen(pts[i]),toScreen(pts[i+1]),i==1?blue:mint,1.5f*scale);
+        for(size_t k=0;k<ring.size();++k){
+            ring[k]=toScreen(g.point(double(k)*6.283185307179586/ring.size()));
+            ellBottomY=std::max(ellBottomY,ring[k].y);
         }
-        for(int k=0;k<5;k++){
-            const auto p=toScreen(pts[k]);
-            if(canInteract && edit.drag<0)
-                dimensionQA[k+1]={LONG(p.x)-4,LONG(p.y)-4,LONG(p.x)+4,LONG(p.y)+4};
-            const float r=(k==hot || k==edit.drag?7.f:5.f)*scale;
-            draw.AddCircleFilled(p,r+2.f*scale,edge);
-            draw.AddCircleFilled(p,r,k==0?rgba(255,255,255):k<3?blue:mint);
+        const float pillH=26.f*scale,pillGap=6.f*scale,pillPadX=10.f*scale;
+        const char* pillLabels[3]={"建立 Ø 直径","建立 R 半径","退出椭圆"};
+        float pillWs[3]{},totalPillW=0.f;
+        for(int k=0;k<3;++k){
+            pillWs[k]=ImGui::CalcTextSize(pillLabels[k]).x+2.f*pillPadX;
+            totalPillW+=pillWs[k]+(k?pillGap:0.f);
         }
-        if(canInteract && canvasOver && ImGui::IsMouseClicked(1))edit={};
+        const float pillY=std::clamp(ellBottomY+12.f*scale,p.y+8.f*scale,end.y-pillH-8.f*scale);
+        float pillX=std::clamp(ellScreenCenter.x-totalPillW*.5f,p.x+8.f*scale,std::max(p.x+8.f*scale,end.x-totalPillW-8.f*scale));
+        std::array<ImRect,3> pillRects;
+        for(int k=0;k<3;++k){
+            pillRects[k]={{pillX,pillY},{pillX+pillWs[k],pillY+pillH}};
+            pillX+=pillWs[k]+pillGap;
+        }
+        int hotPill=-1;
+        if(canInteract && edit.drag<0 && canvasOver){
+            for(int k=0;k<3;++k)if(pillRects[k].Contains(io.MousePos)){hotPill=k;break;}
+        }
+        if(hotPill>=0){
+            canvasCursor=ImGuiMouseCursor_Hand;
+            if(ImGui::IsMouseClicked(0)){
+                if(hotPill==0)dimensionPlaceEllipse(1);
+                else if(hotPill==1)dimensionPlaceEllipse(2);
+                else dimensionEllipse={};
+            }
+        }
+        if(dimensionEllipse.active){
+            int hot=-1;
+            if(canInteract && canvasOver && mapped && hotPill<0){
+                const auto pts=handles();
+                float best=11.f*scale;
+                // Prioritize handle 5 (the orange R/Ø measurement ray handle on the ellipse rim)
+                for(int k:{5,0,1,2,3,4}){
+                    const auto sp=toScreen(pts[k]);
+                    const float d=std::hypot(sp.x-io.MousePos.x,sp.y-io.MousePos.y);
+                    if(d<best){hot=k;best=d;}
+                }
+                if(hot<0 && g.contains(mouseDoc))hot=0;
+                if(ImGui::IsMouseClicked(0)){
+                    edit.drag=hot<0?6:hot;
+                    edit.origin=hot==0?mouseDoc-g.center:mouseDoc;
+                }
+                const int part=edit.drag>=0?edit.drag:hot;
+                if(part==0)canvasCursor=ImGuiMouseCursor_ResizeAll;
+                else if(part==1 || part==2 || part==5)navigationPointer=CanvasPointer::rotate;
+                else if(part==3 || part==4)canvasCursor=resizePointer(toScreen(pts[0]),toScreen(pts[part]));
+                else navigationPointer=CanvasPointer::focus;
+            }
+            if(edit.drag>=0){
+                if(canInteract && mapped && (ImGui::IsMouseDown(0) || ImGui::IsMouseReleased(0))){
+                    const auto v=mouseDoc-g.center;
+                    if(edit.drag==0)g.center=mouseDoc-edit.origin;
+                    else if(edit.drag==6){
+                        if((mouseDoc-edit.origin).length()*fit>3.*scale)g.fitBox(edit.origin,mouseDoc,io.KeyShift);
+                    }else if(edit.drag==5){
+                        double theta=g.angleForPoint(mouseDoc);
+                        if(io.KeyShift)theta=std::round(theta/(3.141592653589793/12.0))*(3.141592653589793/12.0);
+                        edit.rayAngle=theta;
+                    }else if(edit.drag<=2 && v.length()>=1.){
+                        g.radius=v*(edit.drag==1?1.:-1.);
+                        if(io.KeyShift)g.depth=v.length();
+                    }else if(edit.drag>=3)g.depth=std::max(1.,std::abs(v.dot(g.radius.normalized().perp())));
+                }
+                if(!canInteract || !ImGui::IsMouseDown(0))edit.drag=-1;
+            }
+            const auto pts=handles();
+            const ImU32 blue=rgba(46,147,255),mint=rgba(51,212,193),orange=rgba(255,148,46),edge=rgba(12,20,34,.84f);
+            for(size_t k=0;k<ring.size();++k)ring[k]=toScreen(g.point(double(k)*6.283185307179586/ring.size()));
+            draw.AddPolyline(ring.data(),int(ring.size()),edge,ImDrawFlags_Closed,3.5f*scale);
+            draw.AddPolyline(ring.data(),int(ring.size()),mint,ImDrawFlags_Closed,1.5f*scale);
+            for(int i:{1,3}){
+                draw.AddLine(toScreen(pts[i]),toScreen(pts[i+1]),edge,2.5f*scale);
+                draw.AddLine(toScreen(pts[i]),toScreen(pts[i+1]),i==1?blue:mint,1.2f*scale);
+            }
+            // Live preview of the Ø / R measurement line on the ellipse plane!
+            const auto ray=g.rayVector(edit.rayAngle);
+            const auto previewP1=toScreen(edit.previewKind==2?g.center:g.center-ray);
+            const auto previewP2=toScreen(g.center+ray);
+            draw.AddLine(previewP1,previewP2,edge,4.5f*scale);
+            draw.AddLine(previewP1,previewP2,orange,2.4f*scale);
+            draw.AddLine(previewP2,toScreen(pts[5]),orange,1.f*scale);
+            // Preview readout pill
+            const auto& activeRig=dimensionModel.directRig;
+            const double measPx=(edit.trueCircle?g.majorRadius():ray.length())*(edit.previewKind==1?2.0:1.0);
+            const double measVal=activeRig.unit==DimensionMath::Unit::px?measPx:measPx/std::max(1e-6,activeRig.pxPerUnit(0));
+            const std::string previewText=activeRig.formatLength(measVal,edit.previewKind,dimensionModel.style.uppercaseUnits);
+            requireText(previewText);
+            const ImVec2 midPt{(previewP1.x+previewP2.x)*.5f,(previewP1.y+previewP2.y)*.5f-16.f*scale};
+            const auto tSz=ImGui::CalcTextSize(previewText.c_str());
+            const ImVec2 bMin{midPt.x-tSz.x*.5f-6.f*scale,midPt.y-tSz.y*.5f-3.f*scale};
+            const ImVec2 bMax{midPt.x+tSz.x*.5f+6.f*scale,midPt.y+tSz.y*.5f+3.f*scale};
+            draw.AddRectFilled(bMin,bMax,rgba(20,25,34,.92f),4.f*scale);
+            draw.AddRect(bMin,bMax,orange,4.f*scale,0,scale);
+            draw.AddText({bMin.x+6.f*scale,bMin.y+3.f*scale},rgba(255,255,255),previewText.c_str());
+            for(int k=0;k<6;k++){
+                const auto sp=toScreen(pts[k]);
+                if(k<5 && canInteract && edit.drag<0)
+                    dimensionQA[k+1]={LONG(sp.x)-4,LONG(sp.y)-4,LONG(sp.x)+4,LONG(sp.y)+4};
+                const float r=(k==hot || k==edit.drag?7.5f:(k==5?6.5f:5.f))*scale;
+                draw.AddCircleFilled(sp,r+2.f*scale,edge);
+                draw.AddCircleFilled(sp,r,k==0?rgba(255,255,255):k<3?blue:k<5?mint:orange);
+            }
+            if(hot==5)MenuControls::tip("拖动沿椭圆平面旋转 R / Ø 方向（按 Shift 15° 吸附）",scale);
+            // Draw floating action pills right below the ellipse
+            for(int k=0;k<3;++k){
+                const auto& r=pillRects[k];
+                const bool hov=(hotPill==k);
+                const ImU32 bg=(k<2)?(hov?rgba(46,147,255):rgba(28,118,226,.94f)):(hov?rgba(66,74,88):rgba(36,42,54,.92f));
+                draw.AddRectFilled(r.Min,r.Max,bg,5.f*scale);
+                draw.AddRect(r.Min,r.Max,rgba(255,255,255,.35f),5.f*scale,0,scale);
+                const auto ls=ImGui::CalcTextSize(pillLabels[k]);
+                draw.AddText({r.Min.x+(r.GetWidth()-ls.x)*.5f,r.Min.y+(r.GetHeight()-ls.y)*.5f},rgba(255,255,255),pillLabels[k]);
+            }
+            if(canInteract && canvasOver && hotPill<0 && ImGui::IsMouseClicked(1))edit={};
+        }
     }else if(dimensionSelected>=0 && dimensionSelected<int(dimensionModel.items.size()) &&
              !dimensionDragKind && !dimensionPlaceStage && !dimensionPerspectiveMode){
         const auto& item=dimensionModel.items[dimensionSelected];
@@ -2298,35 +2385,82 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
 
     if(dimensionEllipse.active){
         auto& guide=dimensionEllipse.guide;
-        MenuControls::compactHeading("椭圆测量",scale,false);
+        MenuControls::compactHeading("椭圆平面 · 建立 Ø / R",scale,false);
         const float half=(width-gap)*.5f;
         ImGui::BeginDisabled(dimensionEllipse.drag>=0);
-        if(MenuControls::button("正圆",scale,true,ctrlH,half))guide.depth=guide.radius.length();
-        ImGui::SameLine(0,gap);
-        if(MenuControls::button("交换轴",scale,true,ctrlH,half)){
-            const auto other=guide.crossRadius();
-            guide.depth=guide.radius.length();guide.radius=other;
-        }
-        double diameter=guide.radius.length()*2., height=guide.depth*2.;
-        const float lw=ImGui::CalcTextSize("测量轴").x+8.f*scale;
-        const float fw=std::max(64.f*scale,width-lw);
-        MenuControls::fieldLabel("测量轴",lw);
-        if(dimensionNumber("##ellipse-width",diameter,fw,1.,2.,200000.,"%.1f px",scale,1))
-            guide.radius=guide.radius.normalized()*(diameter*.5);
-        MenuControls::fieldLabel("垂直轴",lw);
-        if(dimensionNumber("##ellipse-depth",height,fw,1.,2.,200000.,"%.1f px",scale,1))guide.depth=height*.5;
-        double angle=DimensionMath::directionDegrees(guide.radius);
-        MenuControls::fieldLabel("旋转",lw);
-        if(dimensionNumber("##ellipse-angle",angle,fw,.1,-180.,180.,"%.1f°",scale,1))
-            guide.radius=DimensionMath::directionFromDegrees(angle)*guide.radius.length();
-        const bool diameterChosen=MenuControls::primaryButton("Ø 直径",half);
+        const bool diameterChosen=MenuControls::primaryButton("Ø 建立直径",half);
         dimensionButtonBounds(6);
         ImGui::SameLine(0,gap);
-        const bool radiusChosen=MenuControls::primaryButton("R 半径",half);
+        const bool radiusChosen=MenuControls::primaryButton("R 建立半径",half);
         dimensionButtonBounds(7);
-        ImGui::EndDisabled();
         if(diameterChosen || radiusChosen)dimensionPlaceEllipse(diameterChosen?1:2);
-        MenuControls::detailLine("拖圆心移动 · 蓝点调轴 · 青点调扁率 · Esc 退出",scale);
+        if(dimensionEllipse.active){
+            static constexpr const char* prevLbls[2]={"预览 Ø 直径","预览 R 半径"};
+            MenuControls::largeIconStrip<2>("##ell-prev-kind",scale,width,28.f*scale,14.f*scale,false,
+                [&](int i){return MenuControls::ShortcutStripItem{prevLbls[i],-1,prevLbls[i],"切换画布上显示的实时预览类型",(i+1)==dimensionEllipse.previewKind,true};},
+                [&](int i){dimensionEllipse.previewKind=i+1;});
+
+            const float lw=ImGui::CalcTextSize("射线角").x+8.f*scale;
+            const float fw=std::max(64.f*scale,width-lw);
+            double rayDeg=dimensionEllipse.rayAngle*57.29577951308232;
+            MenuControls::fieldLabel("射线角",lw);
+            if(dimensionNumber("##ellipse-ray-angle",rayDeg,fw,1.,-180.,180.,"%.0f°",scale,0))
+                dimensionEllipse.rayAngle=rayDeg*0.017453292519943295;
+            static constexpr const char* rayPresets[4]={"0°","45°","90°","135°"};
+            static constexpr double rayPresetVals[4]={0.0,0.7853981633974483,1.5707963267948966,2.356194490192345};
+            MenuControls::largeIconStrip<4>("##ell-ray-quick",scale,width,26.f*scale,14.f*scale,false,
+                [&](int i){return MenuControls::ShortcutStripItem{rayPresets[i],-1,rayPresets[i],"快速设定椭圆平面内的测量方向",
+                    std::abs(dimensionEllipse.rayAngle-rayPresetVals[i])<0.05,true};},
+                [&](int i){dimensionEllipse.rayAngle=rayPresetVals[i];});
+
+            if(dimensionEllipse.index<0)
+                MenuControls::check("保持椭圆平面继续建立",dimensionEllipse.keepPlane);
+            MenuControls::check("按长轴估算圆形尺寸",dimensionEllipse.trueCircle);
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                MenuControls::tip("适用于斜拍的圆形，长轴作为直径。实际尺寸需校准标尺，关闭后按图上测量线计算",scale);
+
+            ImGui::Dummy({0.f,4.f*scale});
+            MenuControls::compactHeading("椭圆平面参数",scale);
+            if(MenuControls::button("正圆",scale,true,ctrlH,half))guide.depth=guide.radius.length();
+            ImGui::SameLine(0,gap);
+            if(MenuControls::button("交换轴",scale,true,ctrlH,half)){
+                const auto other=guide.crossRadius();
+                guide.depth=guide.radius.length();guide.radius=other;
+            }
+            // One-click snap to Cylinder Rig top/bottom ellipse if present
+            for(const auto& r:dimensionModel.rigs){
+                if(r.projection==DimensionMath::Projection::Cylinder){
+                    if(MenuControls::button("贴合圆柱顶面",scale,true,ctrlH,half)){
+                        const auto lr=r.cylLeftRight(1.0);
+                        guide.center=(lr[0]+lr[1])*0.5;
+                        guide.radius=(lr[1]-lr[0])*0.5;
+                        guide.depth=std::max(1.0,guide.radius.length()*r.cylFlatness());
+                    }
+                    ImGui::SameLine(0,gap);
+                    if(MenuControls::button("贴合圆柱底面",scale,true,ctrlH,half)){
+                        const auto lr=r.cylLeftRight(0.0);
+                        guide.center=(lr[0]+lr[1])*0.5;
+                        guide.radius=(lr[1]-lr[0])*0.5;
+                        guide.depth=std::max(1.0,guide.radius.length()*r.cylFlatness());
+                    }
+                    break;
+                }
+            }
+            double diameter=guide.radius.length()*2., height=guide.depth*2.;
+            MenuControls::fieldLabel("长轴",lw);
+            if(dimensionNumber("##ellipse-width",diameter,fw,1.,2.,200000.,"%.1f px",scale,1))
+                guide.radius=guide.radius.normalized()*(diameter*.5);
+            MenuControls::fieldLabel("短轴",lw);
+            if(dimensionNumber("##ellipse-depth",height,fw,1.,2.,200000.,"%.1f px",scale,1))guide.depth=height*.5;
+            double angle=DimensionMath::directionDegrees(guide.radius);
+            MenuControls::fieldLabel("倾角",lw);
+            if(dimensionNumber("##ellipse-angle",angle,fw,.1,-180.,180.,"%.1f°",scale,1))
+                guide.radius=DimensionMath::directionFromDegrees(angle)*guide.radius.length();
+            ImGui::Dummy({0.f,4.f*scale});
+            if(MenuControls::button("完成并退出椭圆平面 (Esc)",scale,true,ctrlH,width))dimensionEllipse={};
+            MenuControls::detailLine("拖橙点沿椭圆旋转方向 · 蓝/青点调平面 · Esc 退出",scale);
+        }
+        ImGui::EndDisabled();
         ImGui::EndDisabled();
         return;
     }
@@ -2346,6 +2480,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
         using Side=DimensionMath::LabelSide;
         static constexpr int glyphs[6]={149,150,151,152,153,154};
         static constexpr const char* ids[6]={"##lo-a","##lo-o","##lo-e","##lo-l","##lo-c","##lo-f"};
+        static constexpr const char* captions[6]={"自动","外翻","端外","引线","居中","跟随"};
         static constexpr const char* tips[6]={
             "自动排布 · 按文字与主线长度智能选择",
             "外翻箭头 · 箭头外翻，文字居中",
@@ -2358,11 +2493,9 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
         auto fit=item?item->labelFit.value_or(style.labelFit):style.labelFit;
         const int current=inherit?5:int(fit.layout);
         ImGui::PushID(item?"dim-item-layout":"dim-group-layout");
-        float stripW=width;
         if(prefixLabel && *prefixLabel){
-            const float plw=ImGui::CalcTextSize(prefixLabel).x+8.f*scale;
-            MenuControls::fieldLabel(prefixLabel,plw);
-            stripW=std::max(80.f*scale,width-plw);
+            MenuTextStyle sec(MenuTextRole::Secondary);
+            ImGui::TextUnformatted(prefixLabel);
         }
         auto applyPick=[&](int pick){
             if(pick==current)return;
@@ -2374,13 +2507,14 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
                 else style.labelFit=fit;
             }
         };
+        const float tileH=40.f*scale,tileIcon=20.f*scale;
         if(item){
-            MenuControls::stretchedIconStrip<6>("##placement",scale,stripW,
-                [&](int i){return MenuControls::ShortcutStripItem{ids[i],glyphs[i],nullptr,tips[i],i==current,true};},
+            MenuControls::largeIconStrip<6>("##placement",scale,width,tileH,tileIcon,true,
+                [&](int i){return MenuControls::ShortcutStripItem{ids[i],glyphs[i],captions[i],tips[i],i==current,true};},
                 applyPick);
         }else{
-            MenuControls::stretchedIconStrip<5>("##placement",scale,stripW,
-                [&](int i){return MenuControls::ShortcutStripItem{ids[i],glyphs[i],nullptr,tips[i],i==current,true};},
+            MenuControls::largeIconStrip<5>("##placement",scale,width,tileH,tileIcon,true,
+                [&](int i){return MenuControls::ShortcutStripItem{ids[i],glyphs[i],captions[i],tips[i],i==current,true};},
                 applyPick);
         }
         if((!item || item->labelFit) && (fit.layout==Layout::End || fit.layout==Layout::Leader)){
@@ -2389,7 +2523,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             int side=int(fit.side);
             const float slw=ImGui::CalcTextSize("位置").x+8.f*scale;
             MenuControls::fieldLabel("位置",slw);
-            MenuControls::stretchedIconStrip<3>("##side",scale,std::max(72.f*scale,width-slw),
+            MenuControls::largeIconStrip<3>("##side",scale,std::max(72.f*scale,width-slw),26.f*scale,14.f*scale,false,
                 [&](int i){return MenuControls::ShortcutStripItem{sides[i],-1,sides[i],sideTips[i],i==side,true};},
                 [&](int i){
                     if(i==side)return;
@@ -2431,8 +2565,8 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             [&](int i){return MenuControls::ShortcutStripItem{kindNames[i],-1,kindNames[i],nullptr,it.measureKind==i,true};},
             [&](int i){
                 if(it.measureKind==i)return;
-                if(it.ellipseRatio>0 && i)DimensionMath::EllipseGuide::fromItem(it).measure(it,i);
-                else{it.measureKind=i;it.ellipseRatio=0;}
+                if(it.ellipseRatio>0 && i)DimensionMath::EllipseGuide::fromItem(it).measure(it,i,it.ellipseAngle,it.ellipseTrueRadius>0.);
+                else{it.measureKind=i;it.ellipseRatio=it.ellipseAngle=it.ellipseTrueRadius=0;}
                 dimensionPanelChanged();
             });
         if(it.ellipseRatio>0){
@@ -2537,7 +2671,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             if(pick>=0 && pick!=current){
                 dimensionCheckpoint();
                 it.rigId=pick<int(dimensionModel.rigs.size())?dimensionModel.rigs[pick].id:0;
-                if(it.rigId)it.ellipseRatio=0;
+                if(it.rigId)it.ellipseRatio=it.ellipseAngle=it.ellipseTrueRadius=0;
                 if(!it.rigId){it.axis=3;it.extAxis=3;it.customExt=false;}
                 else{
                     dimensionModel.activeRigId=it.rigId;
@@ -2553,6 +2687,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
     }
 
     // 2. Presets
+    ImGui::Dummy({0.f,4.f*scale});
     MenuControls::compactHeading("样式预设",scale);
     {
         const double base=std::clamp(std::min(double(dimensionDocSize.x),double(dimensionDocSize.y))/800.0,0.6,4.0);
@@ -2564,7 +2699,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             "醒目胶囊：红色实心箭头 · 胶囊高亮标签",
             "参考虚线：空心箭头 · 虚线"
         };
-        MenuControls::stretchedIconStrip<5>("##dim-presets",scale,width,
+        MenuControls::largeIconStrip<5>("##dim-presets",scale,width,28.f*scale,14.f*scale,false,
             [&](int i){return MenuControls::ShortcutStripItem{pLabels[i],-1,pLabels[i],pTips[i],false,true};},
             [&](int pi){
                 dimensionCheckpoint();
@@ -2636,42 +2771,51 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             });
     }
 
-    // 3. Line & Arrowhead
+    // 3. Line & Arrowhead — Large visual 2-row arrowhead tiles + crisp 2x2 numeric layout (zero clipping!)
+    ImGui::Dummy({0.f,4.f*scale});
     MenuControls::compactHeading("线条与箭头",scale);
     {
         static constexpr int arrowIcons[7]={139,140,141,142,143,144,145};
         static constexpr const char* arrowIds[7]={"##ar-0","##ar-1","##ar-2","##ar-3","##ar-4","##ar-5","##ar-6"};
         static constexpr const char* arrowTips[7]={"实心箭头","空心箭头","端线","建筑斜线","实心圆点","菱形","空心圆"};
         const int curArrow=int(style.arrow);
-        MenuControls::stretchedIconStrip<7>("##dim-arrow",scale,width,
+        MenuControls::largeIconStrip<4>("##dim-arrow-r1",scale,width,32.f*scale,20.f*scale,false,
             [&](int i){return MenuControls::ShortcutStripItem{arrowIds[i],arrowIcons[i],nullptr,arrowTips[i],i==curArrow,true};},
             [&](int i){if(i!=curArrow){dimensionCheckpoint();style.arrow=DimensionMath::ArrowStyle(i);}});
+        MenuControls::largeIconStrip<3>("##dim-arrow-r2",scale,width,32.f*scale,20.f*scale,false,
+            [&](int i){const int idx=i+4;return MenuControls::ShortcutStripItem{arrowIds[idx],arrowIcons[idx],nullptr,arrowTips[idx],idx==curArrow,true};},
+            [&](int i){const int idx=i+4;if(idx!=curArrow){dimensionCheckpoint();style.arrow=DimensionMath::ArrowStyle(idx);}});
 
         static constexpr int lineIcons[3]={146,147,148};
         static constexpr const char* lineLabels[3]={"实线","虚线","点划"};
         static constexpr const char* lineTips[3]={"实线","虚线","点划线"};
         const int curLine=int(style.lineStyle);
-        MenuControls::stretchedIconStrip<3>("##dim-line-style",scale,width,
+        MenuControls::largeIconStrip<3>("##dim-line-style",scale,width,30.f*scale,18.f*scale,false,
             [&](int i){return MenuControls::ShortcutStripItem{lineLabels[i],lineIcons[i],lineLabels[i],lineTips[i],i==curLine,true};},
             [&](int i){if(i!=curLine){style.lineStyle=DimensionMath::LineStyle(i);dimensionPanelChanged();}});
 
         const float colGap=8.f*scale;
-        const float iconSpan=figmaBasicIconSize*scale+4.f*scale;
-        const float cellNumW=std::max(46.f*scale,std::floor((width-3*iconSpan-2*colGap)/3.f));
+        const float halfCol=std::floor((width-colGap)*0.5f);
+        const float iconW=figmaBasicIconSize*scale+4.f*scale;
+        const float numW=std::max(54.f*scale,halfCol-iconW);
         MenuControls::fieldIcon("线宽 (px)",158,scale,4.f*scale);
-        if(dimensionNumber("##dim-sw",style.strokeWidth,cellNumW,0.25f,0.5,30.0,"%.1f",scale,1))dimensionPanelChanged();
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("线宽 (px)",scale);
+        if(dimensionNumber("##dim-sw",style.strokeWidth,numW,0.25f,0.5,30.0,"%.1f px",scale,1))dimensionPanelChanged();
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("线条粗细 (px)",scale);
         ImGui::SameLine(0,colGap);
         MenuControls::fieldIcon("箭头大小 (px)",159,scale,4.f*scale);
-        if(dimensionNumber("##dim-as",style.arrowSize,cellNumW,0.5f,4.0,64.0,"%.0f",scale,0))dimensionPanelChanged();
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("箭头大小 (px)",scale);
-        ImGui::SameLine(0,colGap);
+        if(dimensionNumber("##dim-as",style.arrowSize,numW,0.5f,4.0,64.0,"%.0f px",scale,0))dimensionPanelChanged();
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("箭头尺寸 (px)",scale);
+
         MenuControls::fieldIcon("延长出头 (px)",160,scale,4.f*scale);
-        if(dimensionNumber("##dim-ov",style.extOvershoot,cellNumW,0.5f,0.0,60.0,"%.0f",scale,0))dimensionPanelChanged();
+        if(dimensionNumber("##dim-ov",style.extOvershoot,numW,0.5f,0.0,60.0,"%.0f px",scale,0))dimensionPanelChanged();
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))MenuControls::tip("延长线出头长度 (px)",scale);
+        ImGui::SameLine(0,colGap);
+        if(MenuControls::iconTextButton("文字断线##dim-break",161,scale,true,style.textBreakLine,"在文字处断开主线",halfCol)){
+            style.textBreakLine=!style.textBreakLine;dimensionPanelChanged();
+        }
     }
 
-    // 4. Colors (clean breathing room; reset icons ONLY shown when overridden!)
+    // 4. Colors — Large quick swatches first, clean HEX + overrides below!
     const DimensionMath::Item sample=dimensionModel.items.empty()?DimensionMath::Item{}:
         dimensionModel.items[std::clamp(dimensionSelected,0,int(dimensionModel.items.size())-1)];
     const auto colors=DimensionMath::computeGeometry(dimensionModel.rigForItem(sample),sample,style);
@@ -2696,6 +2840,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
         ImGui::PopID();
     };
 
+    ImGui::Dummy({0.f,4.f*scale});
     MenuControls::compactHeading("颜色",scale);
     if(style.axisColorCoding){
         static constexpr const char* axisLbls[5]={"X","Y","Z","2D","Ø"};
@@ -2713,23 +2858,10 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
         ImGui::SameLine(0,12.f*scale);
         compactOverrideSwatch("文字","text",style.textInk,colors.textColor,"文字颜色（点击自定义）");
     }else{
-        {
-            float col[3]={style.color[0]/255.f,style.color[1]/255.f,style.color[2]/255.f};
-            const float hexW=std::min(editorColors.hexWidth(),72.f*scale);
-            if(editorColor("##dim-color",col,false,nullptr,hexW,0.f,"标注线主色（点击取色或输入 HEX）")){
-                for(int c=0;c<3;++c)style.color[c]=std::clamp(int(std::lround(col[c]*255.f)),0,255);
-                dimensionPanelChanged();
-            }
-        }
-        ImGui::SameLine(0,10.f*scale);
-        compactOverrideSwatch("箭头","arrow",style.arrowInk,colors.effectiveColor,"箭头颜色（点击单独设置）");
-        ImGui::SameLine(0,10.f*scale);
-        compactOverrideSwatch("文字","text",style.textInk,colors.textColor,"文字颜色（点击单独设置）");
-
         static constexpr std::array<std::array<int,3>,6> swatches{{
             {232,69,60},{30,34,41},{250,250,250},{43,127,255},{242,138,48},{47,184,102}
         }};
-        const float swH=16.f*scale;
+        const float swH=22.f*scale;
         const float swW=std::max(18.f*scale,(width-5*gap)/6.f);
         auto& dl=*ImGui::GetWindowDrawList();
         for(int si=0;si<6;++si){
@@ -2743,44 +2875,50 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             MenuControls::buttonCursor();
             const bool activeSw=(style.color==swatches[si]);
             const ImU32 fill=ImGui::ColorConvertFloat4ToU32({swatches[si][0]/255.f,swatches[si][1]/255.f,swatches[si][2]/255.f,1.f});
-            dl.AddRectFilled(p0,{p0.x+swW,p0.y+swH},fill,3.f*scale);
+            dl.AddRectFilled(p0,{p0.x+swW,p0.y+swH},fill,4.f*scale);
             dl.AddRect(p0,{p0.x+swW,p0.y+swH},
                 activeSw?ImGui::GetColorU32(ImGuiCol_CheckMark):ImGui::GetColorU32(ImGuiCol_Border),
-                3.f*scale,0,(activeSw?2.f:1.f)*scale);
+                4.f*scale,0,(activeSw?2.f:1.f)*scale);
             ImGui::PopID();
         }
+        {
+            float col[3]={style.color[0]/255.f,style.color[1]/255.f,style.color[2]/255.f};
+            const float hexW=std::min(editorColors.hexWidth(),72.f*scale);
+            if(editorColor("##dim-color",col,false,nullptr,hexW,0.f,"标注线主色（点击取色或输入 HEX）")){
+                for(int c=0;c<3;++c)style.color[c]=std::clamp(int(std::lround(col[c]*255.f)),0,255);
+                dimensionPanelChanged();
+            }
+        }
+        ImGui::SameLine(0,10.f*scale);
+        compactOverrideSwatch("箭头","arrow",style.arrowInk,colors.effectiveColor,"箭头颜色（点击单独设置）");
+        ImGui::SameLine(0,10.f*scale);
+        compactOverrideSwatch("文字","text",style.textInk,colors.textColor,"文字颜色（点击单独设置）");
     }
     if(hasRigs || style.axisColorCoding){
         if(MenuControls::check("按轴自动分色",style.axisColorCoding))dimensionPanelChanged();
     }
 
-    // 5. Typography, Orientation, Badge & Group Layout (spaced cleanly, ZERO crowding!)
+    // 5. Typography, Orientation, Badge & Group Layout — Big intuitive stacked icon tiles!
+    ImGui::Dummy({0.f,4.f*scale});
     MenuControls::compactHeading("文字与排布",scale);
     drawDimensionFont(width,scale);
     {
-        const float rowEnd=ImGui::GetCursorPosX()+width;
-        const float sizeW=72.f*scale;
+        const float colGap=8.f*scale;
+        const float halfCol=std::floor((width-colGap)*0.5f);
+        const float iconW=figmaBasicIconSize*scale+4.f*scale;
         MenuControls::fieldIcon("字号 (px)",59,scale,4.f*scale);
-        if(dimensionNumber("##dim-fs",style.fontSize,sizeW,1.f,8.0,200.0,"%.0f px",scale,0))dimensionPanelChanged();
-        ImGui::SameLine(0,8.f*scale);
-        const float remW=std::max(80.f*scale,rowEnd-ImGui::GetCursorPosX());
-        const float halfToggle=(remW-gap)*0.5f;
-        if(MenuControls::iconTextButton("加粗##dim-bold",162,scale,true,style.textBold,"加粗文字",halfToggle)){
+        if(dimensionNumber("##dim-fs",style.fontSize,std::max(56.f*scale,halfCol-iconW),1.f,8.0,200.0,"%.0f px",scale,0))dimensionPanelChanged();
+        ImGui::SameLine(0,colGap);
+        if(MenuControls::iconTextButton("文字加粗##dim-bold",162,scale,true,style.textBold,"加粗文字",halfCol)){
             style.textBold=!style.textBold;dimensionPanelChanged();
-        }
-        ImGui::SameLine(0,gap);
-        if(MenuControls::iconTextButton("断线##dim-break",161,scale,true,style.textBreakLine,"文字处断开主线",halfToggle)){
-            style.textBreakLine=!style.textBreakLine;dimensionPanelChanged();
         }
     }
     {
-        const float olw=ImGui::CalcTextSize("方向").x+8.f*scale;
-        MenuControls::fieldLabel("方向",olw);
         static constexpr int oriIcons[3]={163,164,165};
         static constexpr const char* oriLabels[3]={"水平","平行","贴合"};
-        static constexpr const char* oriTips[3]={"文字水平","文字平行于标注线","文字贴合 3D 参考面（PS 原生可编辑文字）"};
+        static constexpr const char* oriTips[3]={"文字保持水平","文字平行于标注线","文字贴合 3D 参考面（PS 原生可编辑文字）"};
         const int oriIdx=int(style.textOrientation);
-        MenuControls::stretchedIconStrip<3>("##dim-text-ori",scale,std::max(90.f*scale,width-olw),
+        MenuControls::largeIconStrip<3>("##dim-text-ori",scale,width,40.f*scale,20.f*scale,true,
             [&](int i){return MenuControls::ShortcutStripItem{oriLabels[i],oriIcons[i],oriLabels[i],oriTips[i],i==oriIdx,true};},
             [&](int i){
                 if(i==oriIdx)return;
@@ -2792,10 +2930,8 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
     {
         static constexpr const char* badgeNames[4]={"无底","白底","黑底","胶囊"};
         const int badgeIdx=int(style.textBadge);
-        const float blw=ImGui::CalcTextSize("底色").x+8.f*scale;
-        MenuControls::fieldLabel("底色",blw);
-        MenuControls::stretchedIconStrip<4>("##dim-text-badge",scale,std::max(90.f*scale,width-blw),
-            [&](int i){return MenuControls::ShortcutStripItem{badgeNames[i],-1,badgeNames[i],nullptr,i==badgeIdx,true};},
+        MenuControls::largeIconStrip<4>("##dim-text-badge",scale,width,28.f*scale,14.f*scale,false,
+            [&](int i){return MenuControls::ShortcutStripItem{badgeNames[i],-1,badgeNames[i],"文字背景底色样式",i==badgeIdx,true};},
             [&](int i){if(i!=badgeIdx){style.textBadge=DimensionMath::TextBadge(i);dimensionPanelChanged();}});
         if(style.textBadge!=DimensionMath::TextBadge::None){
             compactOverrideSwatch("底色","badge",style.badgeInk,colors.badgeFillColor,"底色填充（点击自定义）");
@@ -2803,12 +2939,21 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             compactOverrideSwatch("边框","border",style.borderInk,colors.hasBadgeStroke?colors.badgeStrokeColor:colors.effectiveColor,"底色边框（点击自定义）");
         }
     }
-    layoutStrip(nullptr,"整组");
+    layoutStrip(nullptr,"整组排布");
 
-    // 6. Units, Scale Calibration & Output Options (mm/cm/m/px/in right down here in the panel!)
+    // 6. Units, Scale Calibration & Output Options
+    ImGui::Dummy({0.f,4.f*scale});
     MenuControls::compactHeading("单位与输出",scale);
     {
-        static constexpr const char* unitNames[5]={"mm","cm","m","px","in"};
+        bool uppercase=style.uppercaseUnits;
+        if(MenuControls::check("单位大写",uppercase)){
+            dimensionCheckpoint();
+            style.uppercaseUnits=uppercase;
+        }
+        dimensionButtonBounds(26);
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            MenuControls::tip("仅改变标注的单位显示和输出，如 20cm → 20CM。关闭后恢复原文",scale);
+        const auto unitName=[&](int i){return DimensionMath::unitLabel(DimensionMath::Unit(i),style.uppercaseUnits);};
         static constexpr const char* decNames[3]={"整数","1位","2位"};
         const float ulw=ImGui::CalcTextSize("单位").x+8.f*scale;
         const float uw=std::max(96.f*scale,width-ulw);
@@ -2816,7 +2961,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             int uIdx=int(dimensionModel.directRig.unit);
             MenuControls::fieldLabel("单位",ulw);
             MenuControls::stretchedIconStrip<5>("##dim-direct-unit",scale,uw,
-                [&](int i){return MenuControls::ShortcutStripItem{unitNames[i],-1,unitNames[i],nullptr,i==uIdx,true};},
+                [&](int i){return MenuControls::ShortcutStripItem{unitName(i),-1,unitName(i),nullptr,i==uIdx,true};},
                 [&](int i){
                     if(i==uIdx)return;
                     dimensionCheckpoint();
@@ -2852,7 +2997,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
             int uIdx=int(rig.unit);
             MenuControls::fieldLabel("单位",ulw);
             MenuControls::stretchedIconStrip<5>("##dim-unit",scale,uw,
-                [&](int i){return MenuControls::ShortcutStripItem{unitNames[i],-1,unitNames[i],nullptr,i==uIdx,true};},
+                [&](int i){return MenuControls::ShortcutStripItem{unitName(i),-1,unitName(i),nullptr,i==uIdx,true};},
                 [&](int i){if(i!=uIdx){dimensionCheckpoint();rig.unit=DimensionMath::Unit(i);}});
             MenuControls::fieldLabel("小数",ulw);
             MenuControls::stretchedIconStrip<3>("##dim-dec",scale,uw,
@@ -2860,7 +3005,7 @@ inline void MenuToolsPanel::drawDimensionRightPanel(float scale,float width,bool
                 [&](int i){if(i!=rig.decimals){rig.decimals=i;dimensionPanelChanged();}});
 
             // 3D Rig Calibration right below unit/decimals
-            std::string fmt=std::string("%.")+std::to_string(rig.decimals)+"f "+DimensionMath::unitLabel(rig.unit);
+            std::string fmt=std::string("%.")+std::to_string(rig.decimals)+"f "+DimensionMath::unitLabel(rig.unit,style.uppercaseUnits);
             if(rig.projection==DimensionMath::Projection::Cylinder){
                 MenuControls::fieldLabel("直径",ulw);
                 if(dimensionNumber("##cyl-diam",rig.refLength[0],uw,1.f,0.01,1000000.0,fmt.c_str(),scale,rig.decimals)){
@@ -3197,7 +3342,7 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
     }else{
         const bool isCyl=hasRigs && dimensionModel.activeRig().projection==DimensionMath::Projection::Cylinder;
         const char* statusHint=dimensionDragKind==9?"移动本块 · Shift 锁定方向 · 松开完成 · Esc 取消":
-            dimensionEllipse.active?"拖动圆心与轴端点贴合轮廓 · 右侧选 Ø 直径或 R 半径 · Esc 退出":
+            dimensionEllipse.active?"贴合圆形轮廓 · 橙线预览本次测量 · 选 Ø 或 R 建立标注 · Esc 退出":
             dimensionPerspectiveMode?"拖动四角调整整组透视 · 实际尺寸不变 · Esc 退出":
             !hasRigs?
             (dimensionPlaceStage==0?"单击起点→终点→拖放 · 双击数值编辑 · 拖菱形调角度 · 空格平移":
@@ -3224,16 +3369,17 @@ inline void MenuToolsPanel::drawStandaloneDimension(float scale,float gap,float 
             ImGui::GetColorU32(ImGuiCol_Border),menuControlBorder*scale);
     }
     {
-        const float footerGap=4.f*scale;
-        const float tipH=menuFont(MenuTextRole::Secondary)->LegacySize+2.f*scale;
+        const float footerGap=6.f*scale;
+        const float tipH=menuFont(MenuTextRole::Secondary)->LegacySize+4.f*scale;
         const float btnH=std::max(h,ImGui::GetFrameHeight());
-        const float footerH=tipH+btnH+2.f*footerGap+4.f*scale;
+        const float footerH=tipH+btnH+2.f*footerGap+8.f*scale;
         const float panelH=std::max(h*2,body.y-footerH);
         ImGui::BeginGroup();
-        ImGui::BeginChild("##dimension-right-panel",{rightW,panelH},ImGuiChildFlags_None);
+        ImGui::BeginChild("##dimension-right-panel",{rightW,panelH},ImGuiChildFlags_None,ImGuiWindowFlags_AlwaysVerticalScrollbar);
         const float rightInnerW=std::max(140.f*scale,ImGui::GetContentRegionAvail().x-menuCompactGap*scale);
         if(dimensionEllipse.active)ImGui::SetScrollY(0.f);
         drawDimensionRightPanel(scale,rightInnerW,canEditPanels);
+        ImGui::Dummy({0.f,8.f*scale});
         ImGui::EndChild();
 
         // Pinned Commit Footer (Full-width primary button, NO redundant Cancel button!)

@@ -809,6 +809,78 @@ bool stretchedIconStrip(const char* id,float scale,float width,const ItemAt& ite
     ImGui::Dummy({total,h});
     return changed;
 }
+template<size_t N,class ItemAt,class Activate>
+bool largeIconStrip(const char* id,float scale,float width,float height,float iconPx,bool stacked,const ItemAt& itemAt,const Activate& activate){
+    const auto origin=ImGui::GetCursorScreenPos();
+    const float h=std::max(height,menuShortcutHeight*scale);
+    const float total=std::max(width,float(N)*18.f*scale);
+    const ImVec2 end={origin.x+total,origin.y+h};
+    auto* draw=ImGui::GetWindowDrawList();
+    surface(draw,origin,end,scale,false);
+    bool changed=false;
+    ImGui::PushID(id);
+    const float cellW=std::floor(total/float(N));
+    float x=origin.x;
+    for(size_t i=0;i<N;++i){
+        const auto item=itemAt(int(i));
+        const float w=(i+1==N)?(end.x-x):cellW;
+        const bool left=i==0,right=i+1==N;
+        const ImVec2 a={x,origin.y},b={x+w,origin.y+h};
+        ImGui::PushID(int(i));
+        ImGui::SetCursorScreenPos(a);
+        ImGui::BeginDisabled(!item.enabled);
+        const bool clicked=ImGui::InvisibleButton(item.id,{w,h},ImGuiButtonFlags_EnableNav);
+        const bool disabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
+        const float mouse=ImGui::GetIO().MousePos.x;
+        const bool seam=(!left && mouse<a.x+scale) || (!right && mouse>=b.x-scale);
+        if(!seam && !disabled)buttonCursor();
+        const bool active=!disabled && ImGui::IsItemActive();
+        const bool hovered=!disabled && !seam && ImGui::IsItemHovered();
+        const ImGuiCol fillRole=active?ImGuiCol_ButtonActive:item.selected?ImGuiCol_Header:hovered?ImGuiCol_ButtonHovered:ImGuiCol_Button;
+        segment(draw,a,b,left,right,!disabled && (hovered || item.selected || active),scale,false,fillRole);
+        const auto ink=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:ImGuiCol_Text);
+        const auto mutedInk=ImGui::GetColorU32(disabled?ImGuiCol_TextDisabled:item.selected?ImGuiCol_Text:ImGuiCol_PlotLines);
+        if(item.glyph>=0 && item.text && *item.text && stacked){
+            MenuTextStyle sec(MenuTextRole::Secondary);
+            const auto ts=ImGui::CalcTextSize(item.text);
+            const float gapY=2.f*scale;
+            const float maxGlyph=std::max(10.f*scale,std::min({iconPx,w-6.f*scale,h-ts.y-gapY-6.f*scale}));
+            const float totalH=maxGlyph+gapY+ts.y;
+            const float sy=a.y+(h-totalH)*.5f;
+            drawControlIcon(draw,item.glyph,{a.x+(w-maxGlyph)*.5f,sy},maxGlyph,ink,ImGui::GetColorU32(fillRole));
+            draw->AddText({a.x+(w-ts.x)*.5f,sy+maxGlyph+gapY},mutedInk,item.text);
+        }else if(item.glyph>=0 && item.text && *item.text){
+            const float glyph=std::min({iconPx,w-6.f*scale,h-6.f*scale});
+            const auto ts=ImGui::CalcTextSize(item.text);
+            const float gap=menuCompactGap*scale;
+            const float contentW=glyph+gap+ts.x;
+            const float sx=a.x+std::max(3.f*scale,(w-contentW)*.5f);
+            drawControlIcon(draw,item.glyph,{sx,a.y+(h-glyph)*.5f},glyph,ink,ImGui::GetColorU32(fillRole));
+            draw->AddText({sx+glyph+gap,a.y+(h-ts.y)*.5f},ink,item.text);
+        }else if(item.text && *item.text){
+            const auto ts=ImGui::CalcTextSize(item.text);
+            draw->AddText({a.x+(w-ts.x)*.5f,a.y+(h-ts.y)*.5f},ink,item.text);
+        }else if(item.glyph>=0){
+            const float glyph=std::min({iconPx,w-6.f*scale,h-6.f*scale});
+            drawControlIcon(draw,item.glyph,{a.x+(w-glyph)*.5f,a.y+(h-glyph)*.5f},glyph,ink,ImGui::GetColorU32(fillRole));
+        }
+        if(item.selected && !disabled){
+            draw->AddRectFilled({a.x+2.f*scale,b.y-2.f*scale},{b.x-2.f*scale,b.y},ImGui::GetColorU32(ImGuiCol_CheckMark));
+        }
+        ImGui::RenderNavCursor(ImRect(a,b),ImGui::GetItemID());
+        if(!seam && item.tip && *item.tip && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled))
+            tip(item.tip,scale);
+        if(clicked && !disabled && (!seam || !ImGui::IsMouseReleased(ImGuiMouseButton_Left))){activate(int(i));changed=true;}
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        x=b.x;
+    }
+    outline(draw,origin,end,scale);
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy({total,h});
+    return changed;
+}
 inline bool section(const char* label,bool expanded=true){return ImGui::CollapsingHeader(label,expanded?ImGuiTreeNodeFlags_DefaultOpen:0);}
 inline bool multiline(const char* id,char* value,size_t capacity,ImVec2 size,ImGuiInputTextCallback callback,void* user,bool wrap,bool draftUndo=false) {
     const bool changed=ImGui::InputTextMultiline(id,value,capacity,size,ImGuiInputTextFlags_AllowTabInput|(wrap?ImGuiInputTextFlags_WordWrap:0)|

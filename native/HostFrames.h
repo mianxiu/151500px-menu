@@ -46,6 +46,8 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
     };
     IdleQueueGuard idleQueue;
     FrameSlotDeadline frameSlot;
+    HWND dimensionForeground=nullptr;
+    ULONGLONG dimensionCheck=0;
     const auto waitIdle=[&](DWORD timeout)->DWORD{
         if(!idleQueue.burst(GetTickCount64()))
             return MsgWaitForMultipleObjectsEx(0,nullptr,timeout,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
@@ -151,6 +153,23 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
             }
             hiddenSince=0;
             idleTrimmed=false;
+            // Sent activation messages and coalesced queue notifications can
+            // leave the visible editor asleep after an application switch.
+            // Check ownership on a bounded deadline without redrawing at rest.
+            const bool watchDimension=!selfTest && menuToolsVisible() && menuTools.standaloneDimension;
+            if(watchDimension){
+                const auto now=GetTickCount64();
+                if(frameDirty || now>=dimensionCheck){
+                    const auto front=GetForegroundWindow();
+                    if(front==window && (front!=dimensionForeground || now>=dimensionCheck) &&
+                       dimensionWorkspace.repairOrder())frameDirty=true;
+                    if(front!=dimensionForeground){
+                        frameDirty=true;
+                        dimensionForeground=front;
+                    }
+                    if(now>=dimensionCheck)dimensionCheck=now+100;
+                }
+            }else dimensionForeground=nullptr;
             if(!selfTest && !frameDirty && !activeAnimation()){
                 frameSlot.reset();
                 // Debounced controls and the caret can advance without more input.
@@ -170,9 +189,12 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 // only re-render when eyedropper state actually transitions.
                 const bool canvasSampleWatch=!gradientWindow && ((!shapeEyedropActive && shapeCanvasSampleEligible()) || shapeSampleAfterRedraw);
                 const DWORD timeout=(canvasSampleWatch || shapePreviewPending)?16:(heartbeat?125:INFINITE);
-                const DWORD wake=waitIdle(timeout);
+                const auto now=GetTickCount64();
+                const DWORD wait=watchDimension && timeout==INFINITE?
+                    DWORD(dimensionCheck>now?dimensionCheck-now:0):timeout;
+                const DWORD wake=waitIdle(wait);
                 if(wake==WAIT_FAILED)throw std::runtime_error("Idle menu wait failed");
-                if(wake==WAIT_TIMEOUT){
+                if(wake==WAIT_TIMEOUT && wait==timeout){
                     if(shapePreviewPending)frameDirty=true;
                     if(canvasSampleWatch){
                         syncShapeCanvasSample();

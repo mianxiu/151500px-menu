@@ -23,7 +23,7 @@ module.exports = function createLabels(ps, session, options={}) {
   const canvasOptions={...options,canvasReference:createCanvasReference(ps,options)};
   const textTools=createTextTools(ps,session,captureSelection,creationTree,canvasOptions);
   const dimensionTools=createDimensionTools(ps,session,captureSelection,{...canvasOptions,readFonts:textTools.fonts});
-  const arrangement=createArrangement(ps,session,captureSelection);
+  const arrangement=createArrangement(ps,session,captureSelection,canvasOptions);
   const layerMove=createLayerMove(ps,session,captureSelection,creationTree);
   const layerView=createLayerView(ps,session,captureSelection,
     options.nativeGradientView===true?capture:captureSelection,options.nativeGradientView===true);
@@ -597,7 +597,7 @@ module.exports = function createLabels(ps, session, options={}) {
     groupEvent:caps.groupEvent,observeGroups:caps.observeGroups,
     groupSelectionUnchanged,
     idleMiddleSelection:(previous,checkpoint,activity)=>idleMiddleSelection(ps,session,previous,checkpoint,activity),
-    inspectArrangement:arrangement.inspect,
+    inspectArrangement:arrangement.inspect,readArrangementCanvas:arrangement.canvas,
     toolPatterns:shapePaint.toolPaint?.patterns,isShapeTool:command=>shapeTools.has(command),extendedLabelColors:extendedColors,isolationID:layerView.isolationID,inspectLayerView:layerView.inspect,inspectGradientView:layerView.gradient,restoreTabChrome:tabChrome.restoreTabChrome,clipboardOptions,clipboardSmartCopy,hasKnownStyleClipboard,captureKnownStyleTarget,captureGroupTarget,inspectLayerMove:layerMove.inspect,readText:textTools.read,readTextCanvas:textTools.canvas,readTextFonts:textTools.fonts,observeTextSource:textTools.menuSource,inspectDimension:dimensionTools.inspect,readDimensionCanvas:dimensionTools.canvas,searchLayers:layerSearch.search,previewLayer:layerSearch.preview,styleReadComparison,labelInheritanceComparison,feedbackReadComparison,nativeReadComparison,selectionContextNative:(checkpoint,full=false)=>nativeSelectionContext(ps,session,readSelectionContext,checkpoint,!full,nativePlan),stability,capture,captureSelection,setLabel,documentTarget,createDocument,selectionContext,selectionContextFresh,selectionMatches,interfacePreferences,observeShape:async(...args)=>{
     if(!nativeSelection)return shapePaint.observe(...args);
     // Only explicit optional editor reads enter a short read-only modal scope.

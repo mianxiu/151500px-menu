@@ -759,6 +759,7 @@ static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM wParam,LPARAM 
         if(!focusPolicy || (owner && WaitForSingleObject(owner,0)==WAIT_TIMEOUT))verifyContext();
         return 0;
     }
+    if(message==WM_TIMER && wParam==ToolOverlap::selectionTimer){toolOverlap.selectionReady();return 0;}
     if(message==WM_TIMER && wParam==3){dispatchLayerTab();return 0;}
     if(message==WM_TIMER && wParam==2){KillTimer(window,2);forcedRecheck=false;contextChanged();return 0;}
     if(message==WM_TIMER) {
@@ -899,19 +900,19 @@ static void observeMessage(const CWPSTRUCT& event) {
         }else if(event.message==WM_KILLFOCUS){
             const auto next=reinterpret_cast<HWND>(event.wParam);
             if(next!=toolOverlap.focus){
-                if(next && protectedFocus(next))toolOverlap.clearQueued();
+                if(next && protectedFocus(next))toolOverlap.breakSequence();
                 else toolOverlap.clear();
             }
             endToolPress();
         }else if(event.message==WM_SETFOCUS){
             if(event.hwnd!=toolOverlap.focus){
-                if(protectedFocus(event.hwnd))toolOverlap.clearQueued();
+                if(protectedFocus(event.hwnd))toolOverlap.breakSequence();
                 else toolOverlap.clear();
             }
             endToolPress();
         }else if(event.message==WM_LBUTTONDOWN || event.message==WM_RBUTTONDOWN ||
                  event.message==WM_MBUTTONDOWN){
-            toolOverlap.clearQueued();
+            toolOverlap.breakSequence();
             endToolPress();
         }
         frameInputChanged(event);

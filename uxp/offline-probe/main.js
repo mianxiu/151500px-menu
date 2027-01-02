@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.362';
+const probeVersion = '0.3.363';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -782,7 +782,7 @@ async function saveProof(request,doc) {
   const entry=await folder.createFile('text-proof-'+request.id+'.png',{overwrite:false});
   try{
     const {constants}=require('photoshop');
-    const thumbnail=request.operation==='inspect' && (request.dimension_canvas || request.text_canvas);
+    const thumbnail=request.operation==='inspect' && (request.dimension_canvas || request.text_canvas || request.arrangement_canvas);
     await doc.saveAs.png(entry,{method:constants.PNGMethod.QUICK,compression:thumbnail?0:1,interlaced:false},true);
   }catch(e){await entry.delete();throw e;}
   setTimeout(async()=>{try{await entry.delete();}catch(_){}},60000);
@@ -1283,7 +1283,7 @@ async function probe(reason) {
       else if(request.operation==='inspect'&&request.dimension_inspect===true){
         response.dimension=await labels.inspectDimension();
       }
-      else if(request.operation==='inspect'&&(request.dimension_canvas || request.text_canvas)){
+      else if(request.operation==='inspect'&&(request.dimension_canvas || request.text_canvas || request.arrangement_canvas)){
         if(canvasReceipt){
           // Do not enter a modal operation until its own start record exists.
           // In particular, never hide a group after a stalled I/O crossed expiry.
@@ -1295,7 +1295,7 @@ async function probe(reason) {
             throw Error('画布取图开始前已过期，请重新读取');
           }
         }
-        const readCanvas=request.dimension_canvas?labels.readDimensionCanvas:labels.readTextCanvas;
+        const readCanvas=request.dimension_canvas?labels.readDimensionCanvas:request.arrangement_canvas?labels.readArrangementCanvas:labels.readTextCanvas;
         response.result=await readCanvas(request,async (pixels,encoding)=>{
           const entry=await folder.createFile('text-canvas-'+request.id+(encoding==='rgb'?'.rgb':'.rgba'),{overwrite:false});
           try{await entry.write(pixels.buffer,{format:uxp.storage.formats.binary});}

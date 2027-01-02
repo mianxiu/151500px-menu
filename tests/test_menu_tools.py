@@ -837,6 +837,50 @@ class MenuToolsDesktopTests(unittest.TestCase):
         desktop._keep_text_tool_above_workspace()
         self.assertEqual(desktop.gui.SetWindowPos.call_count,1)
 
+    def test_dimension_independent_input_keeps_only_the_verified_workspace(self):
+        desktop=Desktop('http://localhost',Mock());desktop.gui=Mock()
+        desktop.visible=desktop.menu_tools_active=desktop.typeset_open=desktop.dimension_open=True
+        desktop.target=desktop.text_tool_owner=1;desktop.hwnd=2;desktop.menu_epoch=7
+        desktop.gui.GetClassName.return_value='Photoshop';desktop.gui.GetWindow.return_value=0
+        desktop.gui.IsIconic.return_value=False
+        desktop.gui.GetForegroundWindow.return_value=1
+        desktop._workspace_root=lambda hwnd:1 if hwnd==1 else 0
+        with patch('win32process.GetWindowThreadProcessId',side_effect=lambda hwnd:(hwnd,100+hwnd)):
+            self.assertFalse(desktop.keep_typeset())
+            desktop._dimension_binding=desktop._dimension_identity()
+            self.assertTrue(desktop.keep_typeset())
+            desktop.require_menu_tools(7)
+            desktop.gui.GetWindowRect.return_value=(10,10,810,610)
+            desktop.gui.WindowFromPoint.return_value=1
+            desktop._keep_text_tool_above_workspace()
+            self.assertEqual([c.args for c in desktop.gui.SetWindowPos.call_args_list],
+                             [(2,-1,0,0,0,0,0x213),(2,-2,0,0,0,0,0x213)])
+            desktop.gui.SetForegroundWindow.assert_not_called()
+            desktop.gui.WindowFromPoint.return_value=2
+            desktop._keep_text_tool_above_workspace()
+            self.assertEqual(desktop.gui.SetWindowPos.call_count,2)
+            desktop.gui.WindowFromPoint.return_value=1
+            desktop._keep_text_tool_above_workspace()
+            self.assertEqual(desktop.gui.SetWindowPos.call_count,4)
+            desktop.gui.IsIconic.side_effect=lambda hwnd:hwnd==1
+            desktop._keep_text_tool_above_workspace()
+            desktop.gui.ShowWindow.assert_called_once_with(2,7)
+            desktop.gui.IsIconic.side_effect=lambda hwnd:hwnd==2
+            desktop._keep_text_tool_above_workspace()
+            desktop.gui.ShowWindow.assert_called_with(2,4)
+            desktop.gui.IsIconic.side_effect=None
+            desktop.gui.GetForegroundWindow.return_value=5
+            desktop._is_menu_window=lambda hwnd:hwnd==2
+            with self.assertRaisesRegex(RuntimeError,'仅在 Photoshop'):desktop.require_menu_tools(7)
+            desktop.gui.GetWindow.return_value=5
+            self.assertFalse(desktop.keep_typeset())
+            desktop.gui.GetWindow.return_value=0
+            desktop.menu_epoch=8
+            self.assertFalse(desktop.keep_typeset())
+            desktop.menu_epoch=7
+        with patch('win32process.GetWindowThreadProcessId',return_value=(1,111)):
+            self.assertFalse(desktop.keep_typeset())
+
     def test_typeset_retains_session_across_foreign_clicks_without_granting_host_scope(self):
         desktop=Desktop('http://localhost',Mock());desktop.gui=Mock()
         desktop.visible=desktop.menu_tools_active=desktop.typeset_open=True

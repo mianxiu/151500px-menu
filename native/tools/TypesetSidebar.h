@@ -504,7 +504,6 @@ inline void MenuToolsPanel::drawTypesetTips(float scale,float height)const{
     if(!error.empty())message=error;
     else if(textTab==3 && vectorObject && !objectSplitSupported)message="此对象缺少可核验的文字源或拆分能力";
     else if(textTab==3 && splitDraftBlockReason())message=splitDraftBlockReason();
-    else if(!unitStatus.empty())message=unitStatus;
     else if(!formatPainterStatus.empty())message=formatPainterStatus;
     else if(textTab==3 && hasSplitFields()){
         if(!planId.empty() && resultKind=="split"){
@@ -536,7 +535,7 @@ inline Json MenuToolsPanel::textParams()const {
     if(!findSourceOrigins.empty() && localListRange[0]<0)args["source_origins"]=findSourceOrigins;
     if(textTab==1 && !editingCanvasResult){args["operation"]="replace";args["find"]=find;args["replacement"]=replacement;args["regex"]=replaceMode==1;args["ignore_case"]=caseMode==1;}
     if(textTab==2 && !editingCanvasResult){
-        static constexpr const char* operations[]={"trim","remove-empty","space","join","upper","lower","cjk-space","punct-half","dedupe-lines","unit-upper"};
+        static constexpr const char* operations[]={"trim","remove-empty","space","join","upper","lower","cjk-space","punct-half","dedupe-lines"};
         args["operation"]=operations[tidyMode];
         if(tidyMode==3)args["separator"]=joiner;
     }
@@ -1054,14 +1053,7 @@ inline void MenuToolsPanel::drawText(float scale,bool available,bool pinnedActio
         const char* spaces[]={"去首尾空白","合并空格"};
         const char* punctuation[]={"中英加空格","半角标点"};
         const char* lines[]={"删除空行","重复行去重"};
-        const char* example="单位大写  20cm → 20CM";
-        const char* units[]={ImGui::CalcTextSize(example).x+2*menuControlTextInset*scale<=ImGui::GetContentRegionAvail().x
-            ?example:"单位大写"};
         ImGui::BeginDisabled(unified && blocked);
-        MenuControls::textSegments("##tidy-unit",units,scale,
-            [&](size_t){return !unified && tidyMode==9;},[&](size_t){run(9);},false,true);
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            MenuControls::tip("只把数字后的单位转大写，如 20cm → 20CM、500ml → 500ML。保留原文和乘号的大小写",scale);
         row("##tidy-case",letters,4,5);
         row("##tidy-space",spaces,0,2);
         row("##tidy-punctuation",punctuation,6,7);

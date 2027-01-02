@@ -257,21 +257,77 @@ static bool tabWorkspaceForeground(HWND fg) {
 // and cover all protected workspace surfaces (canvas, root, Layers panel, and
 // floating document/dock windows). The private wake-up carries no key or HWND
 // and is validated again before returning the original message.
-static constexpr UINT toolWake=WM_APP+52;
+static constexpr UINT toolWake=WM_APP+52,toolTapWake=WM_APP+53;
 struct ToolOverlap {
     HWND focus=nullptr;
     WPARAM first=0;
     DWORD start=0;
     // One slot per physical press, in arrival order. A release may
     // precede delivery of its down, including for a later queued tool.
-    struct Stroke { MSG down{},up{}; };
+    struct Stroke {
+        MSG down{},up{};
+        DWORD received=GetTickCount();
+        bool burst=false,rollover=false,olderRepeat=false;
+    };
     static constexpr unsigned capacity=32;
     Stroke pending[capacity]{};
     unsigned head=0,count=0;
     Stroke& at(unsigned i){return pending[(head+i)%capacity];}
     void pop(){head=(head+1)%capacity;--count;}
     ULONG_PTR wake=0;
-    std::uint32_t heldMask=0;
+    std::uint32_t heldMask=0,finishedMask=0;
+    ULONG_PTR tap=0;
+    MSG firstDown{};
+    static constexpr UINT_PTR selectionTimer=4;
+    bool waitingSelection=false;
+    // Object Selection (W) sometimes ignores a quick return from another
+    // tool, even with a complete down/up. Time that transition from the
+    // *delivered* press. A newer tool can supersede an undelivered W.
+    ULONGLONG lastToolTick=0;
+    HWND selectionOrigin=nullptr;
+    static constexpr DWORD selectionGap=310,selectionDebounce=115,selectionHoldLimit=400;
+    static constexpr DWORD returnWindow=4000,departureLimit=155,burstLimit=24,rolloverLimit=72;
+    // Leaving Object Selection can still be in progress after its shortcut
+    // returns. A rapid W -> tool -> W can otherwise stick on the middle
+    // tool. Only the same untouched workspace gets this grace.
+    bool leavingSelection(const MSG& down) const {
+        return down.wParam!='W' && selectionOrigin && down.hwnd==selectionOrigin &&
+            lastToolTick && GetTickCount64()-lastToolTick<returnWindow;
+    }
+    void delivered(const MSG& down){
+        lastToolTick=GetTickCount64();
+        selectionOrigin=down.wParam=='W'?down.hwnd:nullptr;
+    }
+    void breakSequence(){
+        selectionOrigin=nullptr;
+        clearQueued();
+    }
+    DWORD selectionDelay(const Stroke& stroke) const {
+        const auto elapsed=GetTickCount64()-lastToolTick;
+        const DWORD age=GetTickCount()-stroke.down.time;
+        if(stroke.burst){
+            // In a chord the first key to come up can be an intermediate
+            // tool. Let later downs replace it before PS loads that tool.
+            // Single taps and pointer movement retain their shorter paths.
+            const DWORD limit=(stroke.down.wParam=='W' || stroke.olderRepeat)?selectionDebounce:
+                (stroke.rollover?rolloverLimit:burstLimit);
+            const DWORD queued=GetTickCount()-stroke.received;
+            return queued<limit?limit-queued:0;
+        }
+        if(stroke.down.wParam!='W'){
+            // The physical message may already be old when PS is busy.
+            // Leave one full coalescing interval on the receiving thread.
+            const DWORD queued=GetTickCount()-stroke.received;
+            return queued<departureLimit?departureLimit-queued:0;
+        }
+        const DWORD gap=lastToolTick && elapsed<selectionGap?selectionGap-DWORD(elapsed):0;
+        // A held W can still be rejected during a quick transition. Prefer
+        // its physical release, with a deadline for an indefinitely held key.
+        const bool transition=lastToolTick && elapsed<ULONGLONG(age)+selectionGap;
+        const DWORD limit=transition && !stroke.up.message?selectionHoldLimit:selectionDebounce;
+        const DWORD wait=age<limit?limit-age:0;
+        return gap>wait?gap:wait;
+    }
 
     static bool overlapToolKey(WPARAM key) {
         return key>='A' && key<='Z' && wcschr(L"ABCEGIJKLMOPSTUVWY",wchar_t(key))!=nullptr;
@@ -310,62 +366,156 @@ struct ToolOverlap {
         if(!protectedToolFocus(w))recheckWorkspace(w,PolicyActivateCanvas);
         return protectedToolFocus(w) && !compositionBusy(w);
     }
-    void clearQueued(){focus=nullptr;first=0;start=0;head=count=0;wake=0;}
-    void clear(){clearQueued();heldMask=0;}
-    bool schedule() {
+    void cancelSelectionWait(){
+        if(waitingSelection && control)KillTimer(control,selectionTimer);
+        waitingSelection=false;
+    }
+    void clearQueued(){
+        cancelSelectionWait();
+        focus=nullptr;first=0;firstDown={};start=0;head=count=0;wake=tap=0;
+    }
+    void clear(){breakSequence();heldMask=finishedMask=0;lastToolTick=0;}
+    // Deliver the release on the next turn of this PS queue. Waiting for
+    // physical key-up can turn even a non-overlapping switch into a temporary
+    // tool. No keyboard injection, global key state changes or tool replay.
+    void finishAsTap(){
+        if(tap || !first || firstDown.wParam!=first || firstDown.hwnd!=focus)return;
+        static ULONG_PTR serial=0;
+        const auto token=++serial;
+        if(PostMessageW(control,toolTapWake,token,0))tap=token;
+    }
+    void beginStroke(const MSG& down){
+        delivered(down);
+        focus=down.hwnd;first=down.wParam;firstDown=down;start=down.time;markHeld(first);
+        // Tool selection is sticky, whether the preceding key is still held
+        // or was released before this one. Navigation holds (H/Z/R/Space)
+        // and non-tool shortcuts never enter this path.
+        finishAsTap();
+    }
+    void released(WPARAM key){
+        unmarkHeld(key);first=0;firstDown={};tap=0;
+        if(!count || !ensureReady(focus) || !schedule())clearQueued();
+    }
+    bool schedule(bool moving=false) {
+        cancelSelectionWait();
+        if(!moving && count==1 && at(0).down.message==WM_KEYDOWN &&
+           (at(0).burst || at(0).down.wParam=='W' || leavingSelection(at(0).down))){
+            const DWORD delay=selectionDelay(at(0));
+            if(delay && SetTimer(control,selectionTimer,delay,nullptr)){
+                waitingSelection=true;
+                return true;
+            }
+        }
         static ULONG_PTR sequence=0;
         wake=++sequence;
         return PostMessageW(control,toolWake,wake,0)!=FALSE;
     }
+    void selectionReady(){
+        if(!waitingSelection)return;
+        if(!count || !ensureReady(focus) || !schedule())clearQueued();
+    }
+    void deliverFront(MSG& m){
+        const DWORD now=GetTickCount();
+        if(!count || (at(0).down.message==WM_KEYDOWN && DWORD(now-at(0).down.time)>2000) || !ensureReady(focus)){
+            clearQueued();return;
+        }
+        auto& stroke=at(0);
+        MSG next=stroke.down;
+        // Pair both edges at delivery of the down. A slow tool (e.g.
+        // Object Selection) can block PS for over a second between
+        // these wakes. Re-stamping the up after that work turns the
+        // queued tap into a spring-loaded hold. Only downs can expire.
+        if(next.message==WM_KEYDOWN)next.time=now;
+        if(stroke.up.message){
+            // Reserve the next wake before exposing a down whose physical
+            // release has already been consumed.
+            stroke.down=stroke.up;stroke.down.time=now;stroke.up={};
+            if(!schedule()){clearQueued();return;}
+            delivered(next);
+            markHeld(next.wParam);
+        }else{
+            pop();
+            if(next.message==WM_KEYDOWN){
+                beginStroke(next);
+            }else{
+                unmarkHeld(next.wParam);
+                if(!count || !schedule())clearQueued();
+            }
+        }
+        m=next;
+    }
     void filter(MSG& m) {
+        if(m.hwnd==control && m.message==toolTapWake){
+            if(!tap || tap!=m.wParam)return;
+            tap=0;
+            if(!first || !ensureReady(focus)){
+                clearQueued();return;
+            }
+            m=firstDown;
+            m.message=WM_KEYUP;
+            m.lParam=(m.lParam&0x01ff0000L)|0xc0000001u;
+            finishedMask|=keyBit(first);
+            released(first);
+            return;
+        }
         if(m.hwnd==control && m.message==toolWake){
             if(!wake || m.wParam!=wake)return;
             wake=0;
-            const DWORD now=GetTickCount();
-            if(!count || DWORD(now-at(0).down.time)>2000 || !ensureReady(focus)){
-                clearQueued();return;
-            }
-            auto& stroke=at(0);
-            MSG next=stroke.down;
-            next.time=now;
-            if(stroke.up.message){
-                // Reserve the next wake before exposing a down whose physical
-                // release has already been consumed.
-                stroke.down=stroke.up;stroke.down.time=now;stroke.up={};
-                if(!schedule()){clearQueued();return;}
-                markHeld(next.wParam);
-            }else{
-                pop();
-                if(next.message==WM_KEYDOWN){
-                    first=next.wParam;start=now;markHeld(first);
-                }else{
-                    unmarkHeld(next.wParam);
-                    if(!count || !schedule())clearQueued();
-                }
-            }
-            m=next;
+            deliverFront(m);
+            return;
+        }
+        if(m.message==WM_MOUSEMOVE && waitingSelection && count==1 && m.hwnd==focus){
+            // End the grace period when the user starts pointing with the
+            // new tool. Do not modify, delay or replay the mouse message.
+            const auto& down=at(0).down;
+            if((m.pt.x!=down.pt.x || m.pt.y!=down.pt.y) && ensureReady(focus) &&
+               !schedule(true))clearQueued();
             return;
         }
         if(m.message!=WM_KEYDOWN && m.message!=WM_KEYUP)return;
         const bool press=m.message==WM_KEYDOWN;
         const auto key=m.wParam;
-        if(!overlapToolKey(key)){if(press)clearQueued();return;}
-        if(focus && focus!=m.hwnd)clearQueued();
+        if(!overlapToolKey(key)){if(press)breakSequence();return;}
+        const bool repeat=press && (m.lParam&(1LL<<30));
+        if(finishedMask&keyBit(key)){
+            if(!repeat)finishedMask&=~keyBit(key);
+            if(!press || repeat){
+                if(plain(m.hwnd)){
+                    // An older held key can repeat while PS is still
+                    // pulling a multi-tool chord from its queue. Keep the
+                    // original deadline base so repeats cannot defer it
+                    // indefinitely or promote the older key.
+                    if(repeat && waitingSelection && focus==m.hwnd && count==1 &&
+                       at(0).rollover && at(0).down.wParam!=key)at(0).olderRepeat=true;
+                    m={};
+                }
+                return;
+            }
+        }
+        if(focus && focus!=m.hwnd)breakSequence();
         // A queued physical MSG may be older than a refreshed wake timestamp.
-        if(first && !count && LONG(m.time-start)>2000){
+        if(first && !tap && !count && LONG(m.time-start)>2000){
             if(GetKeyState(int(first))&0x8000)start=m.time;
             else clearQueued();
         }
         if(!press){
             if(first && key==first){
-                unmarkHeld(key);first=0;
-                if(!count || !ensureReady(focus) || !schedule())clearQueued();
+                if(firstDown.wParam==key)m.time=firstDown.time;
+                released(key);
                 return;
             }
             for(unsigned i=0;i<count;++i){
                 auto& stroke=at(i);
                 if(stroke.down.message==WM_KEYDOWN && stroke.down.wParam==key && !stroke.up.message){
-                    if(ensureReady(focus)){stroke.up=m;m={};}
+                    if(ensureReady(focus)){
+                        stroke.up=m;m={};
+                        // Only a delivered W can starve WM_TIMER while PS
+                        // leaves Object Selection. Outside that transition
+                        // a quick up does not end the physical burst.
+                        if(!i && count==1 && waitingSelection && stroke.rollover && leavingSelection(stroke.down)){
+                            deliverFront(m);
+                        }else if(!i && waitingSelection)selectionReady();
+                    }
                     else clearQueued();
                     return;
                 }
@@ -373,14 +523,23 @@ struct ToolOverlap {
             unmarkHeld(key);
             return;
         }
-        if(m.lParam&(1LL<<30)){
+        if(repeat){
             bool waiting=false;
             for(unsigned i=0;i<count;++i)if(at(i).down.wParam==key)waiting=true;
-            if(count && (key==first || waiting) && ensureReady(focus))m={};
+            if((count || tap) && (key==first || waiting) && ensureReady(focus))m={};
             else if(first && key==first && !count)start=m.time;
             return;
         }
         if(ensureReady(m.hwnd)){
+            const bool superseding=waitingSelection || (wake && !first && count==1 &&
+                at(0).down.message==WM_KEYDOWN && (at(0).burst || leavingSelection(at(0).down)));
+            const bool rollover=superseding && (!at(0).up.message || at(0).rollover);
+            if(superseding){
+                // Neither edge has reached Photoshop. Discard only this
+                // undelivered stroke, never a release owed for a real down.
+                if(!at(0).up.message)finishedMask|=keyBit(at(0).down.wParam);
+                clearQueued();
+            }
             if(!first && !count){
                 first=findOtherHeld(key);
                 if(first){focus=m.hwnd;start=m.time;}
@@ -390,16 +549,33 @@ struct ToolOverlap {
                 // A new key arriving between wakes can deliver the pending
                 // release immediately. The existing wake drains the next pair.
                 if(!first && at(0).down.message==WM_KEYUP){
-                    replacement=at(0).down;replacement.time=GetTickCount();
+                    replacement=at(0).down;
                     unmarkHeld(replacement.wParam);pop();
                 }
                 if(count==capacity)return; // Preserve already owned pairs.
                 at(count++)={m,{}};
+                if(first)finishAsTap();
                 m=replacement;
                 return;
             }
+            clearQueued();
+            const bool departing=leavingSelection(m);
+            // Photoshop may block the queue while changing tools. Give the
+            // first physical key the same short grace as subsequent keys so
+            // it cannot displace the last one after a slow change. Commands
+            // posted without a scan code retain their timing.
+            const bool physical=(m.lParam&0x00ff0000L)!=0;
+            const bool burst=physical && (superseding || (key!='W' && !departing));
+            if(key=='W' || burst || departing){
+                focus=m.hwnd;at(count++)={m,{},GetTickCount(),burst,physical && rollover};
+                if(schedule()){m={};return;}
+                clearQueued();
+            }
+            m.time=GetTickCount();
+            beginStroke(m);
+            return;
         }
-        clearQueued();
+        breakSequence();
         if(plain(m.hwnd)){focus=m.hwnd;first=key;start=m.time;markHeld(key);}
     }
 };

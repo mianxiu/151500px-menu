@@ -108,6 +108,65 @@ static bool pinned=false;
 static bool capsTrigger=false;
 static bool showHeldShortcuts(){return holdMode && capsTrigger && !pinned && !holdFinished;}
 static LPARAM menuEpoch=0;
+// An owned popup shares Photoshop's input queue. Keep the verified workspace
+// for the dimension editor without making its mouse/keyboard depend on PS
+// draining the same queue after an application switch.
+struct DimensionWorkspace {
+    HWND owner=nullptr;
+    DWORD pid=0,thread=0;
+    LPARAM epoch=0;
+    HWND current() const {
+        DWORD actual=0;
+        if(!owner || epoch!=menuEpoch || GetWindowThreadProcessId(owner,&actual)!=thread || actual!=pid)return nullptr;
+        wchar_t name[32]{};
+        return GetClassNameW(owner,name,32) && !wcscmp(name,L"Photoshop")?owner:nullptr;
+    }
+    // PS can raise its workspace without activating it after a document
+    // read. The detached editor then owns the keyboard but loses all hits.
+    static bool coveredByWorkspace(HWND editor,HWND workspace){
+        RECT a{},b{},overlap{};
+        if(!workspace || !IsWindowVisible(workspace) || IsIconic(workspace) ||
+           !IsWindowEnabled(workspace) || (GetWindowLongPtrW(workspace,GWL_EXSTYLE)&WS_EX_TOPMOST) ||
+           !GetWindowRect(editor,&a) || !GetWindowRect(workspace,&b) ||
+           !IntersectRect(&overlap,&a,&b))return false;
+        HWND above=editor;
+        for(int i=0;i<64 && (above=GetWindow(above,GW_HWNDPREV));++i)
+            if(above==workspace)return true;
+        return false;
+    }
+    bool repairOrder() const {
+        if(GetFocus()!=window || GetCapture() || GetWindow(window,GW_OWNER) ||
+           !IsWindowEnabled(window) || IsIconic(window) || !IsWindowVisible(window))return false;
+        const HWND workspace=current();
+        if(!coveredByWorkspace(window,workspace) || GetForegroundWindow()!=window ||
+           GetFocus()!=window || current()!=workspace)return false;
+        return SetWindowPos(window,HWND_TOP,0,0,0,0,
+            SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER)!=FALSE;
+    }
+    void separate(){
+        if(owner)return;
+        // A hidden shortcut tip still has a cross-thread Photoshop owner.
+        // Release it too or both input queues remain attached after detaching
+        // the main window, and unprocessed PS input can stall the editor.
+        ShortcutCornerTip::clear();
+        owner=GetWindow(window,GW_OWNER);epoch=menuEpoch;
+        thread=GetWindowThreadProcessId(owner,&pid);
+        if(!owner || !thread || !current() ||
+           !SetWindowLongPtrW(window,GWLP_HWNDPARENT,0) || GetWindow(window,GW_OWNER))
+            *this={};
+    }
+    void restore(){
+        if(!owner)return;
+        if(current() && !GetWindow(window,GW_OWNER))
+            SetWindowLongPtrW(window,GWLP_HWNDPARENT,reinterpret_cast<LONG_PTR>(owner));
+        *this={};
+    }
+};
+static DimensionWorkspace dimensionWorkspace;
+static HWND menuWorkspace(){
+    const auto owner=GetWindow(window,GW_OWNER);
+    return owner?owner:dimensionWorkspace.current();
+}
 struct ShapeExpansion {
     LPARAM epoch=0;
     int entry=-1;
@@ -289,11 +348,12 @@ static bool capsReady=false;
 static bool documentSortReady=false;
 static bool individualSmartReady=false;
 static bool layerSearchReady=false,textSplitReady=false,layerPreviewReady=false;
-static RECT toolRow{},tableToolRow{},newTextToolRow{},dimensionToolRow{},gradientMapToolRow{};
+static RECT toolRow{},tableToolRow{},newTextToolRow{},dimensionToolRow{},arrangeToolRow{},gradientMapToolRow{};
 static constexpr int tableToolAction=102;
 static constexpr int gradientMapToolAction=104;
 static constexpr int gradientStyleToolAction=105;
 static constexpr int dimensionToolAction=106;
+static constexpr int arrangeToolAction=107;
 static RECT gradientStyleRow{},gradientStyleGroup{};
 static constexpr int shapeToolFirst=72;
 static constexpr std::array<const char*,6> shapeToolActions={"tool.rectangle","tool.ellipse","tool.triangle","tool.polygon","tool.line","tool.pen"};

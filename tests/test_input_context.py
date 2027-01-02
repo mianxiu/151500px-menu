@@ -29,7 +29,7 @@ class NativeContextTransportTests(unittest.TestCase):
             self.assertEqual(other.read_bytes(),b'three')
             self.assertFalse(list(cache.rglob('*.tmp')))
 
-    def test_two_live_images_are_preserved_and_slots_are_bounded(self):
+    def test_live_images_are_preserved_and_handoff_slots_are_bounded(self):
         with tempfile.TemporaryDirectory() as folder:
             cache=Path(folder)
             replace=os.replace
@@ -42,10 +42,13 @@ class NativeContextTransportTests(unittest.TestCase):
             with patch('backend.input_context.os.replace',side_effect=busy):
                 paths=[_context_library(cache,value) for value in (b'a',b'b',b'c')]
                 self.assertEqual(_context_library(cache,b'c'),paths[2])
-                with self.assertRaises(PermissionError):_context_library(cache,b'd')
-            self.assertEqual([path.read_bytes() for path in paths],[b'a',b'b',b'c'])
+                paths.extend(_context_library(cache,value) for value in (b'd',b'e',b'f',b'g',b'h'))
+                self.assertEqual([p.parent.name for p in paths[3:]],['quaternary','live-1','live-2','live-3','live-4'])
+                self.assertEqual(_context_library(cache,b'h'),paths[7])
+                with self.assertRaises(PermissionError):_context_library(cache,b'i')
+            self.assertEqual([path.read_bytes() for path in paths],[b'a',b'b',b'c',b'd',b'e',b'f',b'g',b'h'])
             self.assertFalse(list(cache.rglob('*.tmp')))
-            self.assertEqual(_context_library(cache,b'd'),paths[0])
+            self.assertEqual(_context_library(cache,b'i'),paths[0])
 
     def test_locked_slots_back_off_before_retrying(self):
         value=NativeImeContext(Mock())

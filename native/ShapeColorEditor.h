@@ -59,7 +59,7 @@ struct ShapeColorEditor {
     std::string hexKey;
     ULONGLONG copiedAt=0;
     bool copyFailed=false;
-    RECT gradientKindBounds{},strokeRowBounds{},fillRowBounds{};
+    RECT kindBounds{},gradientKindBounds{},strokeRowBounds{},fillRowBounds{};
     RECT channelBounds{},bounds{},maskBounds{},copyBounds{},gradientBounds{},featherBounds{},densityBounds{},hexBounds{},strokeWidthBounds{};
     bool gradientDragging=false;
     std::array<ImGuiID,2> maskInputIDs{};
@@ -180,7 +180,7 @@ struct ShapeColorEditor {
         return true;
     }
     bool hasMask() const {return vector && draft.contains("mask");}
-    bool hit(POINT point) const {return PtInRect(&channelBounds,point) || PtInRect(&bounds,point) || PtInRect(&maskBounds,point);}
+    bool hit(POINT point) const {return PtInRect(&kindBounds,point) || PtInRect(&channelBounds,point) || PtInRect(&bounds,point) || PtInRect(&maskBounds,point);}
 };
 static ShapeColorEditor shapeEditor;
 // Presentation only: a hidden panel retains its request, draft and rollback.
@@ -276,27 +276,29 @@ static void commitShapeDraft(bool returnToMenu=false) {
     if(selfTest){testedActions.emplace_back("shape.paint");testedShapePaint=shapeEditor.draft;return;}
     std::cout<<Json{{"type","action"},{"action","shape.paint"},{"session",menuEpoch},{"params",shapeEditor.draft},{"return_to_menu",returnToMenu}}.dump()<<std::endl;
 }
-static bool shapeSegment(const char* id,const std::vector<std::string>& names,int& selected,float width,bool lockSelection=false,const std::vector<int>& icons={},int tipBase=-1,const std::vector<bool>& enabled={},const std::vector<int>& tips={},bool quickGroup=false) {
-    const ImVec2 start=ImGui::GetCursorScreenPos();const float height=(icons.empty()?menuControlHeight:figmaDisplayWidgetHeight)*scale,part=width/names.size();
-    const ImVec2 end={start.x+width,start.y+height};
+static bool shapeSegment(const char* id,const std::vector<std::string>& names,int& selected,float width,bool lockSelection=false,const std::vector<int>& icons={},int tipBase=-1,const std::vector<bool>& enabled={},const std::vector<int>& tips={},bool quickGroup=false,bool vertical=false) {
+    const ImVec2 start=ImGui::GetCursorScreenPos();const float height=(icons.empty()?menuControlHeight:figmaDisplayWidgetHeight)*scale,part=vertical?width:width/names.size();
+    const ImVec2 end={start.x+width,start.y+height*(vertical?names.size():1)};
     auto* draw=ImGui::GetWindowDrawList();bool changed=false;
     if(quickGroup)MenuControls::surface(draw,start,end,scale);
     ImGui::PushID(id);
     for(int i=0;i<int(names.size());++i){
-        ImGui::PushID(i);ImVec2 a={start.x+part*i,start.y},b={a.x+part,a.y+height};
+        ImGui::PushID(i);ImVec2 a={start.x+(vertical?0:part*i),start.y+(vertical?height*i:0)},b={a.x+part,a.y+height};
         const bool disabled=(lockSelection && selected!=i) || (!enabled.empty() && !enabled[i]);
         ImGui::BeginDisabled(disabled);
         ImGui::SetCursorScreenPos(a);bool click=ImGui::InvisibleButton("segment",{part,height});
         const bool itemDisabled=(ImGui::GetItemFlags()&ImGuiItemFlags_Disabled)!=0;
         const auto mouse=ImGui::GetIO().MousePos;
-        bool divider=(i && mouse.x<a.x+scale) || (i+1<int(names.size()) && mouse.x>=b.x-scale);
+        const float coordinate=vertical?mouse.y:mouse.x;
+        const bool divider=(i && coordinate<(vertical?a.y:a.x)+scale) ||
+            (i+1<int(names.size()) && coordinate>=(vertical?b.y:b.x)-scale);
         if(click && !divider && selected!=i){selected=i;changed=true;}
         const bool active=!itemDisabled && selected==i;
-        const bool hover=ImGui::IsItemHovered() && (!quickGroup || !divider);
+        const bool hover=ImGui::IsItemHovered() && !divider;
         const bool first=i==0,last=i+1==int(names.size());
         ImU32 surface=ImGui::GetColorU32(ImGuiCol_FrameBg);
         if(quickGroup)surface=MenuControls::quickSegment(draw,a,b,first,last,hover,scale,active);
-        else MenuControls::segment(draw,a,b,first,last,true,scale,false,
+        else MenuControls::segment(draw,a,b,first,last,true,scale,vertical,
             active?ImGuiCol_FrameBgActive:hover?ImGuiCol_FrameBgHovered:ImGuiCol_FrameBg);
         const auto ink=ImGui::GetColorU32(itemDisabled?ImGuiCol_TextDisabled:ImGuiCol_Text);
         const bool swatch=!itemDisabled && (icons.size()>i && (icons[i]==19 || icons[i]==20));
@@ -307,7 +309,9 @@ static bool shapeSegment(const char* id,const std::vector<std::string>& names,in
         ImGui::PopID();
     }
     MenuControls::outline(draw,start,end,scale);
-    ImGui::PopID();ImGui::SetCursorScreenPos({start.x,start.y+height+menuPanelGap*scale});return changed;
+    ImGui::PopID();
+    if(!vertical)ImGui::SetCursorScreenPos({start.x,end.y+menuPanelGap*scale});
+    return changed;
 }
 static bool shapeIconButton(const char* id,int icon,int tip,float width,bool enabled=true,bool swatch=false,float logicalHeight=menuControlHeight) {
     ImGui::BeginDisabled(!enabled);const auto at=ImGui::GetCursorScreenPos();
@@ -1382,8 +1386,12 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
         if(IsRectEmpty(&shapeModeBounds) && !IsRectEmpty(&holdRows[2]))
             rightStart=std::max(rightStart,float(sortRight)+gap);
     }
+    // The type buttons sit outside the picker, on its left on either dock.
+    const float cell=figmaDisplayIconWidth*scale;
+    const float railSpace=open && shapeEditor.vector?cell+gap:0.f;
+    if(shapePanelRight)rightStart+=railSpace;
     const float paintSpace=shapePanelRight?windowPos.x+windowSize.x-rightStart-16*scale:
-        leftEdgeAnchor-windowPos.x-16*scale;
+        leftEdgeAnchor-windowPos.x-16*scale-railSpace;
     const auto& palette=holdRows[1];
     const float maskRight=palette.left-quickGroupGap*scale;
     const float maskSpace=maskRight-windowPos.x-gap;
@@ -1414,9 +1422,8 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
     const float row=menuControlHeight*scale+gap;
     const auto kind=shapeEditor.batchMask?std::string("mask"):shapeEditor.current().value("kind",std::string("solid"));
     const float iconRow=figmaDisplayWidgetHeight*scale+gap;
-    const float cell=figmaDisplayIconWidth*scale;
     const float channelHeaderH=shapeEditor.vector?shapeChannelHeaderHeight()+menuCompactGap*scale:0.f;
-    const float toolsHeight=shapeEditor.vector?channelHeaderH+iconRow:0.f;
+    const float toolsHeight=channelHeaderH;
     const bool nativeChannels=!shapeEditor.batchMask && shapeEditor.nativePaint();
     const bool browseOther=!showMask && !compactOfferOnly && shapeHoverMode>=0 && kind!=shapePaintKinds[shapeHoverMode];
     const auto& currentColor=shapeEditor.batchMask?shapeEditor.draft:kind=="gradient"?shapeEditor.current()["stops"][std::clamp(shapeEditor.stop,0,int(shapeEditor.current()["stops"].size())-1)]:shapeEditor.current();
@@ -1440,10 +1447,12 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
     const bool wrapActions=shapeEditor.vector && kind!="pattern" && width-2*menuControlPadding*scale<4*cell+2*gap;
     const bool wrapValues=width-2*menuControlPadding*scale<valuesWidth;
     const float maxHistoryHeight=!shapeEditor.batchMask?PaintHistory::inlineHeight(4,13.f,scale)+gap:0.f;
-    const float content=compactOfferOnly?2*menuControlPadding*scale+toolsHeight:
+    const float bodyHeight=compactOfferOnly?2*menuControlPadding*scale+toolsHeight:
         2*menuControlPadding*scale+toolsHeight+
         (browseOther?2*row:(kind=="pattern"?row:(nativeChannels?(nativeRows+2)*row:colorSquare+(wrapValues?2:1)*row)+
             (kind=="gradient"?menuGradientEditorHeight*scale+gap:0))+iconRow*(wrapActions?2:1))+historyHeight;
+    const float railHeight=4*figmaDisplayWidgetHeight*scale;
+    const float content=railSpace?std::max(bodyHeight,railHeight):bodyHeight;
     const float panelPadding=(showMask?menuCompactGap:menuControlPadding)*scale;
     const float panelGap=(showMask?menuCompactGap:menuPanelGap)*scale;
     const float controlTextSize=panelFont->LegacySize;
@@ -1514,6 +1523,24 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
     float inner=width-2*menuControlPadding*scale;
     if(!showMask) {
     const auto noScroll=ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse;
+    int clickedPaint=-1;
+    if(railSpace && !gradientLaunching){
+        const float center=compactOfferOnly?height*.5f:
+            std::min(height*.5f+channelHeaderH*.5f,menuControlPadding*scale+channelHeaderH+colorSquare*.5f);
+        const float topY=std::round(std::clamp(at.y+center-railHeight*.5f,at.y,std::max(at.y,bottom-railHeight)));
+        const float railX=std::round(at.x-railSpace);
+        shapeEditor.kindBounds={LONG(railX),LONG(topY),LONG(railX+cell),LONG(topY+railHeight)};
+        ImGui::SetCursorScreenPos({railX,topY});
+        ImGui::BeginChild("shape-kinds",{cell,railHeight},ImGuiChildFlags_None,noScroll);
+        ImGui::BeginDisabled(pieAnimating || (shapeEyedropActive && !shapeCanvasSample));
+        const auto& paint=shapeEditor.current();
+        int choice=paint.value("enabled",true)?shapePaintIndex(paint.at("kind"))+1:0;
+        if(shapeSegment("kind",{"无","纯色","渐变","图案"},choice,cell,false,{23,13,14,15},-1,{}, {5,2,3,4},false,true))
+            clickedPaint=choice;
+        if(!pieAnimating)shapeEditor.gradientKindBounds=shapeTipRows[3];
+        ImGui::EndDisabled();ImGui::EndChild();
+        ImGui::SetCursorScreenPos(at);
+    }
     const auto scrollFlags=compactOfferOnly?noScroll:fixedRgbPicker?(fixedScroll?ImGuiWindowFlags_AlwaysVerticalScrollbar:noScroll):
         (simpleGradient || height+actionHeight<content?ImGuiWindowFlags_AlwaysVerticalScrollbar:noScroll);
     ImGui::BeginChild("shape-color",{width,height},ImGuiChildFlags_Borders,scrollFlags);
@@ -1546,23 +1573,7 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
             mode=(mode+(ImGui::GetIO().KeyShift?2:1))%3;selectPaint(mode+1);
             ImGui::SetKeyOwner(ImGuiKey_Tab,ImGui::GetID("shape-kind"),ImGuiInputFlags_LockThisFrame);
         }
-        const auto kindAt=ImGui::GetCursorScreenPos();
-        const float kindWidth=std::min(4*cell,std::max(4*20.f*scale,inner-cell-gap));
-        int paintChoice=p.value("enabled",true)?mode+1:0;
-        if(!gradientLaunching && !pieAnimating){
-            const float x=kindAt.x+kindWidth*.5f;
-            shapeEditor.gradientKindBounds={LONG(x),LONG(kindAt.y),LONG(x+kindWidth*.25f),LONG(kindAt.y+figmaDisplayWidgetHeight*scale)};
-        }
-        if(shapeSegment("kind",{"无","纯色","渐变","图案"},paintChoice,kindWidth,false,{23,13,14,15},-1,{}, {5,2,3,4})){
-            selectPaint(paintChoice);
-        }
-        const bool sample=p.at("kind")!="pattern" && !shapeEditor.nativePaint() &&
-            !shapeEditor.gradients[shapeEditor.channel].editingOpacity();
-        ImGui::SetCursorScreenPos({kindAt.x+inner-cell,kindAt.y});
-        if(!compactOfferOnly && shapeIconButton("##screen-eyedrop",34,shapeEyedropTip,cell,sample,false,figmaDisplayWidgetHeight)){
-            if(!beginShapeEyedrop())notice="无法开始屏幕取色，请保持菜单在前台";
-        }
-        ImGui::SetCursorScreenPos({kindAt.x,kindAt.y+iconRow});
+        if(clickedPaint>=0)selectPaint(clickedPaint);
     }
     if(!compactOfferOnly && kind==p.at("kind")){
     const std::string paintKind=p.at("kind");
@@ -1638,6 +1649,11 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
     if(paintKind!="pattern" && MenuControls::button("收藏",scale,true)){
         if(!PaintHistory::save(p,true))notice="收藏保存失败或已满";
         else notice="已收藏到历史";
+    }
+    if(shapeEditor.vector && paintKind!="pattern"){
+        ImGui::SetCursorScreenPos({actionsAt.x+inner-cell,actionsAt.y+(wrapActions?iconRow:0)});
+        if(shapeIconButton("##screen-eyedrop",34,shapeEyedropTip,cell,quickColors,false,figmaDisplayWidgetHeight) &&
+           !beginShapeEyedrop())notice="无法开始屏幕取色，请保持菜单在前台";
     }
     if(!shapeEditor.vector && solidRgb){
         const float right=actionsAt.x+inner;
@@ -1722,7 +1738,7 @@ static void drawShapeEditor(const RECT& anchor) {
     }
     shapeEditor.bounds=shapeEditor.maskBounds=shapeEditor.copyBounds=shapeEditor.gradientBounds=shapeEditor.featherBounds=shapeEditor.densityBounds=shapeEditor.hexBounds=shapeEditor.strokeWidthBounds={};shapeEditor.rgbBounds={};
     shapeEditor.channelBounds={};
-    shapeEditor.gradientKindBounds=shapeEditor.strokeRowBounds=shapeEditor.fillRowBounds={};
+    shapeEditor.kindBounds=shapeEditor.gradientKindBounds=shapeEditor.strokeRowBounds=shapeEditor.fillRowBounds={};
     if(layerKind==6 && gradientInvitation=="style" && shapeDirectGradient && !pieAnimating && !holdFinished && !gradientLaunching &&
        !gradientOffered && !gradientOfferFailed && !inputFocused && !shapeEditor.channel && !shapeEditor.dirty &&
        !maskPreviewStarted && canExecute() && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput){

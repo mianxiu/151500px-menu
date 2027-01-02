@@ -10,6 +10,8 @@ MAX_SOURCE=524288
 MAX_XMP=2097152
 TABLE_FONT_FAMILIES=('Microsoft YaHei','SimSun','SimHei','Arial','Calibri','Times New Roman')
 TABLE_BORDER_STYLES=('grid','horizontal','three-line','outer','none')
+TABLE_MODES=('grid','tags','flow-tags')
+TABLE_FLOW_ALIGNS=('left','center','right','justify')
 TABLE_MAX_ROWS=24
 TABLE_MAX_COLUMNS=12
 
@@ -40,11 +42,48 @@ def table_layout(value):
     return value
 
 
+def _validate_cell_color_map(mapping, columns, max_rows, label):
+    if not isinstance(mapping,dict) or len(mapping)>TABLE_MAX_ROWS*TABLE_MAX_COLUMNS:
+        raise ValueError(f'{label}设置无效')
+    for coord,color in mapping.items():
+        if not isinstance(coord,str) or ',' not in coord:
+            raise ValueError(f'{label}坐标无效')
+        parts=coord.split(',')
+        if len(parts)!=2 or any(not part.isdigit() or (len(part)>1 and part.startswith('0')) for part in parts):
+            raise ValueError(f'{label}坐标无效')
+        r_idx,c_idx=int(parts[0]),int(parts[1])
+        if not (0<=r_idx<max_rows and 0<=c_idx<columns):
+            raise ValueError(f'{label}坐标超出表格范围')
+        if not isinstance(color,list) or len(color)!=3 or any(type(x) is not int or not 0<=x<=255 for x in color):
+            raise ValueError(f'{label}颜色无效')
+
+
+def _validate_merges(merges, columns, max_rows):
+    if not isinstance(merges,list) or len(merges)>TABLE_MAX_ROWS*TABLE_MAX_COLUMNS:
+        raise ValueError('合并单元格设置无效')
+    occupied=set()
+    for span in merges:
+        if (not isinstance(span,list) or len(span)!=4 or
+                any(type(v) is not int for v in span)):
+            raise ValueError('合并单元格范围无效')
+        r,c,rs,cs=span
+        if (r<0 or c<0 or rs<1 or cs<1 or (rs==1 and cs==1) or
+                r+rs>max_rows or c+cs>columns):
+            raise ValueError('合并单元格超出表格范围')
+        for rr in range(r,r+rs):
+            for cc in range(c,c+cs):
+                if (rr,cc) in occupied:
+                    raise ValueError('合并单元格存在重叠')
+                occupied.add((rr,cc))
+
+
 def table_style(value, columns, *, rows=None):
     if not isinstance(value,dict) or set(value)-{'weights','alignments','fill','alternate_fill','padding','radius','mode',
             'padding_sides','margin','margin_sides','font_family','font_size','text_color','vertical_align',
             'header','header_fill','header_text_color','header_bold','header_rule','border_style','border_color','border_width',
-            'tag_border','wrap','row_weights','cell_fills'}:
+            'tag_border','wrap','row_weights','cell_fills','cell_text_colors','cell_border_colors','cell_bolds',
+            'merges','first_column_header','first_column_fill','first_column_text_color','first_column_bold',
+            'pill','flow_wrap','flow_align','gap_x','gap_y','tag_min_width'}:
         raise ValueError('表格样式无效')
     for name,valid in (
             ('weights',lambda x:type(x) is int and 1<=x<=100000),
@@ -57,17 +96,19 @@ def table_style(value, columns, *, rows=None):
         if fill is not None and (not isinstance(fill,list) or len(fill)!=3 or
                                  any(type(x) is not int or not 0<=x<=255 for x in fill)):
             raise ValueError('表格颜色无效')
-    for key in ('header_fill','header_text_color','border_color'):
+    for key in ('header_fill','header_text_color','border_color','first_column_fill','first_column_text_color'):
         if key in value:
             color=value[key]
             if not isinstance(color,list) or len(color)!=3 or any(type(x) is not int or not 0<=x<=255 for x in color):
                 raise ValueError('表头颜色或边框颜色无效')
-    if any(type(value[key]) is not bool for key in ('header','header_bold','header_rule') if key in value):
+    if any(type(value[key]) is not bool for key in ('header','header_bold','header_rule','first_column_header','first_column_bold') if key in value):
         raise ValueError('表头设置无效')
-    if 'tag_border' in value and type(value['tag_border']) is not bool:
-        raise ValueError('标签描边设置无效')
+    if any(type(value[key]) is not bool for key in ('tag_border','pill','flow_wrap') if key in value):
+        raise ValueError('标签样式设置无效')
     if 'wrap' in value and type(value['wrap']) is not bool:
         raise ValueError('表格自动换行设置无效')
+    if value.get('mode','grid')=='flow-tags' and value.get('wrap') is True:
+        raise ValueError('流式标签模式不支持表格单元格自动换行')
     if 'row_weights' in value:
         weights=value['row_weights']
         if (value.get('wrap') is not True or not isinstance(weights,list) or not rows or len(weights)!=rows or
@@ -76,30 +117,39 @@ def table_style(value, columns, *, rows=None):
     if (value.get('border_style','grid') not in TABLE_BORDER_STYLES or
             'border_width' in value and (type(value['border_width']) not in (int,float) or not .5<=value['border_width']<=12)):
         raise ValueError('表格边框样式或粗细无效')
-    if (value.get('mode','grid') not in ('grid','tags') or
+    if (value.get('mode','grid') not in TABLE_MODES or
+            value.get('flow_align','left') not in TABLE_FLOW_ALIGNS or
             value.get('vertical_align','center') not in ('top','center','bottom') or
-            any(type(value[key]) is not int or not 0<=value[key]<=15000 for key in ('padding','margin','radius') if key in value)):
+            any(type(value[key]) is not int or not 0<=value[key]<=15000 for key in ('padding','margin','radius','gap_x','gap_y','tag_min_width') if key in value)):
         raise ValueError('表格样式、内外间距或圆角无效')
     for uniform, sides in (('padding','padding_sides'),('margin','margin_sides')):
         if sides in value and (uniform in value or not isinstance(value[sides],list) or len(value[sides])!=4 or
                                any(type(x) is not int or not 0<=x<=15000 for x in value[sides])):
             raise ValueError('上右下左间距必须为四个独立数值')
+    max_rows=rows if rows is not None else TABLE_MAX_ROWS
     if 'cell_fills' in value:
-        cell_fills=value['cell_fills']
-        max_rows=rows if rows is not None else TABLE_MAX_ROWS
-        if not isinstance(cell_fills,dict) or len(cell_fills)>TABLE_MAX_ROWS*TABLE_MAX_COLUMNS:
-            raise ValueError('单元格背景色设置无效')
-        for coord,color in cell_fills.items():
+        _validate_cell_color_map(value['cell_fills'],columns,max_rows,'单元格背景色')
+    if 'cell_text_colors' in value:
+        _validate_cell_color_map(value['cell_text_colors'],columns,max_rows,'单元格文字色')
+    if 'cell_border_colors' in value:
+        _validate_cell_color_map(value['cell_border_colors'],columns,max_rows,'单元格边框色')
+    if 'cell_bolds' in value:
+        bolds=value['cell_bolds']
+        if not isinstance(bolds,list) or len(bolds)>TABLE_MAX_ROWS*TABLE_MAX_COLUMNS or len(set(bolds))!=len(bolds):
+            raise ValueError('单元格加粗设置无效')
+        for coord in bolds:
             if not isinstance(coord,str) or ',' not in coord:
-                raise ValueError('单元格背景色坐标无效')
+                raise ValueError('单元格加粗坐标无效')
             parts=coord.split(',')
             if len(parts)!=2 or any(not part.isdigit() or (len(part)>1 and part.startswith('0')) for part in parts):
-                raise ValueError('单元格背景色坐标无效')
+                raise ValueError('单元格加粗坐标无效')
             r_idx,c_idx=int(parts[0]),int(parts[1])
             if not (0<=r_idx<max_rows and 0<=c_idx<columns):
-                raise ValueError('单元格背景色坐标超出表格范围')
-            if not isinstance(color,list) or len(color)!=3 or any(type(x) is not int or not 0<=x<=255 for x in color):
-                raise ValueError('单元格背景色颜色无效')
+                raise ValueError('单元格加粗坐标超出表格范围')
+    if 'merges' in value:
+        if value.get('mode','grid')!='grid':
+            raise ValueError('合并单元格仅支持标准网格模式')
+        _validate_merges(value['merges'],columns,max_rows)
     if ('font_family' in value and value['font_family'] not in TABLE_FONT_FAMILIES or
             'font_size' in value and (type(value['font_size']) is not int or not 1<=value['font_size']<=1296)):
         raise ValueError('表格字体或字号无效')
@@ -126,7 +176,7 @@ def source(value):
         if 'align' in value:table_layout({'align':value['align']})
         if 'style' in value:
             style=table_style(value['style'],len(value['table'][0]),rows=len(value['table']))
-            if style.get('mode')=='tags' and not any(
+            if style.get('mode') in ('tags','flow-tags') and not any(
                     any(not c.isspace() and c not in '\u200b\u200c\u200d\ufeff' for c in cell)
                     for row in value['table'] for cell in row):
                 raise ValueError('请先输入标签文字')

@@ -987,6 +987,8 @@ struct CallbackTiming {
 struct HookEvent {
     HWND pasteOwner=nullptr;
     unsigned tabDecisionCode=0;
+    bool tabDirect=false,tabCanvas=false,tabReserved=false,tabRoot=false;
+    ULONGLONG tabEpoch=0;
     ULONGLONG pumpAgeMs=0;
     Action action=None; HWND hwnd=nullptr,root=nullptr; POINT cursor{};
     DWORD pid=0,flags=0,time=0;UINT message=0; int key=0,modifiers=0,matched=0,unmatchedCount=0;
@@ -2119,6 +2121,13 @@ struct ReturningTab {
         return released && root && root==cfg.searchRoot && (!focus || focus==cfg.searchFocus) &&
             cfg.searchEpoch==epoch && tabFallbackBound(cfg);
     }
+    bool rootReady(const Config& cfg,ULONGLONG epoch,HWND active,ULONGLONG now)const{
+        // Some PS builds keep keyboard focus on Photoshop itself after
+        // restore. Require the focus worker to agree, not just a transient
+        // WM_ACTIVATE root and never an earlier child's reserved press.
+        return active==root && !focus && now>=press && now-press>=32 &&
+            cfg.searchFocus==root && matches(cfg,epoch);
+    }
     bool nativeReady(const PsInputSnapshot& snap,HWND active,ULONGLONG now)const{
         constexpr auto required=PsInputFocusPolicy|PsInputProtectedSurface|PsInputTypeToolKnown;
         constexpr auto editing=PsInputCanvasText|PsInputEntryPending|PsInputComposition|PsInputTypeToolActive;
@@ -2148,8 +2157,10 @@ static void checkReturningTab(){
     }
     // During WM_ACTIVATE, the root can briefly own focus before the view or
     // an edit receives it. Do not pin that intermediate HWND as the target.
-    if(!focus || focus==returningTab.root || GetAncestor(focus,GA_ROOTOWNER)!=returningTab.root)return;
-    if(!returningTab.focus)returningTab.focus=focus;
+    if(!focus || GetAncestor(focus,GA_ROOTOWNER)!=returningTab.root)return;
+    if(focus==returningTab.root){
+        if(!returningTab.rootReady(latest,epoch,focus,GetTickCount64()))return;
+    }else if(!returningTab.focus)returningTab.focus=focus;
     if(!returningTab.matches(latest,epoch) || !searchInputAllowed(latest,fg)){
         // The PS thread can confirm a new focus before UI Automation finishes.
         // Never reuse the previous foreground's sample, even on the same HWND.
@@ -2475,6 +2486,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         GUITHREADINFO liveGui{};liveGui.cbSize=sizeof(liveGui);
         LayerEditEnd finishing{};
         bool hasLiveGui=false;
+        bool nativeCanvasInput=false;
         if(checkPrimary || checkShiftCaps){
             const auto thread=GetWindowThreadProcessId(foreground,nullptr);
             hasLiveGui=thread && GetGUIThreadInfo(thread,&liveGui);
@@ -2493,6 +2505,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                        psSnap.focusHwnd==reinterpret_cast<uint64_t>(liveGui.hwndFocus) &&
                        now>=psSnap.updatedTickMs && now-psSnap.updatedTickMs<=5000) {
                         if(psSnap.flags&(PsInputCanvasText|PsInputEntryPending|PsInputComposition)) {
+                            nativeCanvasInput=true;
                             localConfig.editorInput=true;
                             localConfig.capsTextInput=true;
                         } else if(isTextToggle && !keys.modified() && !keys.held[config.prefix] &&
@@ -2563,7 +2576,12 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             const bool proven=canvas && searchContextMatches(evidence,root,liveGui.hwndFocus,currentEpoch) &&
                 !evidence.focusInput && !localConfig.capsTextInput && !localConfig.colorEditor &&
                 !localConfig.typesetOpen && !localConfig.guardOwner && !localConfig.menuTools;
-            localConfig.reserveTab=!localConfig.editorNavigation() && (!delegated || (proven && liveGui.hwndCapture));
+            const bool rootHandoff=logical==VK_TAB && canvas && liveGui.hwndFocus==root &&
+                !localConfig.editorNavigation() && !proven && !liveGui.hwndCapture &&
+                !(evidence.focusInput && evidence.searchRoot==root && evidence.searchEpoch==currentEpoch &&
+                  evidence.searchFocus==root);
+            localConfig.reserveTab=!localConfig.editorNavigation() &&
+                (!delegated || rootHandoff || (proven && liveGui.hwndCapture));
             if(proven && !liveGui.hwndCapture){
                 localConfig.reserveTab=false;localConfig.editorInput=false;
             }
@@ -2583,7 +2601,8 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
                      commandScope,processScope,localConfig,visible,action,GetTickCount64(),input.time);
         if(blocked && action==None && checkPrimary && isTextToggle && localConfig.reserveTab &&
            processScope && !liveGui.hwndCaret && !liveGui.hwndCapture && !liveGui.hwndMenuOwner &&
-           !liveGui.hwndMoveSize && !localConfig.focusInput && !localConfig.capsTextInput &&
+           !liveGui.hwndMoveSize && !localConfig.capsTextInput &&
+           (!localConfig.focusInput || (logical==VK_TAB && evidence.searchEpoch!=currentEpoch)) &&
            tabGuardBound(localConfig)){
             POINT pt{};
             const auto root=GetAncestor(foreground,GA_ROOTOWNER);
@@ -2662,11 +2681,19 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
         }
         // An uncertain scope/editor classification isn't a decision to let
         // Photoshop hide its panels. Only the receiving PS thread can resolve it.
+        // A cached PS-thread text snapshot is specific to the last
+        // activation. If the guard has changed, let the bound PS queue
+        // check its live canvas/IME flags before native Tab can hide panels.
+        // An actual edit HWND, caret, or a current editor always wins.
+        const bool recheckCanvas=checkPrimary && logical==VK_TAB && nativeCanvasInput &&
+            !localConfig.directEdit && !visible && !delegatedPanel && !repeat &&
+            evidence.searchEpoch!=currentEpoch && layerMapping(localConfig) &&
+            liveGui.hwndFocus && !liveGui.hwndCapture && !liveGui.hwndMenuOwner && !liveGui.hwndMoveSize;
         const auto tabClaim=chromeCheck?TabChromeAnnounced:key==DWORD(config.primary.toggle) && down ? tabDecision(blocked,
             keys.modified() || (key!=DWORD(config.prefix) && keys.held[config.prefix]) || (input.flags&LLKHF_ALTDOWN) ||
             message==WM_SYSKEYDOWN || localConfig.primary.customTab,
             !localConfig.enabled || repeat ||
-            localConfig.editorNavigation() || delegatedPanel || localConfig.menuTools ||
+            (localConfig.editorNavigation() && !recheckCanvas) || delegatedPanel || localConfig.menuTools ||
             localConfig.colorEditor || visible || menuWindow(foreground)) : TabUnseen;
         // D-1: Record every plugin-relevant keydown decision in lock-free shared claim ring.
         if(down && processScope && capsClaimShared) {
@@ -2686,6 +2713,9 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM data) {
             HookEvent event{};event.action=traceConfigured?(input.vkCode=='F'?SearchTrace:TriggerTrace):CapsTrace;event.hwnd=foreground;
             event.key=alias(input.vkCode);event.matched=action;
             event.tabDecisionCode=tabClaim;
+            event.tabEpoch=currentEpoch;event.tabDirect=localConfig.directEdit;
+            event.tabCanvas=nativeCanvasInput;event.tabReserved=localConfig.reserveTab;
+            event.tabRoot=liveGui.hwndFocus==foreground;
             event.modifiers=(keys.held[16]?1:0)|(keys.held[17]?2:0)|(keys.held[18]?4:0)|(keys.held[config.prefix]?8:0);
             event.attempted=localConfig.textInput;
             GetWindowThreadProcessId(foreground,&event.pid);
@@ -3418,6 +3448,11 @@ static void writeActions() {
                     ",\"enabled\":"+(event.enabled?"true":"false")+",\"repeat\":"+(event.repeat?"true":"false")+
                     ",\"owned_before\":"+(event.owned?"true":"false")+",\"blocked\":"+(event.blocked?"true":"false")+
                     ",\"tab_decision\":"+std::to_string(event.tabDecisionCode)+
+                    ",\"decision_epoch\":"+std::to_string(event.tabEpoch)+
+                    ",\"direct_edit\":"+(event.tabDirect?"true":"false")+
+                    ",\"canvas_input\":"+(event.tabCanvas?"true":"false")+
+                    ",\"reserved\":"+(event.tabReserved?"true":"false")+
+                    ",\"root_focus\":"+(event.tabRoot?"true":"false")+
                     ",\"activation_allowed\":"+(event.activationAllowed?"true":"false")+
                     ",\"activation_active\":"+(event.activationActive?"true":"false")+
                     ",\"taskbar_switching\":"+(event.taskbarSwitching?"true":"false")+
@@ -4516,6 +4551,13 @@ static int selfTest() {
         activationTab.released=true;
         check(activationTab.matches(ready,9) && !activationTab.matches(ready,10));
         ready.focusInput=true;check(!activationTab.matches(ready,9));ready.focusInput=false;
+        Config rootProof=ready;rootProof.searchFocus=HWND(1);
+        check(activationTab.rootReady(rootProof,9,HWND(1),1054));
+        check(!activationTab.rootReady(rootProof,8,HWND(1),1054));
+        check(!activationTab.rootReady(rootProof,9,HWND(1),1001));
+        check(!activationTab.rootReady(ready,9,HWND(1),1054));
+        rootProof.focusInput=true;
+        check(!activationTab.rootReady(rootProof,9,HWND(1),1054));
         PsInputSnapshot sample{1001,1,2,17,PsInputFocusPolicy|PsInputProtectedSurface|PsInputTypeToolKnown,true};
         check(activationTab.nativeReady(sample,HWND(2),1050));
         sample.focusHwnd=1;check(!activationTab.nativeReady(sample,HWND(1),1050));sample.focusHwnd=2;

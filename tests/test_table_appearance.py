@@ -114,9 +114,68 @@ class TableAppearanceTests(unittest.TestCase):
         for style in ({'header': 1}, {'header_bold': 'true'}, {'header_rule': 1},
                       {'header_fill': None}, {'header_text_color': [0, False, 255]}, {'border_color': [1, 2]},
                       {'border_style': 'dashed'}, {'border_width': True}, {'border_width': .49},
-                      {'border_width': 12.01}, {'border_width': float('nan')}, {'unknown': 0}):
+                      {'border_width': 12.01}, {'border_width': float('nan')}, {'unknown': 0},
+                      {'mode': 'flow-tags', 'wrap': True},
+                      {'mode': 'tags', 'merges': [[0, 0, 1, 2]]},
+                      {'merges': [[0, 0, 1, 1]]},
+                      {'merges': [[0, 0, 1, 2], [0, 1, 2, 1]]},
+                      {'merges': [[0, 0, 4, 1]]},
+                      {'flow_align': 'top'}, {'gap_x': -1}, {'gap_y': 20000}, {'pill': 1},
+                      {'first_column_header': 'yes'},
+                      {'cell_text_colors': {'0,9': [0, 0, 0]}},
+                      {'cell_bolds': ['0,0', '0,0']}):
             with self.subTest(style=style), self.assertRaises(ValueError):
                 text_object.source(self.model(style))
+
+    def test_flow_tags_layout_wrap_pill_and_per_cell_colors(self):
+        short_glyph = {'bounds': [0, 0, 160, 80], 'baseline': 64, 'advance': 160, 'path': '0 0 160 80 re f'}
+        wide_glyph = {'bounds': [0, 0, 620, 80], 'baseline': 64, 'advance': 620, 'path': '0 0 620 80 re f'}
+        rows = [['新品', '限时立减50元'], ['包邮', '']]
+        style = {
+            'mode': 'flow-tags', 'pill': True, 'flow_wrap': True, 'flow_align': 'center',
+            'gap_x': 8, 'gap_y': 6, 'padding_sides': [4, 10, 4, 10],
+            'fill': [232, 240, 254], 'tag_border': False,
+            'cell_fills': {'0,0': [252, 235, 238]},
+            'cell_text_colors': {'0,0': [182, 42, 66]},
+            'cell_border_colors': {'0,1': [56, 108, 212]},
+            'cell_bolds': ['0,0'],
+        }
+        model = self.model(style, rows)
+        self.assertEqual(text_object.read(text_object.write('', model)), model)
+        with patch.object(table_pdf, '_glyphs', side_effect=[[wide_glyph, short_glyph], [short_glyph]]):
+            content = self.draw(style, rows)
+        self.assertTrue(any(' c' in line for line in content))
+        self.assertTrue(any(line.endswith(' f') for line in content))
+        self.assertTrue(any(line.endswith(' S') for line in content))
+        with self.assertRaisesRegex(ValueError, '请先输入标签文字'):
+            text_object.source(self.model({'mode': 'flow-tags'}, [['', ' ']]))
+
+    def test_merged_cells_skip_interior_gridlines_and_support_first_column(self):
+        glyph = {'bounds': [0, 0, 100, 80], 'baseline': 64, 'advance': 100, 'path': '0 0 100 80 re f'}
+        rows = [['标题通栏', '被覆盖'], ['分类A', '值1'], ['被覆盖', '值2']]
+        style = {
+            'mode': 'grid',
+            'border_style': 'grid',
+            'header': True,
+            'first_column_header': True,
+            'first_column_bold': True,
+            'first_column_fill': [240, 242, 248],
+            'merges': [[0, 0, 1, 2], [1, 0, 2, 1]],
+        }
+        model = self.model(style, rows)
+        self.assertEqual(text_object.read(text_object.write('', model)), model)
+        with patch.object(table_pdf, '_glyphs', side_effect=[[glyph, glyph], [glyph, glyph]]) as mock_glyphs:
+            content = self.draw(style, rows)
+        requested_texts = [t for c in mock_glyphs.call_args_list for t in c.args[0]]
+        self.assertNotIn('被覆盖', requested_texts)
+        self.assertIn('标题通栏', requested_texts)
+        self.assertIn('分类A', requested_texts)
+        self.assertNotIn('61.5 0 1 96 re f', content)
+        self.assertNotIn('61.5 0 1 32 re f', content)
+        self.assertIn('61.5 32 1 32 re f', content)
+        self.assertIn('61.5 64 1 32 re f', content)
+        self.assertNotIn('0 63.5 62 1 re f', content)
+        self.assertIn('62 63.5 62 1 re f', content)
 
 
 if __name__=='__main__':

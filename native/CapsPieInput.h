@@ -37,8 +37,9 @@ static int holdActionAt(POINT point) {
             return shapeToolHit(i,point)?shapeToolFirst+i:-1;
     }
     if(panelKind==1 && canExecute() && PtInRect(&newTextToolRow,point))return 103;
-    if(panelKind==1 && canExecute() && PtInRect(&tableToolRow,point))return tableToolAction;
+    if((panelKind==1 || panelKind==2) && canExecute() && PtInRect(&tableToolRow,point))return tableToolAction;
     if(panelKind==1 && canExecute() && PtInRect(&dimensionToolRow,point))return dimensionToolAction;
+    if((panelKind==1 || panelKind==2) && canExecute() && PtInRect(&arrangeToolRow,point))return arrangeToolAction;
     if(toolEnabled(1) && PtInRect(&toolRow,point))return 71;
     if(gradientStyleTarget() && PtInRect(&gradientStyleRow,point))return gradientStyleToolAction;
     if(!gradientLaunching && gradientMapMenuTarget() && PtInRect(&gradientMapToolRow,point))return gradientMapToolAction;
@@ -128,6 +129,7 @@ static void finishHold(POINT point,bool requireHighlight=false,const POINT* curr
     if(chosen==103){pinned=true;pieReady=false;menuTools.open("new-text");return;}
     if(chosen==tableToolAction){pinned=true;pieReady=false;menuTools.open("table");return;}
     if(chosen==dimensionToolAction){pinned=true;pieReady=false;menuTools.open("dimension");return;}
+    if(chosen==arrangeToolAction){pinned=true;pieReady=false;menuTools.open("arrange");return;}
     if(chosen==71){pinned=true;pieReady=false;menuTools.open("typeset");return;}
     if(chosen==gradientStyleToolAction){openGradientStyle();return;}
     if(chosen==gradientMapToolAction){pinned=true;openGradientMapMenu();return;}

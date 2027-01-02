@@ -367,7 +367,10 @@ static void accept(const Json& event) {
     if (type=="diagnostic.progress") {DiagnosticHint::update(event);return;}
     if (type=="layer.move.state") {LayerMovePanel::update(event);return;}
     if (type=="isolation.tip") {IsolationHintPanel::update(event);return;}
-    if (type=="shortcut.tip") {ShortcutCornerTip::update(event);return;}
+    if (type=="shortcut.tip") {
+        if(!dimensionWorkspace.current())ShortcutCornerTip::update(event);
+        return;
+    }
     if (type=="menu.context.state") {
         if (event.value("epoch",LPARAM(-1))==menuEpoch && window && IsWindowVisible(window)) {
             menuSyncPhase=event.value("phase",std::string());

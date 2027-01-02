@@ -211,14 +211,14 @@ def _reference_sizes(sw,sh):
         yield sw//step,sh//step
 
 
-def read_reference(bridge,saved,*,dimension=False,exclude_group_id=0,recent=None):
+def read_reference(bridge,saved,*,dimension=False,arrangement=False,exclude_group_id=0,recent=None):
     """Read a composite from the same UXP revision (optionally hiding an edited dimension group)."""
     import re
     target=saved['target']
     history=saved.get('canvas_history')
     if type(history) is not int:raise CanvasUnavailable('请重新读取文字后查看原画布',state='limited')
-    canvas_key='dimension_canvas' if dimension else 'text_canvas'
-    document=saved['document'] if dimension else saved.get('canvas_document')
+    canvas_key='dimension_canvas' if dimension else 'arrangement_canvas' if arrangement else 'text_canvas'
+    document=saved['document'] if (dimension or arrangement) else saved.get('canvas_document')
     canvas_arg={'revision':saved['revision'],'history':history}
     if dimension and type(exclude_group_id) is int and exclude_group_id>0:
         canvas_arg['exclude_group_id']=exclude_group_id

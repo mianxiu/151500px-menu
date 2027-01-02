@@ -981,7 +981,7 @@ inline void MenuToolsPanel::drawCanvasBackground(ImDrawList& draw,const std::arr
 inline void MenuToolsPanel::requestCanvas(){
     if(pending || revision.empty() || canvasState==CanvasState::stale)return;
     canvasState=CanvasState::waiting;canvasMessage.clear();
-    Json args{{"revision",revision},{"background",!standaloneTable && !standaloneDimension && !newText && !multiText}};
+    Json args{{"revision",revision},{"background",!standaloneTable && !standaloneDimension && !standaloneArrange && !newText && !multiText}};
     if(standaloneDimension && dimensionEditingGroupId>0)args["exclude_group_id"]=dimensionEditingGroupId;
     submit("text.canvas",std::move(args));
 }

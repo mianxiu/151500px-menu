@@ -147,8 +147,7 @@ public:
         const HWND nextOwner=reinterpret_cast<HWND>(event.value("owner",uintptr_t(0)));
         auto nextItems=parseItems(event);
         if(!visible || !IsWindow(nextOwner) || nextItems.empty()){
-            if(tip){KillTimer(tip,1);ShowWindow(tip,SW_HIDE);}
-            items.clear();
+            clear();
             return;
         }
         if(tip && owner!=nextOwner){DestroyWindow(tip);tip=nullptr;}

@@ -14,7 +14,9 @@ class TablePresetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'table-presets.json'
             builtins = typeset_settings.load_table_presets(path)
-            self.assertEqual(len(builtins), 3)
+            self.assertEqual(len(builtins), len(typeset_settings.TABLE_PRESETS))
+            self.assertIn('流式胶囊标签', builtins)
+            self.assertIn('规格键值卡片', builtins)
             for item in builtins.values():
                 self.assertTrue(item['builtin'])
                 text_object.table_style(item['style'], 0)
@@ -28,6 +30,8 @@ class TablePresetTests(unittest.TestCase):
                            {'action': 'save', 'name': '同列', 'style': {'weights': [1024]}},
                            {'action': 'save', 'name': '行高', 'style': {'wrap': True, 'row_weights': [1,2]}},
                            {'action': 'save', 'name': '单元格底色', 'style': {'cell_fills': {'0,0': [255, 0, 0]}}},
+                           {'action': 'save', 'name': '合并', 'style': {'merges': [[0, 0, 1, 2]]}},
+                           {'action': 'save', 'name': '单元格字色', 'style': {'cell_text_colors': {'0,0': [255, 0, 0]}}},
                            {'action': 'save', 'name': '文字', 'style': {'cells': [['原稿']] }},
                            {'action': 'rename', 'name': '标签', 'new_name': next(iter(builtins))},
                            {'action': 'delete', 'name': next(iter(builtins))}):
@@ -47,7 +51,7 @@ class TablePresetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'table-presets.json'
             path.write_bytes(b'{"existing":')
-            self.assertEqual(len(typeset_settings.load_table_presets(path)), 3)
+            self.assertEqual(len(typeset_settings.load_table_presets(path)), len(typeset_settings.TABLE_PRESETS))
             with self.assertRaisesRegex(ValueError, '原文件已保留'):
                 typeset_settings.edit_table_presets(path, {'action': 'save', 'name': '自定义', 'style': {}})
             self.assertEqual(path.read_bytes(), b'{"existing":')

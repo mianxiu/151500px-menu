@@ -1,6 +1,7 @@
 // Keep source layers intact. Only transform new, individually identified copies.
-module.exports = function createArrangement(ps, session, captureSelection) {
+module.exports = function createArrangement(ps, session, captureSelection, options={}) {
   const ns='https://15100px.menu/ns/arrangement/1.0/';
+  const reference=options?.canvasReference||null;
   const ref=id=>({_ref:'layer',_id:id});
   const px=_value=>({_unit:'pixelsUnit',_value});
   const pct=_value=>({_unit:'percentUnit',_value});
@@ -27,8 +28,9 @@ module.exports = function createArrangement(ps, session, captureSelection) {
     return ID;
   }
   const xmpProp={_ref:'property',_property:'XMPMetadataAsUTF8'};
-  async function readGroup(id) {
+  async function readGroup(id, optional=false) {
     const xmp=(await play({_obj:'get',_target:[xmpProp,ref(id)]})).XMPMetadataAsUTF8;
+    if(optional && (typeof xmp!=='string' || !xmp.includes(ns)))return null;
     const value=typeof xmp==='string' && xmp.includes(ns) && /arr:source="([^"]+)"/.exec(xmp);
     if(!value || value[1].length>8192)throw Error('请选择源图层或本工具创建的组');
     const meta=JSON.parse(decodeURIComponent(value[1]));
@@ -55,17 +57,18 @@ module.exports = function createArrangement(ps, session, captureSelection) {
     return {x:(left+right)/2,y:(top+bottom)/2,width:right-left,height:bottom-top};
   }
   async function describe(layer) {
-    if(!layer || !validID(layer.id) || layer.kind===ps.constants.LayerKind.GROUP ||
+    const isGroup=layer?.kind===ps.constants.LayerKind.GROUP;
+    if(!layer || !validID(layer.id) ||
        layer.isBackgroundLayer || layer.locked || layer.allLocked || layer.positionLocked ||
        layer.pixelsLocked || layer.linkedLayers?.length || layer.isClippingMask)
-      throw Error('请选择未锁定、未链接且未剪贴的普通图层');
+      throw Error('请选择未锁定、未链接且未剪贴的图层或图层组');
     const row=await play({_obj:'get',_target:[ref(layer.id)]});
-    if(row.layerID!==layer.id || row.group || row.background || Object.keys(row.layerLocking||{})
+    if(row.layerID!==layer.id || (!isGroup && row.group) || row.background || Object.keys(row.layerLocking||{})
       .some(k=>k!=='protectNone' && row.layerLocking[k]===true))throw Error('源图层受保护或不可用');
-    const fill=row.hasVectorMask && row.adjustment?.[0];
+    const fill=!isGroup && row.hasVectorMask && row.adjustment?.[0];
     const c=fill?._obj==='solidColorLayer' && fill.color;
     const rgb=c?._obj==='RGBColor'?[c.red,c.grain??c.green,c.blue]:null;
-    return {id:layer.id,...geometry(layer),opacity:layer.opacity,rgb,vector:row.hasVectorMask===true};
+    return {id:layer.id,...geometry(layer),opacity:layer.opacity,rgb,vector:!isGroup && row.hasVectorMask===true};
   }
   function findSources(doc,wanted) {
     const found=new Map();
@@ -101,13 +104,33 @@ module.exports = function createArrangement(ps, session, captureSelection) {
       throw Error('请选择 1 至 16 个源图层');
     const before=await history(), first=doc.activeLayers[0];
     const group=target.layer_ids.length===1 && first.kind===ps.constants.LayerKind.GROUP;
-    const meta=group?await readGroup(first.id):null;
+    const meta=group?await readGroup(first.id,true):null;
+    const editGroupId=meta?first.id:null;
     const wanted=meta?meta.ids:ids(doc.activeLayers);
     const layers=await readSources(doc,wanted);
     if(before!==await history() || !targetMatches(target,await captureSelection()))throw Error('读取时目标已改变');
     const revision=session+'-arr-'+(++seq);
-    snapshot={before,target,wanted,layers,revision};
-    return {revision,target,layers,vector_sources:layers.length>1 && layers.every(l=>l.vector),saved:meta?.params||null};
+    const docSize=(Number.isFinite(doc.width) && doc.width>0 && Number.isFinite(doc.height) && doc.height>0)
+      ?[doc.width,doc.height,Number.isFinite(doc.resolution) && doc.resolution>0?doc.resolution:72]:null;
+    snapshot={before,target,wanted,layers,revision,editGroupId,document:docSize};
+    return {revision,target,layers,vector_sources:layers.length>1 && layers.every(l=>l.vector),
+      saved:meta?.params||null,
+      ...(editGroupId?{edit_group_id:editGroupId}:{}),
+      ...(docSize?{document:docSize,canvas_history:before,canvas_reference_available:!!reference}:{})};
+  }
+  async function canvas(request, writePixels) {
+    if(!reference)return {unavailable:true};
+    const saved=snapshot, expected=request.arrangement_canvas;
+    if(!saved || !saved.document || !expected || expected.revision!==saved.revision ||
+       !Number.isSafeInteger(expected.history) || expected.history!==saved.before ||
+       !targetMatches(saved.target,request.target))return {stale:true};
+    const current=async()=>{
+      if(!targetMatches(await captureSelection(),saved.target) || await history()!==expected.history)return false;
+      const active=ps.app.activeDocument;
+      return active && active.id===saved.target.document_id && active.width===saved.document[0] &&
+        active.height===saved.document[1] && (active.resolution||72)===saved.document[2];
+    };
+    return reference.read({request,saved:{...saved,history:saved.before},expected,current,writePixels});
   }
   function validateItems(items,layers) {
     const inRange=(x,min,max)=>Number.isFinite(x)&&x>=min&&x<=max;
@@ -292,6 +315,11 @@ module.exports = function createArrangement(ps, session, captureSelection) {
           throw Error('生成的组与副本不符');
         group.name=params.mode==='blend'?'混合图层':'阵列复制';
         await saveGroup(group.id,{v:1,ids:wanted,params});
+        if(payload.replace_group===true && validID(saved.editGroupId) && saved.editGroupId!==group.id && !wanted.includes(saved.editGroupId)){
+          await readGroup(saved.editGroupId);
+          await play({_obj:'delete',_target:[ref(saved.editGroupId)]});
+          await select(group.id);
+        }
         if(!same(await readSources(doc,wanted),layers) || !sameIDs(ids(doc.activeLayers),[group.id]))
           throw Error('源图层或结果组发生变化');
         if(paths)for(const id of wanted)interpolate(paths.get(id),await pathComponents(doc,id),0,true);
@@ -318,5 +346,5 @@ module.exports = function createArrangement(ps, session, captureSelection) {
       throw unknown;
     }
   }
-  return {inspect,apply};
+  return {inspect,apply,canvas};
 };

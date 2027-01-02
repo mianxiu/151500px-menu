@@ -3,10 +3,15 @@
 // Message pumping, rendering benchmarks, and PNG preview capture.
 // Long diagnostic loops must service the same queue as the normal renderer.
 static bool pumpMessages() {
+    // Continuous activation / pointer traffic must leave time for ImGui
+    // to consume its input queue and submit a frame.
+    const bool dimension=menuToolsVisible() && menuTools.standaloneDimension;
+    unsigned pumped=0;
     MSG msg;
     while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
         TranslateMessage(&msg);DispatchMessageW(&msg);
         if(msg.message==WM_QUIT)running=false;
+        if(dimension && ++pumped>=64)break;
     }
     return running;
 }

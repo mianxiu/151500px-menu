@@ -209,11 +209,12 @@ class MenuTools:
             self.dimension=DimensionTools(self.app)
             self.thumbnail_read=thumbnail_read[1] if thumbnail_read else None
             event={'type':'menu.tools.opened','epoch':epoch,'mode':mode}
-            if mode in ('typeset','table','new-text','dimension'):
+            if mode in ('typeset','table','new-text','dimension') or (mode=='arrange' and getattr(self.app,'runtime',None)):
                 event['view_settings']=typeset_settings.load(self.app.runtime/'typeset-view.json')
                 self.new_text_defaults=event['view_settings'].get('new_text_style',{})
-                event['style_library']=typeset_settings.load_styles(self.app.runtime/'typeset-styles.json')
-                event['table_presets']=typeset_settings.load_table_presets(self.app.runtime/'table-presets.json')
+                if mode!='arrange':
+                    event['style_library']=typeset_settings.load_styles(self.app.runtime/'typeset-styles.json')
+                    event['table_presets']=typeset_settings.load_table_presets(self.app.runtime/'table-presets.json')
                 logging.info('Typeset epoch=%s stage=open elapsed_ms=%d',epoch,(time.monotonic()-started)*1000)
             self.app.desktop.event(event)
         return {'message':'Caps工具已打开','epoch':epoch}
@@ -324,10 +325,19 @@ class MenuTools:
             stage='read'
             if getattr(self,'table_only',False) and action not in ('text.read','text.canvas','text.table','text.table.layout'):raise ValueError('独立表格不支持此操作')
             if getattr(self,'dimension_only',False) and action not in ('dimension.read','dimension.apply','dimension.preset.save','dimension.preset.delete','text.canvas','text.fonts'):raise ValueError('尺寸标注不支持此操作')
-            if bool(getattr(self,'arrangement',None)) != action.startswith('arrange.'):
+            if getattr(self,'arrangement',None) is not None and action not in ('arrange.read','arrange.plan','arrange.apply','text.canvas'):
+                raise ValueError('工具会话与阵列操作不匹配')
+            if getattr(self,'arrangement',None) is None and action.startswith('arrange.'):
                 raise ValueError('工具会话与阵列操作不匹配')
             if action.startswith('arrange.'):
                 result=await self.arrangement.dispatch(action,params,guard)
+                if action=='arrange.read':
+                    await guard()
+                    if getattr(self.app,'runtime',None):
+                        canvas=text_canvas.connection(self.app.runtime,self.app.desktop.target)
+                        result['canvas_available']=bool(canvas or result.get('canvas_reference_available'))
+                    else:
+                        result['canvas_available']=bool(result.get('canvas_reference_available'))
             elif action=='dimension.read':
                 result=await self.dimension.read(params)
                 await guard()
@@ -438,7 +448,8 @@ class MenuTools:
                     result={'fonts':catalog['fonts']}
             elif action=='text.canvas':
                 dim_mode=getattr(self,'dimension_only',False)
-                saved=self.dimension.snapshot if dim_mode else self.text.snapshot
+                arr_mode=getattr(self,'arrangement',None) is not None
+                saved=self.dimension.snapshot if dim_mode else self.arrangement.snapshot if arr_mode else self.text.snapshot
                 background=params.get('background',False)
                 exclude_group_id=params.get('exclude_group_id',0) if dim_mode else 0
                 allowed_keys={'revision','background','exclude_group_id'} if dim_mode else {'revision','background'}
@@ -448,7 +459,7 @@ class MenuTools:
                 if dim_mode and exclude_group_id>0 and exclude_group_id not in saved.get('existing_group_ids',set()):
                     raise ValueError('要隐藏的标注图层组无效')
                 reference=saved.get('canvas_reference_available') is True
-                if (saved.get('table_only') or saved.get('new_text') or saved.get('multi_text') or dim_mode) and background:
+                if (saved.get('table_only') or saved.get('new_text') or saved.get('multi_text') or dim_mode or arr_mode) and background:
                     raise ValueError('当前模式需要读取原画布')
                 canvas_conn=text_canvas.connection(self.app.runtime,self.app.desktop.target) if getattr(self.app,'runtime',None) else None
                 canvas_installed=getattr(getattr(self.app,'canvas_install',None),'inspection',{}).get('installation')=='installed'
@@ -467,11 +478,11 @@ class MenuTools:
                             raise text_canvas.CanvasTargetChanged() from error
                         if error.state!='limited' or not reference:raise
                         await guard()
-                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,dimension=dim_mode,exclude_group_id=exclude_group_id,**options)
+                        memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,dimension=dim_mode,exclude_group_id=exclude_group_id,**({'arrangement':True} if arr_mode else {}),**options)
                 else:
                     try:
                         memory,result=await asyncio.to_thread(text_canvas.read_reference,self.app.bridge,saved,
-                                                             dimension=dim_mode,exclude_group_id=exclude_group_id,**options)
+                                                             dimension=dim_mode,exclude_group_id=exclude_group_id,**({'arrangement':True} if arr_mode else {}),**options)
                     except text_canvas.CanvasUnavailable as error:
                         if isinstance(error,text_canvas.CanvasTargetChanged) or not canvas_conn:raise
                         await guard()
@@ -502,7 +513,7 @@ class MenuTools:
                         # Keep one private copy for at most the lifetime of the
                         # original mapping. A hit never extends that lifetime.
                         key=result['mapping']
-                        document=saved['document'] if dim_mode else saved['canvas_document']
+                        document=saved['document'] if (dim_mode or arr_mode) else saved['canvas_document']
                         self._canvas_frame=text_canvas.CanvasFrame(key,saved['target'],saved['canvas_history'],
                                                                   document,dict(result),memory[:])
                         def expire():

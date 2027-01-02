@@ -9,7 +9,7 @@ inline POINT MenuToolsPanel::dragPosition(RECT own,RECT limit,POINT delta) {
 }
 
 inline bool MenuToolsPanel::windowBounds(RECT& limit){
-    HWND owner=GetWindow(window,GW_OWNER);
+    HWND owner=menuWorkspace();
     RECT ownerRect{};
     MONITORINFO monitor{sizeof(MONITORINFO)};
     return owner && GetWindowRect(owner,&ownerRect)
@@ -57,7 +57,7 @@ inline bool MenuToolsPanel::applyCanvasCursor(HWND hwnd){
     if(!active || mode!="typeset" || !IsWindowVisible(hwnd) ||
        (!nativeCanvasCursor && navigationPointer==CanvasPointer::normal && canvasCursor==ImGuiMouseCursor_None))return false;
     const HWND foreground=GetForegroundWindow();
-    const HWND owner=GetWindow(hwnd,GW_OWNER);
+    const HWND owner=menuWorkspace();
     POINT pointer{};RECT bounds{};
     if((foreground!=hwnd && (!owner || !IsWindowEnabled(owner) ||
        (foreground!=owner && GetAncestor(foreground,GA_ROOTOWNER)!=owner))) || !GetCursorPos(&pointer) ||
@@ -85,7 +85,7 @@ inline bool MenuToolsPanel::windowResizeMessage(HWND hwnd,UINT message,WPARAM wp
     if(!windowResize && (!sizingMessage || !active || mode!="typeset" || maximized))return false;
     const HWND foreground=GetForegroundWindow();
     const bool available=active && mode=="typeset" && !maximized && IsWindowVisible(hwnd) &&
-        (foreground==hwnd || foreground==GetWindow(hwnd,GW_OWNER));
+        (foreground==hwnd || foreground==menuWorkspace());
     if(windowResize && (!available || message==WM_CANCELMODE || (message==WM_SHOWWINDOW && !wp) || message==WM_LBUTTONUP)){
         windowResize=0;
         if(GetCapture()==hwnd)ReleaseCapture();
@@ -143,6 +143,6 @@ inline bool MenuToolsPanel::canReturnFocus(HWND owner,HWND front){
 
 inline void MenuToolsPanel::focusFromPhotoshop() const {
     const HWND front=GetForegroundWindow();
-    if(!selfTest && IsWindowVisible(window) && front!=window && canReturnFocus(GetWindow(window,GW_OWNER),front))
+    if(!selfTest && IsWindowVisible(window) && front!=window && canReturnFocus(menuWorkspace(),front))
         SetForegroundWindow(window);
 }

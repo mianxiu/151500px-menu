@@ -228,6 +228,7 @@ class Desktop:
         self.hold_active = False
         self.menu_tools_active = False
         self.dimension_open = False
+        self._dimension_binding = None
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
         self.restore_pending = False
@@ -1679,6 +1680,8 @@ class Desktop:
     def require_menu_tools(self, epoch):
         if not self.visible or epoch != self.menu_epoch or not self.menu_tools_active:
             raise RuntimeError('操作面板已关闭或重新打开，本次未执行')
+        if self.dimension_open and not self.keep_typeset():
+            raise RuntimeError('标注窗口或 Photoshop 会话已改变，请重新打开')
         self.require_action_focus()
 
     @per_monitor_dpi
@@ -1703,9 +1706,12 @@ class Desktop:
                 if getattr(self,'mask_preview',None):raise RuntimeError('请先完成颜色或羽化调整')
                 if not self.visible:self.open(hold=True,keyboard_anchor=True)
                 current=self.menu_epoch
-                if mode in ('table','new-text'):
+                if mode=='new-text':
                     if not self.panel_context or self.panel_context.current['kind']!='canvas':
-                        raise RuntimeError('请在 Photoshop 画布上单选一个图层，然后按 Caps 打开表格')
+                        raise RuntimeError('请在 Photoshop 画布上单选一个图层，然后按 Caps 打开新建文字')
+                if mode=='table':
+                    if not self.panel_context or self.panel_context.current['kind'] not in ('canvas','layers'):
+                        raise RuntimeError('请在 Photoshop 画布或图层面板单选一个图层，然后按 Caps 打开表格')
                 if mode=='dimension':
                     if not self.panel_context or self.panel_context.current['kind'] not in ('canvas','layers'):
                         raise RuntimeError('请在 Photoshop 画布或图层面板按 Caps 打开尺寸标注')
@@ -1726,10 +1732,15 @@ class Desktop:
                 self.dimension_open=mode=='dimension'
                 self.text_tool_owner=self.target if mode in ('split','typeset','table','new-text','dimension','arrange') else None
                 self.text_tool_foreground=None
-                self.typeset_open=mode in ('typeset','table','new-text','dimension')
-                if self.input_focus:self.input_focus.menu_open('typeset' if mode in ('table','new-text','dimension') else mode)
+                self.typeset_open=mode in ('typeset','table','new-text','dimension','arrange')
+                if self.input_focus:self.input_focus.menu_open('typeset' if mode in ('table','new-text','dimension','arrange') else mode)
                 self.menu_epoch+=1
                 current=self.menu_epoch
+                self._dimension_binding=None
+                if self.dimension_open:
+                    if self.gui.GetWindow(self.hwnd,4)!=self.target:
+                        raise RuntimeError('标注窗口所属的 Photoshop 已改变')
+                    self._dimension_binding=self._dimension_identity()
                 self._menu_message(self.hwnd,0x800d,1,self.menu_epoch)
                 self._menu_message(self.hwnd,0x8010,1,0)
                 import win32api
@@ -1738,7 +1749,7 @@ class Desktop:
                 work=win32api.GetMonitorInfo(win32api.MonitorFromWindow(self.target,2))['Work']
                 dpi=self.icons.u.GetDpiForWindow(self.hwnd) or 96
                 bounds=panel_bounds(rect,work,(round(anchor[0]+12*dpi/96),round(anchor[1]+12*dpi/96)),round((432 if mode=='search' else 632)*dpi/96),round((274 if mode=='search' else 780)*dpi/96))
-                if mode in ('typeset','table','new-text','dimension'):
+                if mode in ('typeset','table','new-text','dimension','arrange'):
                     bounds=typeset_bounds(rect,work,dpi/96)
                 self.gui.SetWindowPos(self.hwnd,0,*bounds,0x4|0x10)
                 scale=dpi/96
@@ -2064,17 +2075,50 @@ class Desktop:
             except Exception:
                 logging.exception("Window monitor failed")
 
+    def _dimension_identity(self):
+        import win32process
+        identity=win32process.GetWindowThreadProcessId
+        return (self.menu_epoch,self.hwnd,identity(self.hwnd),self.text_tool_owner,identity(self.text_tool_owner))
+
     @window_transition
     def keep_typeset(self):
         # This controls lifetime only. Host commands still require _scope().
         owner=self.text_tool_owner
-        return bool(self.visible and self.hwnd and self.typeset_open and self.settings['enabled'] and owner and
-                    self.gui.IsWindow(owner) and self.gui.GetWindow(self.hwnd,4)==owner and
-                    self.gui.GetClassName(owner)=='Photoshop')
+        if not (self.visible and self.hwnd and self.typeset_open and self.settings['enabled'] and owner and
+                self.gui.IsWindow(owner) and self.gui.GetClassName(owner)=='Photoshop'):
+            return False
+        actual=self.gui.GetWindow(self.hwnd,4)
+        if not self.dimension_open:return actual==owner
+        # The native dimension window removes GW_OWNER only after the verified
+        # open. A foreign owner, recycled window or another epoch invalidates it.
+        return bool(self.target==owner and (not actual or actual==owner) and
+                    self._dimension_binding and self._dimension_binding==self._dimension_identity())
 
     @window_transition
     def _keep_text_tool_above_workspace(self):
+        if self.dimension_open:
+            if not self.keep_typeset():return
+            # Independent windows no longer minimize automatically with PS.
+            minimized=self.gui.IsIconic(self.text_tool_owner)
+            if minimized!=self.gui.IsIconic(self.hwnd):
+                self.gui.ShowWindow(self.hwnd,7 if minimized else 4)  # no activation
+            if minimized:
+                self.text_tool_foreground=None
+                return
         foreground=self.gui.GetForegroundWindow()
+        if self.dimension_open and foreground==self.text_tool_owner:
+            # PS can reorder its windows after the foreground notification.
+            # Only lift a covered editor. HWND_TOP alone may succeed while
+            # leaving the detached editor behind the newly active workspace.
+            x,y,r,b=self.gui.GetWindowRect(self.hwnd)
+            covered=self.gui.WindowFromPoint(((x+r)//2,(y+b)//2))
+            if (covered!=self.hwnd and self._workspace_root(covered)==foreground and
+                    self.gui.GetForegroundWindow()==foreground and self.keep_typeset()):
+                flags=0x1|0x2|0x10|0x200  # no move, resize, activation or owner reorder
+                try:self.gui.SetWindowPos(self.hwnd,-1,0,0,0,0,flags)
+                finally:self.gui.SetWindowPos(self.hwnd,-2,0,0,0,0,flags)
+            self.text_tool_foreground=foreground
+            return
         if foreground==self.text_tool_foreground:return
         self.text_tool_foreground=foreground
         if foreground!=self.text_tool_owner and self._workspace_root(foreground)==self.text_tool_owner:
@@ -2305,6 +2349,7 @@ class Desktop:
             raise RuntimeError("Photoshop 焦点已改变，已取消唤出")
         self.menu_tools_active = False
         self.dimension_open = False
+        self._dimension_binding = None
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
         context_ready = time.perf_counter()
@@ -3203,6 +3248,7 @@ class Desktop:
         self.layer_wake.set()
         self.menu_tools_active = False
         self.dimension_open = False
+        self._dimension_binding = None
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
         if getattr(self,'canvas_shape_epoch',None)==self.menu_epoch:
