@@ -109,9 +109,9 @@ static bool capsTrigger=false;
 static bool showHeldShortcuts(){return holdMode && capsTrigger && !pinned && !holdFinished;}
 static LPARAM menuEpoch=0;
 // An owned popup shares Photoshop's input queue. Keep the verified workspace
-// for the dimension editor without making its mouse/keyboard depend on PS
+// for canvas editors without making its mouse/keyboard depend on PS
 // draining the same queue after an application switch.
-struct DimensionWorkspace {
+struct EditorWorkspace {
     HWND owner=nullptr;
     DWORD pid=0,thread=0;
     LPARAM epoch=0;
@@ -162,10 +162,10 @@ struct DimensionWorkspace {
         *this={};
     }
 };
-static DimensionWorkspace dimensionWorkspace;
+static EditorWorkspace editorWorkspace;
 static HWND menuWorkspace(){
     const auto owner=GetWindow(window,GW_OWNER);
-    return owner?owner:dimensionWorkspace.current();
+    return owner?owner:editorWorkspace.current();
 }
 struct ShapeExpansion {
     LPARAM epoch=0;

@@ -94,7 +94,7 @@ class FontSampleRaster {
         DWRITE_FONT_STYLE style=DWRITE_FONT_STYLE_NORMAL;
         DWRITE_FONT_STRETCH stretch=DWRITE_FONT_STRETCH_NORMAL;
     };
-    std::map<std::pair<std::wstring,bool>,Face> draftFaces;
+    std::map<std::tuple<std::wstring,bool,bool>,Face> draftFaces;
     std::filesystem::path photoshopFonts;
     bool initializeFonts(){
         if(fonts)return true;
@@ -126,7 +126,7 @@ class FontSampleRaster {
         }
         return false;
     }
-    const Face& draftFace(const std::wstring& name,bool preview=false) {
+    const Face& draftFace(const std::wstring& name,bool preview=false,bool simulate=false) {
         const auto& exact=postScriptIndex->exact;
         const auto indexed=exact.find(name);
         UINT32 index=indexed==exact.end()?UINT32_MAX:indexed->second;
@@ -135,7 +135,7 @@ class FontSampleRaster {
             if(alias!=postScriptIndex->preview.end())index=alias->second;
         }
         const bool alias=indexed==exact.end() && index!=UINT32_MAX;
-        const auto key=std::make_pair(name,alias);
+        const auto key=std::make_tuple(name,alias,simulate);
         if(draftFaces.size()>=256 && !draftFaces.count(key))draftFaces.clear();
         auto [at,inserted]=draftFaces.try_emplace(key);
         auto& face=at->second;
@@ -146,7 +146,10 @@ class FontSampleRaster {
                reference->GetLocality()==DWRITE_LOCALITY_LOCAL &&
                SUCCEEDED(reference->CreateFontFace(face.physical.GetAddressOf()))){
                 Ptr<IDWriteLocalizedStrings> names;
-                if(!alias && systemCollection && SUCCEEDED(face.physical->GetFamilyNames(names.GetAddressOf())) && names && names->GetCount()>0){
+                // Photoshop faux styles preserve the selected PostScript face.
+                // Limit DirectWrite to that face so it cannot substitute a
+                // different installed Bold or Italic with different advances.
+                if(!simulate && !alias && systemCollection && SUCCEEDED(face.physical->GetFamilyNames(names.GetAddressOf())) && names && names->GetCount()>0){
                     UINT32 length=0;
                     if(SUCCEEDED(names->GetStringLength(0,&length)) && length>0 && length<=512){
                         std::wstring familyName(length+1,L'\0');
@@ -383,7 +386,7 @@ public:
                 const UINT32 last=std::min(to,run.range.startPosition+run.range.length);
                 if(first>=last)continue;
                 const DWRITE_TEXT_RANGE range{first-from,last-first};
-                const auto& face=draftFace(run.font,true);
+                const auto& face=draftFace(run.font,true,run.bold || run.italic);
                 if(!face.family.empty()){
                     layout->SetFontCollection(face.collection.Get(),range);
                     layout->SetFontFamilyName(face.family.c_str(),range);

@@ -595,11 +595,11 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(IsRectEmpty(&r))return 0;
         return MAKELRESULT(lp?r.right:r.left,lp?r.bottom:r.top);
     }
-    if(menuToolsVisible() && menuTools.standaloneDimension){
+    if(menuTools.canvasEditor()){
         const bool lost=msg==WM_CANCELMODE || msg==WM_KILLFOCUS ||
             (msg==WM_ACTIVATEAPP && !wp) || (msg==WM_CAPTURECHANGED && lp);
         if(lost){
-            menuTools.interruptDimensionGesture();
+            menuTools.interruptCanvasGesture();
             if(msg!=WM_CAPTURECHANGED && GetCapture()==hwnd)ReleaseCapture();
         }
         // Activation can arrive as a sent message during an idle wait.
@@ -611,7 +611,7 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         // A fresh press can itself reactivate the editor. It must not be
         // discarded while waiting for the release of an older gesture.
-        if(menuTools.dimensionWaitRelease && GetForegroundWindow()==hwnd &&
+        if(menuTools.standaloneDimension && menuTools.dimensionWaitRelease && GetForegroundWindow()==hwnd &&
            (msg==WM_LBUTTONDOWN || msg==WM_MBUTTONDOWN || msg==WM_RBUTTONDOWN) &&
            !GetCapture())menuTools.dimensionWaitRelease=false;
     }
@@ -836,7 +836,7 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if (msg==WM_APP+25 || msg==WM_APP+41) {
         // The foreground menu process can hand activation back to its owner;
         // the backend process often cannot, especially after a native script.
-        HWND target=reinterpret_cast<HWND>(wp),owner=GetWindow(hwnd,GW_OWNER),fg=GetForegroundWindow();
+        HWND target=reinterpret_cast<HWND>(wp),owner=menuWorkspace(),fg=GetForegroundWindow();
         if(msg==WM_APP+41){
             if(!cutMoveFocusCurrent(lp,menuEpoch,GetTickCount(),hwnd,fg,IsWindowVisible(hwnd)!=FALSE,menuTools.active))return FALSE;
         }else if(lp && (!focusRequestCurrent(lp,menuEpoch,GetTickCount()) || !menuTools.active || !IsWindowVisible(hwnd)))return FALSE;
@@ -874,10 +874,11 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if (msg==WM_SHOWWINDOW) {
         opened=wp!=0;
         if(!opened){
-            dimensionWorkspace.restore();
+            editorWorkspace.restore();
             gradientMapMenuEpoch=0;
         }
         const bool keepTypeset=menuTools.active && menuTools.mode=="typeset" && !holdFinished;
+        if(opened && keepTypeset && !selfTest)editorWorkspace.separate();
         if(!opened)menuTools.closeFontSamples();
         if(gradientWindow){
             setOpacity(opened && gradientFramePresented?1.f:0.f);

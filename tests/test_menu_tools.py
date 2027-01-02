@@ -838,8 +838,15 @@ class MenuToolsDesktopTests(unittest.TestCase):
         self.assertEqual(desktop.gui.SetWindowPos.call_count,1)
 
     def test_dimension_independent_input_keeps_only_the_verified_workspace(self):
+        self._check_editor_workspace(True)
+
+    def test_typeset_independent_input_keeps_only_the_verified_workspace(self):
+        self._check_editor_workspace(False)
+
+    def _check_editor_workspace(self,dimension):
         desktop=Desktop('http://localhost',Mock());desktop.gui=Mock()
-        desktop.visible=desktop.menu_tools_active=desktop.typeset_open=desktop.dimension_open=True
+        desktop.visible=desktop.menu_tools_active=desktop.typeset_open=True
+        desktop.dimension_open=dimension
         desktop.target=desktop.text_tool_owner=1;desktop.hwnd=2;desktop.menu_epoch=7
         desktop.gui.GetClassName.return_value='Photoshop';desktop.gui.GetWindow.return_value=0
         desktop.gui.IsIconic.return_value=False
@@ -847,7 +854,7 @@ class MenuToolsDesktopTests(unittest.TestCase):
         desktop._workspace_root=lambda hwnd:1 if hwnd==1 else 0
         with patch('win32process.GetWindowThreadProcessId',side_effect=lambda hwnd:(hwnd,100+hwnd)):
             self.assertFalse(desktop.keep_typeset())
-            desktop._dimension_binding=desktop._dimension_identity()
+            desktop._editor_binding=desktop._editor_identity()
             self.assertTrue(desktop.keep_typeset())
             desktop.require_menu_tools(7)
             desktop.gui.GetWindowRect.return_value=(10,10,810,610)
@@ -881,14 +888,18 @@ class MenuToolsDesktopTests(unittest.TestCase):
         with patch('win32process.GetWindowThreadProcessId',return_value=(1,111)):
             self.assertFalse(desktop.keep_typeset())
 
-    def test_typeset_retains_session_across_foreign_clicks_without_granting_host_scope(self):
+    @patch('win32process.GetWindowThreadProcessId',side_effect=lambda hwnd:(hwnd,100+hwnd))
+    def test_typeset_retains_session_across_foreign_clicks_without_granting_host_scope(self,identity):
         desktop=Desktop('http://localhost',Mock());desktop.gui=Mock()
         desktop.visible=desktop.menu_tools_active=desktop.typeset_open=True
         desktop.target=desktop.text_tool_owner=1;desktop.hwnd=2;desktop.menu_epoch=7
         desktop.gui.GetClassName.return_value='Photoshop';desktop.gui.GetWindow.return_value=1
+        desktop._editor_binding=desktop._editor_identity()
         desktop.gui.GetForegroundWindow.return_value=5
         desktop._workspace_root=lambda hwnd:1 if hwnd in (1,3) else 0
         desktop._is_menu_window=lambda hwnd:hwnd==2
+        self.assertTrue(desktop.keep_typeset())
+        desktop.gui.GetWindow.return_value=0
         self.assertTrue(desktop.keep_typeset())
         self.assertFalse(desktop.outside_click((10,10)))
         self.assertIn('保留',desktop.dismiss()['message'])

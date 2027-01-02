@@ -368,7 +368,7 @@ static void accept(const Json& event) {
     if (type=="layer.move.state") {LayerMovePanel::update(event);return;}
     if (type=="isolation.tip") {IsolationHintPanel::update(event);return;}
     if (type=="shortcut.tip") {
-        if(!dimensionWorkspace.current())ShortcutCornerTip::update(event);
+        if(!editorWorkspace.current())ShortcutCornerTip::update(event);
         return;
     }
     if (type=="menu.context.state") {

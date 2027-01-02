@@ -389,7 +389,7 @@ inline float MenuToolsPanel::photoshopViewportDpi(const Json& viewport)const{
             }
         }
     }
-    if(const HWND owner=window?GetWindow(window,GW_OWNER):nullptr){
+    if(const HWND owner=window?menuWorkspace():nullptr){
         const float dpi=ImGui_ImplWin32_GetDpiScaleForHwnd(owner);
         if(std::isfinite(dpi) && dpi>0.f)return dpi;
     }
@@ -599,7 +599,11 @@ inline bool MenuToolsPanel::shapeDraftRange(std::string_view text,int start,cons
                 if(value=="开启" || value=="关闭")run.features.push_back({feature.tag,value=="开启"?1u:0u});
             }
             const auto caps=at("fontCaps",offset),baseline=at("baseline",offset),figures=at("figureStyle",offset);
-            if(caps=="小型大写")run.features.push_back({DWRITE_FONT_FEATURE_TAG_SMALL_CAPITALS,1});
+            // Photoshop's All Caps is a character style. Change only the
+            // UTF-16 layout buffer, keeping the original draft and hit offsets.
+            if(caps=="大写" && run.range.length && size_t(run.range.startPosition)+run.range.length<=paragraph.text.size())
+                CharUpperBuffW(paragraph.text.data()+run.range.startPosition,run.range.length);
+            else if(caps=="小型大写")run.features.push_back({DWRITE_FONT_FEATURE_TAG_SMALL_CAPITALS,1});
             if(baseline=="上标")run.features.push_back({DWRITE_FONT_FEATURE_TAG_SUPERSCRIPT,1});
             if(baseline=="下标")run.features.push_back({DWRITE_FONT_FEATURE_TAG_SUBSCRIPT,1});
             if(figures=="比例等高" || figures=="比例旧式")run.features.push_back({DWRITE_FONT_FEATURE_TAG_PROPORTIONAL_FIGURES,1});

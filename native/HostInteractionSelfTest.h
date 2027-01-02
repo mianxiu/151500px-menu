@@ -1199,14 +1199,14 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             constexpr UINT placement=SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW;
             SetWindowPos(cover,HWND_TOP,100,100,0,0,placement);
             SetWindowPos(workspace,HWND_TOP,100,100,0,0,placement);
-            if(!DimensionWorkspace::coveredByWorkspace(cover,workspace) ||
-               DimensionWorkspace::coveredByWorkspace(workspace,cover))
+            if(!EditorWorkspace::coveredByWorkspace(cover,workspace) ||
+               EditorWorkspace::coveredByWorkspace(workspace,cover))
                 throw std::runtime_error("Detached dimension editor: invalid workspace stacking");
             SetWindowPos(cover,HWND_TOP,100,100,0,0,placement);
-            if(DimensionWorkspace::coveredByWorkspace(cover,workspace))
+            if(EditorWorkspace::coveredByWorkspace(cover,workspace))
                 throw std::runtime_error("Detached dimension editor: repeated raise");
             SetWindowPos(workspace,HWND_TOP,140,100,0,0,placement);
-            if(DimensionWorkspace::coveredByWorkspace(cover,workspace))
+            if(EditorWorkspace::coveredByWorkspace(cover,workspace))
                 throw std::runtime_error("Detached dimension editor: unrelated area");
             std::vector<RECT> workAreas;
             EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR id,HDC,LPRECT,LPARAM data)->BOOL{
@@ -2475,6 +2475,33 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                     throw std::runtime_error("Undo did not restore split group text, ranges and character styles");
             }
             editor.selectionStart=0;editor.selectionEnd=1;
+            {
+                MenuToolsPanel sample;
+                const auto lineWidth=[](const char* source,int start,int end,bool faux){
+                    MenuToolsPanel t;
+                    t.mode="typeset";t.scopedStyles=true;t.setDraft(source);
+                    const int length=int(std::strlen(source));
+                    t.styleDraft.set("fontPostScriptName",{0,length},"SegoeScript");
+                    t.styleDraft.set("syntheticBold",{0,length},faux);
+                    if(end>start)t.styleDraft.set("fontCaps",{start,end},"allCaps");
+                    const auto generation=t.draftGeneration;
+                    DWRITE_TEXT_METRICS metrics{};
+                    if(!t.layoutLocalDraft(1800,200,48) || t.localLayout.empty() ||
+                       FAILED(t.localLayout.front().text->GetMetrics(&metrics)) ||
+                       t.draftGeneration!=generation || std::string(t.draft)!=source ||
+                       t.localLayout.front().length!=MenuToolsPanel::wideText(source).size())
+                        throw std::runtime_error("All Caps damaged the source or UTF-16 positions");
+                    return metrics.widthIncludingTrailingWhitespace;
+                };
+                for(bool faux:{false,true}){
+                    const auto styled=lineWidth("Lorem ipsum",0,11,faux);
+                    if(std::abs(styled-lineWidth("LOREM IPSUM",0,0,faux))>.01f ||
+                       std::abs(styled-lineWidth("Lorem ipsum",0,0,faux))<.01f ||
+                       std::abs(lineWidth("x😀abc甲y",5,8,faux)-lineWidth("x😀ABC甲y",0,0,faux))>.01f)
+                        throw std::runtime_error("All Caps did not shape the selected run");
+                }
+                std::cout<<"All Caps full and mixed ranges, faux bold and UTF-16 positions passed\n";
+            }
             {
                 MenuToolsPanel sample;
                 sample.mode="typeset";sample.scopedStyles=true;sample.setDraft("A甲B");
@@ -5054,6 +5081,20 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         menuTools.selectionStart=1;menuTools.selectionEnd=4;menuTools.cursorPos=4;
         const int canvasRequest=menuTools.request;
         const int draftGeneration=menuTools.draftGeneration;
+        for(int i=0;i<100;++i){
+            menuTools.canvasPicking=menuTools.canvasPanning=menuTools.canvasZoomDragging=true;
+            menuTools.dragging=menuTools.canvasRotating=menuTools.pickFromLayout=true;
+            menuTools.resizeHandle=3;menuTools.windowResize=1;
+            frameDirty=false;
+            procedure(window,i%2?WM_CANCELMODE:WM_ACTIVATEAPP,FALSE,0);
+            if(!frameDirty || menuTools.canvasPicking || menuTools.canvasPanning || menuTools.canvasZoomDragging ||
+               menuTools.dragging || menuTools.canvasRotating || menuTools.pickFromLayout ||
+               menuTools.resizeHandle || menuTools.windowResize || menuTools.request!=canvasRequest ||
+               !menuTools.pending || std::string(menuTools.draft)!="edited" || menuTools.draftGeneration!=draftGeneration ||
+               menuTools.selectionStart!=1 || menuTools.selectionEnd!=4 || menuTools.cursorPos!=4)
+                throw std::runtime_error("Interrupted text gesture persisted or damaged the draft");
+        }
+        std::cout<<"100 text gesture interruptions preserved draft, selection and request\n";
         menuTools.receive(Json{{"type","menu.tools.result"},{"epoch",menuEpoch},{"request",canvasRequest},
             {"action","text.canvas"},{"ok",false},{"canvas_state","limited"},{"error","Background unavailable"}});
         if(!menuTools.draftInCanvas() || menuTools.canvasState!=MenuToolsPanel::CanvasState::limited ||

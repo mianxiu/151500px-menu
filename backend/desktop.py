@@ -228,7 +228,7 @@ class Desktop:
         self.hold_active = False
         self.menu_tools_active = False
         self.dimension_open = False
-        self._dimension_binding = None
+        self._editor_binding = None
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
         self.restore_pending = False
@@ -1680,8 +1680,8 @@ class Desktop:
     def require_menu_tools(self, epoch):
         if not self.visible or epoch != self.menu_epoch or not self.menu_tools_active:
             raise RuntimeError('操作面板已关闭或重新打开，本次未执行')
-        if self.dimension_open and not self.keep_typeset():
-            raise RuntimeError('标注窗口或 Photoshop 会话已改变，请重新打开')
+        if self.typeset_open and not self.keep_typeset():
+            raise RuntimeError('工具窗口或 Photoshop 会话已改变，请重新打开')
         self.require_action_focus()
 
     @per_monitor_dpi
@@ -1736,11 +1736,11 @@ class Desktop:
                 if self.input_focus:self.input_focus.menu_open('typeset' if mode in ('table','new-text','dimension','arrange') else mode)
                 self.menu_epoch+=1
                 current=self.menu_epoch
-                self._dimension_binding=None
-                if self.dimension_open:
+                self._editor_binding=None
+                if self.typeset_open:
                     if self.gui.GetWindow(self.hwnd,4)!=self.target:
-                        raise RuntimeError('标注窗口所属的 Photoshop 已改变')
-                    self._dimension_binding=self._dimension_identity()
+                        raise RuntimeError('工具窗口所属的 Photoshop 已改变')
+                    self._editor_binding=self._editor_identity()
                 self._menu_message(self.hwnd,0x800d,1,self.menu_epoch)
                 self._menu_message(self.hwnd,0x8010,1,0)
                 import win32api
@@ -2075,7 +2075,7 @@ class Desktop:
             except Exception:
                 logging.exception("Window monitor failed")
 
-    def _dimension_identity(self):
+    def _editor_identity(self):
         import win32process
         identity=win32process.GetWindowThreadProcessId
         return (self.menu_epoch,self.hwnd,identity(self.hwnd),self.text_tool_owner,identity(self.text_tool_owner))
@@ -2088,15 +2088,15 @@ class Desktop:
                 self.gui.IsWindow(owner) and self.gui.GetClassName(owner)=='Photoshop'):
             return False
         actual=self.gui.GetWindow(self.hwnd,4)
-        if not self.dimension_open:return actual==owner
-        # The native dimension window removes GW_OWNER only after the verified
-        # open. A foreign owner, recycled window or another epoch invalidates it.
+        # Canvas editors detach GW_OWNER to isolate the Photoshop input queue.
+        # Keep the verified HWND/thread/process pair and opening epoch instead.
+        # This grants no Photoshop commands while another app is in front.
         return bool(self.target==owner and (not actual or actual==owner) and
-                    self._dimension_binding and self._dimension_binding==self._dimension_identity())
+                    self._editor_binding and self._editor_binding==self._editor_identity())
 
     @window_transition
     def _keep_text_tool_above_workspace(self):
-        if self.dimension_open:
+        if self.typeset_open:
             if not self.keep_typeset():return
             # Independent windows no longer minimize automatically with PS.
             minimized=self.gui.IsIconic(self.text_tool_owner)
@@ -2106,7 +2106,7 @@ class Desktop:
                 self.text_tool_foreground=None
                 return
         foreground=self.gui.GetForegroundWindow()
-        if self.dimension_open and foreground==self.text_tool_owner:
+        if self.typeset_open and foreground==self.text_tool_owner:
             # PS can reorder its windows after the foreground notification.
             # Only lift a covered editor. HWND_TOP alone may succeed while
             # leaving the detached editor behind the newly active workspace.
@@ -2349,7 +2349,7 @@ class Desktop:
             raise RuntimeError("Photoshop 焦点已改变，已取消唤出")
         self.menu_tools_active = False
         self.dimension_open = False
-        self._dimension_binding = None
+        self._editor_binding = None
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
         context_ready = time.perf_counter()
@@ -3248,7 +3248,7 @@ class Desktop:
         self.layer_wake.set()
         self.menu_tools_active = False
         self.dimension_open = False
-        self._dimension_binding = None
+        self._editor_binding = None
         self.text_tool_owner = self.text_tool_foreground = None
         self.typeset_open = False
         if getattr(self,'canvas_shape_epoch',None)==self.menu_epoch:

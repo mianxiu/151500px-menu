@@ -46,8 +46,9 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
     };
     IdleQueueGuard idleQueue;
     FrameSlotDeadline frameSlot;
-    HWND dimensionForeground=nullptr;
-    ULONGLONG dimensionCheck=0;
+    HWND editorForeground=nullptr;
+    ULONGLONG editorCheck=0;
+    bool releasedCapture=false;
     const auto waitIdle=[&](DWORD timeout)->DWORD{
         if(!idleQueue.burst(GetTickCount64()))
             return MsgWaitForMultipleObjectsEx(0,nullptr,timeout,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
@@ -156,20 +157,36 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
             // Sent activation messages and coalesced queue notifications can
             // leave the visible editor asleep after an application switch.
             // Check ownership on a bounded deadline without redrawing at rest.
-            const bool watchDimension=!selfTest && menuToolsVisible() && menuTools.standaloneDimension;
-            if(watchDimension){
+            const bool watchEditor=!selfTest && menuTools.canvasEditor();
+            if(watchEditor){
                 const auto now=GetTickCount64();
-                if(frameDirty || now>=dimensionCheck){
+                if(frameDirty || now>=editorCheck){
                     const auto front=GetForegroundWindow();
-                    if(front==window && (front!=dimensionForeground || now>=dimensionCheck) &&
-                       dimensionWorkspace.repairOrder())frameDirty=true;
-                    if(front!=dimensionForeground){
+                    if(front==window && (front!=editorForeground || now>=editorCheck) &&
+                       editorWorkspace.repairOrder())frameDirty=true;
+                    if(front!=editorForeground){
                         frameDirty=true;
-                        dimensionForeground=front;
+                        editorForeground=front;
                     }
-                    if(now>=dimensionCheck)dimensionCheck=now+100;
+                    if(now>=editorCheck){
+                        editorCheck=now+100;
+                        // Switching out of a VM viewer need not deactivate any guest
+                        // window. Cancel a stranded grab only after two up samples,
+                        // never by synthesizing a click or replaying an input event.
+                        const bool released=GetCapture()==window && !GImGui->InputEventsQueue.Size &&
+                            !((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON)|
+                               GetAsyncKeyState(VK_MBUTTON)|GetAsyncKeyState(VK_XBUTTON1)|
+                               GetAsyncKeyState(VK_XBUTTON2))&0x8000);
+                        if(released && releasedCapture){
+                            menuTools.interruptCanvasGesture();
+                            io.ClearInputMouse();
+                            ReleaseCapture();
+                            frameDirty=true;
+                        }
+                        releasedCapture=released;
+                    }
                 }
-            }else dimensionForeground=nullptr;
+            }else {editorForeground=nullptr;releasedCapture=false;}
             if(!selfTest && !frameDirty && !activeAnimation()){
                 frameSlot.reset();
                 // Debounced controls and the caret can advance without more input.
@@ -190,8 +207,8 @@ static int runHostFrames(ImGuiIO& io,POINT testOrigin,HostFontAtlas& fontAtlas) 
                 const bool canvasSampleWatch=!gradientWindow && ((!shapeEyedropActive && shapeCanvasSampleEligible()) || shapeSampleAfterRedraw);
                 const DWORD timeout=(canvasSampleWatch || shapePreviewPending)?16:(heartbeat?125:INFINITE);
                 const auto now=GetTickCount64();
-                const DWORD wait=watchDimension && timeout==INFINITE?
-                    DWORD(dimensionCheck>now?dimensionCheck-now:0):timeout;
+                const DWORD wait=watchEditor && timeout==INFINITE?
+                    DWORD(editorCheck>now?editorCheck-now:0):timeout;
                 const DWORD wake=waitIdle(wait);
                 if(wake==WAIT_FAILED)throw std::runtime_error("Idle menu wait failed");
                 if(wake==WAIT_TIMEOUT && wait==timeout){

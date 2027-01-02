@@ -223,6 +223,20 @@ struct MenuToolsPanel {
         dimensionPanButton=-1;
         dimensionWaitRelease=true;
     }
+    bool canvasEditor()const{return active && mode=="typeset";}
+    void interruptCanvasGesture(){
+        if(standaloneDimension)interruptDimensionGesture();
+        // Preserve draft content, selection and undo. A subsequent mouse-up
+        // belongs to the other window, not to the interrupted canvas drag.
+        windowResize=resizeHandle=0;
+        dragging=canvasPicking=pickFromLayout=placingText=false;
+        canvasPanning=canvasZoomDragging=canvasRotating=false;
+        navigationPointer=CanvasPointer::normal;
+        canvasCursor=ImGuiMouseCursor_None;
+        nativeCanvasCursor=false;
+        tableHeaderDrag={};tableCellDrag={};tableRowDrag={};
+        finishTableColumnDrag();
+    }
     void interruptDimensionGesture(){
         cancelDimensionNavigation();
         dimensionTextClickPending=false;
@@ -1033,8 +1047,8 @@ struct MenuToolsPanel {
             reset();active=ready=focus=true;mode=event.at("mode").get<std::string>();
             standaloneTable=mode=="table";standaloneDimension=mode=="dimension";standaloneArrange=mode=="arrange";newText=mode=="new-text";
             if(standaloneTable || standaloneDimension || standaloneArrange || newText)mode="typeset";
-            if(standaloneDimension && !selfTest)dimensionWorkspace.separate();
             if(mode=="typeset"){
+                if(!selfTest)editorWorkspace.separate();
                 openedAt=GetTickCount64();
                 focusFromPhotoshop();
                 traceTypeset("opened");
@@ -1192,8 +1206,8 @@ struct MenuToolsPanel {
             canvasSourceWidth=canvasSourceHeight=0;
             lastBaseFit=0.f;
             loadDocumentView(result.value("document_view",Json(nullptr)));
-            fontRaster.setPhotoshopOwner(GetWindow(window,GW_OWNER));
-            if(mode=="typeset")fontSampleWork().warmup(GetWindow(window,GW_OWNER));
+            fontRaster.setPhotoshopOwner(menuWorkspace());
+            if(mode=="typeset")fontSampleWork().warmup(menuWorkspace());
             if(newText){pickTextOrigin=true;placingText=false;textOrigin={.1f,.1f};}
             vectorObject=result.value("vector_object",false);
             plainConversion=result.value("plain_conversion",Json(nullptr));
