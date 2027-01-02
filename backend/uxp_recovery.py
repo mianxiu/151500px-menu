@@ -24,6 +24,23 @@ TASK_RECORD_FIELDS = ('id','action','label','channel','created_at','target','ela
 TASK_PHASE_FIELDS = ('state','started_at','start_elapsed_ms','duration_ms')
 
 
+def arrangement_group_matches(proof, target, managed):
+    """Only an explicitly planned in-place edit may return the selected group."""
+    group = proof.get('group_id')
+    if (type(group) is not int or group <= 0 or
+            proof.get('group_sources', False) is not (managed is not None)):
+        return False
+    if managed == 'update':
+        return target['layer_ids'] == [group] and target['active_layer_id'] == group
+    return group not in target['layer_ids']
+
+
+def arrangement_mode(payload):
+    if payload.get('params', {}).get('group_sources') is True:
+        return 'update' if payload.get('replace_group') is True else 'create'
+    return None
+
+
 def _dated(value):
     if not isinstance(value,str) or len(value)>64 or datetime.fromisoformat(value).tzinfo is None:
         raise ValueError('Invalid task recovery timestamp')
@@ -151,10 +168,12 @@ class PendingUxp:
         if 'arrangement' in value:
             expected=value['arrangement']
             if (value['operation']!='set_label' or not isinstance(expected,dict)
-                    or set(expected)!={'target','revision','count'}
+                    or set(expected)-{'managed'}!={'target','revision','count'}
+                    or 'managed' in expected and expected['managed'] not in ('create','update')
                     or not isinstance(expected['revision'],str) or not 1<=len(expected['revision'])<=192
                     or type(expected['count']) is not int or not 1<=expected['count']<=128
                     or len(validate_target(expected['target'])['layer_ids'])>16
+                    or expected.get('managed')=='update' and len(expected['target']['layer_ids'])!=1
                     or expected['target'].get('session')!=value['session']):
                 raise ValueError('Invalid arrangement journal')
             task=value.get('task_record')
@@ -263,6 +282,9 @@ class PendingUxp:
         if request.get('command')=='layer.arrange':
             value['arrangement']=dict(target=request['target'],revision=request['arrangement']['revision'],
                                       count=len(request['arrangement']['items']))
+            managed=arrangement_mode(request['arrangement'])
+            if managed:
+                value['arrangement']['managed']=managed
         if request.get('command')=='gradient.effect':value['effect_gradient_target']=request['target']
         if require_effect_exit:value['require_effect_exit']=True
         if request.get('command')==gradient_map_diagnostic.COMMAND:
@@ -358,8 +380,7 @@ class PendingUxp:
                         or type(proof.get('document_id')) is not int
                         or proof['document_id']!=expected['target']['document_id']
                         or type(proof.get('count')) is not int or proof['count']!=expected['count']
-                        or type(proof.get('group_id')) is not int or proof['group_id']<=0
-                        or proof['group_id'] in expected['target']['layer_ids']):
+                        or not arrangement_group_matches(proof,expected['target'],expected.get('managed'))):
                     uncertain=True
                     result={**result,'error':'阵列记录与读回结果不符，保留原请求'}
             if value.get('layer_move_count') is not None and result.get('phase')=='completed':

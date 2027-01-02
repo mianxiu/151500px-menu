@@ -42,7 +42,7 @@ struct CanvasShapePanel {
     }
     bool begin(POINT point){
         if(active() || !shapeStyleReady || !shapeToolsEnabled() || !holdMode || !pieReady ||
-           pieAnimating || holdFinished || stabilityInspection || menuToolsVisible() || globalSettings.visible)return false;
+           pieAnimating || holdFinished || stabilityInspection || menuToolsVisible())return false;
         for(int i=0;i<int(shapeToolRows.size());++i){
             if(!shapeToolHit(i,point))continue;
             *this={};

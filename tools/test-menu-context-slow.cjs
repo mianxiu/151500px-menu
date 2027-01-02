@@ -6,7 +6,11 @@ async function host(version,official=false,socket=false,sdk=false){
  const files=new Map(),control={now:Date.now(),cost:0,reads:0,shapes:0,kind:'shape-fill',ids:[7],changed:false};
  let poll,release,releaseRead,releaseText,notify,navigate;
  const timers=[];
- const context=()=>{control.reads++;control.now+=control.cost;return {session:control.session,schema:1,document_id:1,layer_ids:control.ids,kind:control.kind,mask:15,quick_mask:127};};
+ const context=()=>{
+   control.reads++;control.now+=control.cost;
+   if(control.readError)throw control.readError;
+   return {session:control.session,schema:1,document_id:1,layer_ids:control.ids,kind:control.kind,mask:15,quick_mask:127};
+ };
  let wake=0;
  const publish=(name,value)=>{
    files.set(name,value);
@@ -110,7 +114,7 @@ async function host(version,official=false,socket=false,sdk=false){
 }
 
 async function testMenuPublication(){
- for(const event of ['select','close','set','undo']){
+ for(const event of ['select','make','close','set','undo']){
    const x=await host('25.5.1',false,true),c=x.control;
    const cache=x.files.get('layer-context.json'),reads=c.reads;
    c.kind='pixel';
@@ -371,9 +375,43 @@ async function testShapeGrace(){
  assert.equal(h.result().menu_phase,'completed','Slow basic reads do not add another grace period');
  assert.equal(h.control.shapes,1);
 }
+async function testNativeMake(){
+ for(const [changed,cost,delay] of [[true,10,100],[true,320,320],[true,1095,1000],[false,10,1000]]){
+   const x=await host(),c=x.control;
+   c.cost=cost;c.ids=[31];c.now+=1200;
+   c.readError=Object.assign(Error('read interrupted'),{selectionChanged:changed});
+   await x.poll();
+   const snapshot=()=>JSON.parse(x.files.get('layer-context.json'));
+   assert.equal(snapshot().kind,'unknown');assert.equal(snapshot().mask,0);
+   const reads=c.reads;
+   c.readError=null;c.ids=[32];c.now+=delay-1;
+   await x.poll();assert.equal(c.reads,reads,'no busy loop after a failed read');
+   c.now++;await x.poll();
+   assert.deepEqual(snapshot().layer_ids,[32]);
+   assert.equal(c.reads,reads+1);assert.equal(c.writes,undefined);
+ }
+ // A real notification invalidates the backoff. An active read must still
+ // yield to the new selection without publishing an intermediate layer.
+ const x=await host('25.5.1'),c=x.control;
+ c.kind='pixel';c.ids=[31];c.cost=1095;
+ c.readError=Object.assign(Error('stale'),{selectionChanged:true});
+ x.notify('make');await settle();
+ const snapshot=()=>JSON.parse(x.files.get('layer-context.json'));
+ assert.equal(snapshot().mask,0);
+ const reads=c.reads;
+ c.readError=null;c.cost=0;c.readBlock=true;c.ids=[32];
+ x.notify('make');await settle();
+ c.ids=[33];x.notify('make');x.notify('select');
+ c.readBlock=false;x.releaseRead();await settle();
+ assert.equal(snapshot().mask,0);
+ await x.poll();await settle();
+ assert.deepEqual(snapshot().layer_ids,[33]);
+ assert.equal(c.reads,reads+2);assert.equal(c.writes,undefined);
+}
 async function main(){
  if(!process.argv.includes('--baseline'))await testMenuPublication();
  if(!process.argv.includes('--baseline')){
+   await testNativeMake();
    await testGroupPriority();
    await testShapeGrace();
    for(const variant of ['ready','menu','failed','consumed','invalid','other-host']){
@@ -629,11 +667,9 @@ async function main(){
  h=await host();h.control.now+=1000;h.control.readBlock=true;h.poll();await settle();
  h.files.set('probe-request.json',JSON.stringify({id:'8'.repeat(32),operation:'set_label',command:'selectAbove',token:'token',session:h.control.session,expires_at_ms:h.control.now+9000}));
   const earlierReads=h.control.reads;h.releaseRead();await settle();
-  if(process.argv.includes('--baseline'))assert.equal(h.control.reads,earlierReads);
-  else {
-   assert.equal(h.control.writes,1);
-   assert.equal(h.control.reads,earlierReads+1,'Only the command feedback reads selection');
-  }
+  // Both the current HEAD baseline and the working tree dispatch on yield.
+  assert.equal(h.control.writes,1);
+  assert.equal(h.control.reads,earlierReads+1,'Only the command feedback reads selection');
  h.control.readBlock=false;await h.poll();await settle();assert.equal(h.control.writes,1);
  // Closed menu cancels only its read; wrong session/token cannot suppress it.
  for(const valid of [true,false]){

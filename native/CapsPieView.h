@@ -450,13 +450,12 @@ static void drawActionTip(int action) {
     label(tipVisual.text,tipVisual.blend);
     draw->PopClipRect();
 }
-static void drawFooter(const std::vector<std::string>& messages,float y,bool avoidHomeGrid=false,bool settings=false,bool executionHint=false) {
+static void drawFooter(const std::vector<std::string>& messages,float y,bool avoidHomeGrid=false,bool executionHint=false) {
     auto* draw=ImGui::GetWindowDrawList();
     ImFont* font=menuFont(MenuTextRole::Secondary);
     const auto pos=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();
     const float padding=figmaPadding*scale,gap=3*scale;
-    const float side=menuShortcutHeight*scale;
-    const float right=(avoidHomeGrid?pieCenter.x+55*scale:pos.x+size.x-8*scale)-(settings?side+padding:0);
+    const float right=avoidHomeGrid?pieCenter.x+55*scale:pos.x+size.x-8*scale;
     const float maxWidth=std::min((avoidHomeGrid?300.f:540.f)*scale,right-pos.x-16*scale)-2*padding;
     std::vector<std::string> lines;
     float width=0,height=0;
@@ -477,16 +476,6 @@ static void drawFooter(const std::vector<std::string>& messages,float y,bool avo
         if(trimmed)text+="…";
         auto extent=measure(text);width=std::max(width,extent.x);
         height+=extent.y+(lines.empty()?0:gap);lines.push_back(text);
-    }
-    settingsButtonBounds={};
-    if(settings){
-        const float iconX=lines.empty()
-            ?std::clamp(pieCenter.x-side*.5f,pos.x+8*scale,std::max(pos.x+8*scale,pos.x+size.x-side-8*scale))
-            :std::min(std::max(pos.x+8*scale,pieCenter.x-(width+2*padding)*.5f)+width+2*padding,right)+padding;
-        const float iconY=std::min(y,pos.y+size.y-std::max(lines.empty()?side:height+2*padding,side)-8*scale);
-        ImGui::SetCursorScreenPos({roundf(iconX),roundf(iconY)});
-        settingsButtonBounds={LONG(roundf(iconX)),LONG(roundf(iconY)),LONG(roundf(iconX+side)),LONG(roundf(iconY+side))};
-        globalSettings.draw(scale);
     }
     if(lines.empty()){footerBounds={};return;}
     // The centre owns the one running animation; progress remains truthful text.
@@ -603,7 +592,11 @@ static void drawCapsBar() {
         const float h=(compact?menuShortcutHeight:figmaWidgetHeight)*scale;
         const float minimum=(compact?menuShortcutMinWidth:figmaWidgetHeight)*scale,inset=(compact?2*menuShortcutTextInset:2*figmaBasicLeftPadding)*scale;
         std::array<float,11> widths{};float total=0;
-        for(int j=first;j<=last;++j){const int i=smart?19-j:j;const char* label=capsKeys[i];widths[i]=std::max(minimum,font->CalcTextSizeA(font->LegacySize,FLT_MAX,0,label).x+inset);total=smart?std::max(total,widths[i]):total+widths[i];}
+        if(smart)total=smartButtonWidth();
+        else for(int i=first;i<=last;++i){
+            widths[i]=std::max(minimum,font->CalcTextSizeA(font->LegacySize,FLT_MAX,0,capsKeys[i]).x+inset);
+            total+=widths[i];
+        }
         if(first==0 || first==7)x=pieCenter.x-total*.5f;
         if(smart)x-=total;
         const float left=x,height=h*(smart?last-first+1:1);
@@ -628,15 +621,25 @@ static void drawCapsBar() {
         MenuControls::outline(d,{left,y},{left+total,y+height},scale);
     };
     if(showHeldShortcuts())drawGroup(0,capsBottomCount()-1,0,rowVisible(1)?holdRows[1].bottom+menuControlPadding*scale:pieCenter.y+107*scale);
-    if(individualSmartReady && panelKind!=3 && layerCount && layerKind){
+    if(smartButtonsVisible()){
         const auto& mask=shapeEditor.maskBounds;
         const auto& paint=shapeEditor.bounds;
         const bool attached=!IsRectEmpty(&mask) && !IsRectEmpty(&paint);
-        const float right=attached?paint.right:!IsRectEmpty(&mask)?mask.right:holdRows[1].left-quickGroupGap*scale;
+        float right=attached?paint.right:!IsRectEmpty(&mask)?mask.right:smartPaletteEdge();
         const bool inlineSmart=attached && mask.right<paint.right;
         const bool belowMask=!IsRectEmpty(&mask) && std::abs(mask.right-right)<=1;
-        const float top=inlineSmart?std::round((mask.top+mask.bottom-h)*.5f):
+        float top=inlineSmart?std::round((mask.top+mask.bottom-h)*.5f):
             belowMask?mask.bottom+quickGroupGap*scale:float(holdRows[1].top);
+        if(IsRectEmpty(&mask) && !shapePanelRight && (!IsRectEmpty(&paint) || !IsRectEmpty(&gradientPasteBounds))){
+            // A narrow work area may not fit both the minimum picker and the
+            // usual palette-side button. Stack below the last shortcut then.
+            const float width=smartButtonWidth();
+            const float edge=std::max({paint.right,shapeEditor.kindBounds.right,gradientPasteBounds.right});
+            if(right-width<edge+quickGroupGap*scale){
+                right=pieCenter.x+width*.5f;
+                top=std::max(holdRows[1].bottom,capsRows[0].bottom)+quickGroupGap*scale;
+            }
+        }
         drawGroup(9,layerCount>1?10:9,right,top,true);
     }
     if(panelKind==2 && documentSortReady)drawGroup(7,8,0,holdRows[2].top-h-menuControlPadding*scale);
@@ -945,8 +948,7 @@ static void drawPie() {
             if(!IsRectEmpty(group))clearFooter=std::max(clearFooter,group->bottom+quickGroupGap*scale);
         }
     }
-    drawFooter(messages,clearFooter,panelKind==4,
-        !editing && !inputFocused && panelKind!=3 && !taskBusy && !busyFeedback && !maskPreviewStarted && !gradientLaunching);
+    drawFooter(messages,clearFooter,panelKind==4);
     menuSyncRetryBounds={};
     if(syncWaiting && menuSyncPhase=="failed" && menuSyncRetryable && !pieAnimating){
         const char* retryLabel="重新读取 (R)";
@@ -984,9 +986,9 @@ static void drawPie() {
     shapeMenuSurface.addRect(shapeEditor.maskBounds,surfacePad);
     shapeMenuSurface.addRect(shapeModeBounds,surfacePad);
     shapeMenuSurface.addRect(gradientPasteBounds,surfacePad);
-    shapeMenuSurface.addRect(settingsButtonBounds,surfacePad);
     shapeMenuSurface.addRect(menuSyncRetryBounds,surfacePad);
     shapeMenuSurface.addHSeam(shapeModeBounds,shapeEditor.bounds,seamGap,surfacePad);
+    shapeMenuSurface.addHSeam(shapeModeBounds,shapeEditor.kindBounds,seamGap,surfacePad);
     shapeMenuSurface.addHSeam(shapeEditor.channelBounds,shapeEditor.bounds,seamGap,surfacePad);
     shapeMenuSurface.addVSeam(shapeEditor.channelBounds,shapeModeBounds,seamGap,surfacePad);
     shapeMenuSurface.addVSeam(shapeEditor.bounds,shapeEditor.maskBounds,seamGap,surfacePad);
@@ -1004,6 +1006,8 @@ static void drawPie() {
         for(const auto& r:capsRows)shapeMenuSurface.addRect(r,surfacePad);
         for(const auto& r:shapeToolRows)shapeMenuSurface.addRect(r,surfacePad);
         shapeMenuSurface.addVSeam(shapeEditor.bounds,capsRows[10],seamGap,surfacePad);
+        shapeMenuSurface.addHSeam(shapeEditor.bounds,capsRows[10],seamGap,surfacePad);
+        shapeMenuSurface.addHSeam(shapeEditor.kindBounds,capsRows[10],seamGap,surfacePad);
         shapeMenuSurface.addHSeam(shapeEditor.maskBounds,capsRows[10],seamGap,surfacePad);
         const auto titleSize=ImGui::CalcTextSize(panelTitle());
         const float titleX=roundf(captionX(titleSize.x)),titleY=roundf(pieCenter.y-40*scale);
@@ -1046,7 +1050,7 @@ static void drawBusyFeedback() {
     std::vector<std::string> busyMessages;
     if(!taskRecovery.empty())busyMessages.push_back(taskRecovery);
     else if(taskHasResult && taskFailed)busyMessages.push_back(taskStatus()+(!taskError.empty()?"\n"+taskError:""));
-    drawFooter(busyMessages,pieCenter.y+32*scale,false,false,true);
+    drawFooter(busyMessages,pieCenter.y+32*scale,false,true);
 }
 static void drawMenu() {
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->Pos);

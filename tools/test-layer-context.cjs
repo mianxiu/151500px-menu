@@ -9,7 +9,55 @@ const ps={constants:{LayerKind},app:{documents:[doc],activeDocument:doc},action:
   return {layerID:doc.activeLayers[0].id};
 })},core:{executeAsModal:async f=>f({isCancelled:false,hostControl:{suspendHistory:async()=>{history++;return 1;},resumeHistory:async()=>{}}})}};
 const api=create(ps,'session');
+async function checkNativeInsertion(){
+  let calls=0;
+  const group={id:19,kind:'group',parent:null,allLocked:false};
+  const layers=group.layers=Array.from({length:100},(_,i)=>({id:i+100,kind:'pixel',parent:group}));
+  const doc={id:42,layers:[group],activeLayers:[layers[50]]};
+  const host={constants:{LayerKind},app:{documents:[doc],activeDocument:doc},
+    action:{batchPlay:async ([cmd])=>{
+      calls++;
+      if(cmd._obj==='get')return [{numberOfLayers:layers.length}];
+      assert.equal(cmd._obj,'multiGet');
+      return [{list:layers.map((l,i)=>({layerID:l.id,parentLayerID:group.id,itemIndex:layers.length-i,
+        layerSection:{_value:'layerSectionContent'}}))}];
+    }}};
+  const api=create(host,'new-layer');
+  async function verify(layer,expectedCalls){
+    doc.activeLayers=[layer];calls=0;
+    const result=await api.selectionContextFresh(async()=>{});
+    assert.equal(calls,expectedCalls,'lookup calls for layer '+layer.id);
+    assert.deepEqual(result,create(host,'new-layer').selectionContext());
+    assert.deepEqual(result.layer_ids,[layer.id]);
+    return result;
+  }
+  const anchor=layers[50];
+  await verify(anchor,2);
+  for(let i=0;i<12;i++){
+    const fresh={id:500+i,kind:'pixel',parent:group};
+    layers.splice(50,0,fresh);
+    group.allLocked=i===4;
+    assert.equal((await verify(fresh,0)).locked,group.allLocked);
+  }
+  // Undo and a divergent insertion must not give the previous index any authority.
+  layers.splice(50,1);
+  await verify(layers[50],0);
+  layers.splice(60,0,{id:701,kind:'pixel',parent:group});
+  await verify(layers[60],2);
+  layers.splice(60,0,{id:702,kind:'pixel',parent:group});
+  doc.id++;
+  await verify(layers[60],2);
+  group.id++;
+  layers.splice(60,0,{id:703,kind:'pixel',parent:group});
+  await verify(layers[60],2);
+  layers.splice(60,0,{id:704,kind:'pixel',parent:group});
+  doc.activeLayers=[layers[60]];
+  let checks=0;
+  await assert.rejects(api.selectionContextFresh(async()=>{if(++checks===3)doc.activeLayers=[anchor];}),
+    e=>e.selectionChanged===true && /context changed/.test(e.message));
+}
 async function main(){
+  await checkNativeInsertion();
   let value=api.selectionContext();assert.equal(value.kind,'text');assert.equal(value.mask,15);
   doc.activeLayers=[a];assert.equal(api.selectionContext().mask,11); // already top
   doc.activeLayers=[c];assert.equal(api.selectionContext().mask,7); // already bottom

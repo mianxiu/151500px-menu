@@ -587,7 +587,6 @@ static bool applyShapeByEnter() {
     holdFinished=true;pieReady=false;setOpacity(0.f);
     return true;
 }
-static RECT settingsButtonBounds{};
 // Committed snapshot of ONLY the controls actually rendered on screen in the
 // last completed pie frame. Reading this snapshot avoids mid-frame races where
 // holdRows/labelRows are briefly populated before `if (editing)` clears them.
@@ -1341,6 +1340,19 @@ static void drawPaintPatterns(ShapeColorEditor& editor,float inner,bool needsTyp
     if(editor.patterns.empty())ImGui::TextWrapped("没有已加载的图案预设");
 }
 
+// The picker is laid out before drawCapsBar has populated capsRows.
+static bool smartButtonsVisible(){
+    return capsReady && individualSmartReady && layerAware && panelKind!=3 && panelKind!=4 && layerCount && layerKind;
+}
+static float smartButtonWidth(){
+    auto* font=menuFont(MenuTextRole::Control);
+    float width=figmaWidgetHeight*scale;
+    for(int i=layerCount>1?9:10;i<=10;++i)
+        width=std::max(width,font->CalcTextSizeA(font->LegacySize,FLT_MAX,0,capsKeys[i]).x+2*figmaBasicLeftPadding*scale);
+    return std::ceil(width);
+}
+static float smartPaletteEdge(){return holdRows[1].left-quickGroupGap*scale;}
+
 // Measure the attached mask and Smart Object row before placing the picker.
 // Keep the same slider width while a live edit temporarily hides Caps actions.
 struct ShapeMaskLayout { float width, reserve; };
@@ -1349,9 +1361,8 @@ static ShapeMaskLayout shapeMaskLayout(float paintWidth) {
     const float gap=quickGroupGap*scale;
     const float maskHeight=3*menuCompactGap*scale+2*shapeMaskControlHeight(font->LegacySize);
     ShapeMaskLayout layout{paintWidth,gap+maskHeight};
-    if(capsReady && individualSmartReady && layerAware && layerCount==1 && layerKind){
-        const float smartWidth=std::ceil(std::max(figmaWidgetHeight*scale,
-            font->CalcTextSizeA(font->LegacySize,FLT_MAX,0,capsKeys[10]).x+2*figmaBasicLeftPadding*scale));
+    if(smartButtonsVisible() && layerCount==1){
+        const float smartWidth=smartButtonWidth();
         const float minimum=shapeMaskLabelWidth(font)+(3*menuCompactGap+menuMaskMinRailWidth)*scale;
         if(paintWidth-gap-smartWidth>=minimum)layout.width-=gap+smartWidth;
         else layout.reserve+=gap+figmaWidgetHeight*scale;
@@ -1386,12 +1397,22 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
         if(IsRectEmpty(&shapeModeBounds) && !IsRectEmpty(&holdRows[2]))
             rightStart=std::max(rightStart,float(sortRight)+gap);
     }
-    // The type buttons sit outside the picker, on its left on either dock.
+    // Put the automatic column on the ring side. In explicit hover mode
+    // the existing type switch owns that edge and its full-height corridor.
     const float cell=figmaDisplayIconWidth*scale;
     const float railSpace=open && shapeEditor.vector?cell+gap:0.f;
     if(shapePanelRight)rightStart+=railSpace;
+    else if(shapeAutoExpanded){
+        // Without a mask the Smart Object row stays beside the label palette.
+        // Keep its space even while an edit temporarily hides the actions.
+        if(!shapeDefaultMaskVisible() && smartButtonsVisible() && !IsRectEmpty(&holdRows[1])){
+            const float edge=std::floor(smartPaletteEdge()-smartButtonWidth()-quickGroupGap*scale);
+            if(edge-windowPos.x-16*scale-railSpace>=140*scale)leftEdgeAnchor=std::min(leftEdgeAnchor,edge);
+        }
+        leftEdgeAnchor-=railSpace;
+    }
     const float paintSpace=shapePanelRight?windowPos.x+windowSize.x-rightStart-16*scale:
-        leftEdgeAnchor-windowPos.x-16*scale-railSpace;
+        leftEdgeAnchor-windowPos.x-16*scale-(shapeAutoExpanded?0.f:railSpace);
     const auto& palette=holdRows[1];
     const float maskRight=palette.left-quickGroupGap*scale;
     const float maskSpace=maskRight-windowPos.x-gap;
@@ -1528,7 +1549,7 @@ static void drawShapeEditorPanel(const RECT& anchor,bool open,bool showMask,bool
         const float center=compactOfferOnly?height*.5f:
             std::min(height*.5f+channelHeaderH*.5f,menuControlPadding*scale+channelHeaderH+colorSquare*.5f);
         const float topY=std::round(std::clamp(at.y+center-railHeight*.5f,at.y,std::max(at.y,bottom-railHeight)));
-        const float railX=std::round(at.x-railSpace);
+        const float railX=std::round(!shapePanelRight && shapeAutoExpanded?at.x+width+gap:at.x-railSpace);
         shapeEditor.kindBounds={LONG(railX),LONG(topY),LONG(railX+cell),LONG(topY+railHeight)};
         ImGui::SetCursorScreenPos({railX,topY});
         ImGui::BeginChild("shape-kinds",{cell,railHeight},ImGuiChildFlags_None,noScroll);

@@ -23,7 +23,8 @@ from .process_integrity import photoshop_identity
 from .plugin_data_watcher import PluginDataWatcher, group_receipt_thread
 from .layer_context import unavailable,validate,fresh
 from .wall_clock import wall_time_ms
-from .uxp_recovery import CLIPBOARD_ACTIONS,PendingUxp,captured_target,checked_clipboard_reply
+from .uxp_recovery import (CLIPBOARD_ACTIONS, PendingUxp, arrangement_group_matches,
+                           arrangement_mode, captured_target, checked_clipboard_reply)
 from . import gradient_map_diagnostic
 
 SMART_CLIPBOARD_VERSION = (0, 3, 179)
@@ -441,10 +442,26 @@ class UxpTransport:
                 if (payload.get('command')=='text.object' and 'breaks' in payload.get('text',{}) and
                         version(heartbeat.get('probe_version'))<(0,3,347)):
                     raise RuntimeError('原位拆分文字对象需要更新并重新加载 UXP 0.3.347 或更新版本')
+                if (payload.get('arrangement_keys') or payload.get('command')=='layer.arrange' and
+                        (payload.get('arrangement') or {}).get('params',{}).get('group_sources')) and version(heartbeat.get('probe_version'))<(0,3,368):
+                    raise RuntimeError('请更新并重新加载 UXP 0.3.368 后再编辑阵列组，避免覆盖关键形状')
                 if (payload.get('command')=='layer.arrange' and
                         (payload.get('arrangement') or {}).get('params',{}).get('mode')=='repeat' and
                         version(heartbeat.get('probe_version'))<(0,3,316)):
                     raise RuntimeError('两层续排需要正常重启 Photoshop 加载 UXP 0.3.316 或更新版本')
+                if (payload.get('command')=='layer.arrange' and
+                        any((payload.get('arrangement') or {}).get('params',{}).get(k) for k in ('handles','group_sources')) and
+                        version(heartbeat.get('probe_version'))<(0,3,366)):
+                    raise RuntimeError('阵列修改器与贝塞尔曲线需要重新加载 UXP 0.3.366 或更新版本')
+                if (payload.get('command')=='layer.arrange' and
+                        (payload.get('arrangement') or {}).get('params',{}).get('pins') and
+                        version(heartbeat.get('probe_version'))<(0,3,365)):
+                    raise RuntimeError('手动配对锚点需要加载 UXP 0.3.365 或更新版本')
+                if (payload.get('command')=='layer.arrange' and
+                        any((payload.get('arrangement') or {}).get('params',{}).get(k)
+                            for k in ('fit','include_sources','smart_object')) and
+                        version(heartbeat.get('probe_version'))<(0,3,364)):
+                    raise RuntimeError('轮廓拟合与智能对象输出需要重新加载 UXP 0.3.364 或更新版本')
                 if (payload.get('arrangement_inspect') or payload.get('command')=='layer.arrange') and version(heartbeat.get('probe_version'))<(0,3,313):
                     raise RuntimeError('混合与阵列需要正常重启 Photoshop 加载 UXP 0.3.313 或更新版本')
                 if (payload.get('command')=='dimension.apply' and version(heartbeat.get('probe_version'))<(0,3,357)
@@ -1737,8 +1754,9 @@ class UxpBridge(PhotoshopBridge):
                         or response.get('execution_exit')!={'schema':1,'engine':'uxp-modal','exited':True}
                         or proof.get('revision')!=params['revision'] or proof.get('document_id')!=target['document_id']
                         or type(proof.get('count')) is not int or proof['count']!=len(params['items'])
-                        or type(proof.get('group_id')) is not int or proof['group_id']<=0
-                        or proof['group_id'] in target['layer_ids']):
+                        or proof.get('smart_object',False) is not params['params'].get('smart_object',False)
+                        or proof.get('fit',False) is not params['params'].get('fit',False)
+                        or not arrangement_group_matches(proof,target,arrangement_mode(params))):
                     raise UxpResultUnknown('阵列图层核对失败，请检查 Photoshop，不自动重发')
                 value=validate(response.get('layer_context'),self._captured_app)
                 self.layer_context=value if fresh(value) else unavailable()

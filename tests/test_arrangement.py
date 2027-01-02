@@ -13,6 +13,77 @@ def source(i=1,x=0,y=0,color=None,**props):
 
 
 class ArrangementTests(unittest.TestCase):
+    def test_key_shape_reserves_a_slot_on_cubic_and_splits_the_blend(self):
+        params=dict(mode='blend',count=4,morph=True,fit=True,group_sources=True,
+                    path=[[0,0],[100,0]],handles=[[[0,100],[100,100]]])
+        curve=Spine(params['path'],params['handles'])
+        layers=[source(),source(3,*curve.at(.4)),source(2,100)]
+        rows=plan(layers,params,[0,.4,1])
+        self.assertEqual([(r['source'],r['end']) for r in rows],[(1,3),(3,2),(3,2)])
+        for row,t in zip(rows,[.2,.6,.8]):
+            x,y=curve.at(t)
+            self.assertAlmostEqual(row['x'],x)
+            self.assertAlmostEqual(row['y'],y)
+        self.assertEqual(len(plan(layers,{**params,'count':8},[0,.4,1])),7)
+        self.assertEqual(len(plan([layers[0],layers[2]],params)),4)
+        with self.assertRaises(ValueError):
+            plan(layers,{**params,'count':1},[0,.4,1])
+
+    def test_keys_in_multiple_spans_keep_original_endpoints(self):
+        params=dict(mode='blend',count=3,morph=True,fit=True,group_sources=True)
+        layers=[source(i+1,x) for i,x in enumerate([0,25,100,150,200])]
+        rows=plan(layers,params,[0,.25,1,1.5,2])
+        self.assertEqual([r['source'] for r in rows],[2,2,3,4])
+        self.assertEqual([round(r['x']) for r in rows],[50,75,125,175])
+
+    def test_cubic_spine_uses_arc_length_and_true_tangents(self):
+        path=[[0,0],[100,0]]
+        handles=[[[0,100],[100,100]]]
+        curve=Spine(path,handles)
+        self.assertAlmostEqual(curve.length,200,places=6)
+        self.assertAlmostEqual(curve.at(.5)[1],75,places=6)
+        self.assertAlmostEqual(curve.tangent_angle(.5),0,places=5)
+        self.assertAlmostEqual(curve.tangent_angle(1),-90,places=5)
+        straight=Spine(path,[[[0,0],[0,0]]])
+        self.assertAlmostEqual(straight.at(.5)[0],50,places=5)
+        args=dict(mode='blend',path=path,handles=handles,count=3,orient=True,group_sources=True)
+        rows=plan([source(),source(2,100)],args)
+        self.assertEqual(len(rows),3)
+        self.assertAlmostEqual(rows[1]['angle'],-90,places=5)
+        for bad in [None,[],[[1,2]],[[[0,0],[0,math.nan]]],handles*2]:
+            with self.assertRaises(ValueError):
+                plan([source(),source(2,100)],dict(args,handles=bad))
+        for bad in [dict(smart_object=True),dict(morph=True,fit=True,include_sources=True)]:
+            with self.assertRaises(ValueError):
+                plan([source(),source(2,100)],dict(args,**bad))
+
+    def test_pins_are_cyclic_unique_and_scoped_to_fitted_pairs(self):
+        params=dict(mode='blend',count=1,morph=True,fit=True,rotate_handles=True)
+        layers=[source(),source(2,60),source(3,120)]
+        ok=[[0,0,0,800000],[0,0,200000,0],[0,0,500000,300000],[1,0,0,0]]
+        self.assertEqual(len(plan(layers,dict(params,pins=ok))),2)
+        for pins in [None, [], ok*9, ok+[[0,0,0,400000]], ok+[[0,0,20,100000]],
+                     ok+[[0,0,600000,100000]], [[2,0,0,0]], [[0,0,1,1000000]],
+                     [[0,0,True,1]], [[0,0,1]], [[-1,0,0,1]]]:
+            with self.assertRaises(ValueError):
+                plan(layers,dict(params,pins=pins))
+        with self.assertRaises(ValueError):
+            plan(layers,dict(params,fit=False,pins=ok))
+
+    def test_fitted_chain_includes_each_source_exactly_once(self):
+        layers=[source(7),source(3,60,10),source(9,140,50)]
+        params=dict(mode='blend',count=2,morph=True,fit=True,include_sources=True,smart_object=True)
+        rows=plan(layers,params)
+        self.assertEqual([r['source'] for r in rows],[7,7,7,3,3,3,9])
+        self.assertEqual([r['source'] for r in rows if r.get('original')],[7,3,9])
+        self.assertEqual([r.get('end') for r in rows],[None,3,3,None,9,9,None])
+        self.assertEqual(len(plan(layers,dict(params,include_sources=False))),4)
+        self.assertEqual(len(plan(layers[:2],dict(params,count=126))),128)
+        for patch in (dict(count=127),dict(fit=False),dict(morph=False),dict(include_sources=1),
+                      dict(smart_object='false'),dict(fit='true')):
+            with self.assertRaises(ValueError):
+                plan(layers[:2],dict(params,**patch))
+
     def test_measure_and_continue_pair_using_only_second_source(self):
         pair=[source(7,10,40,[255,0,0],opacity=80),
               source(4,20,55,[0,0,255],width=30,height=8,opacity=65)]
@@ -197,6 +268,54 @@ class ArrangementTests(unittest.TestCase):
 
 
 class ArrangementSessionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pins_need_matching_guides_and_fresh_plan(self):
+        self.target.update(layer_ids=[1,2])
+        self.observed.update(layers=[source(),source(2,60,10)],vector_sources=True,
+                             fit_preview=[[[[0,0,0,0],[0,1,1,1],[1,0,1,0]]]])
+        args=dict(revision='rev',params=dict(mode='blend',count=2,morph=True,fit=True,pins=[[0,0,0,1000]]))
+        await self.tool.read({},self.guard)
+        with self.assertRaises(ValueError):
+            await self.tool.dispatch('arrange.plan',args,self.guard)
+        side=[[0,0,0,0,0,0,0],[500000,1,1,1,1,1,1]]
+        self.observed.update(fit_guides=[[[side,side]]])
+        await self.tool.read({},self.guard)
+        await self.tool.dispatch('arrange.plan',args,self.guard)
+        args['params']['pins'][0][-1]=3000
+        with self.assertRaises(ValueError):
+            await self.tool.dispatch('arrange.apply',args,self.guard)
+        self.app.bridge.execute_arrangement.assert_not_called()
+        await self.tool.dispatch('arrange.plan',args,self.guard)
+        await self.tool.dispatch('arrange.apply',args,self.guard)
+        payload=self.app.bridge.execute_arrangement.await_args.args[1]
+        self.assertEqual(payload['params']['pins'],[[0,0,0,3000]])
+        self.assertNotIn('fit_guides',payload)
+        side[1][0]=0
+        with self.assertRaises(ValueError):
+            await self.tool.read({},self.guard)
+
+    async def test_fitted_preview_gates_output_and_uses_exact_source_ids(self):
+        self.target.update(layer_ids=[1,2])
+        self.observed.update(layers=[source(),source(2,60,10)],vector_sources=True)
+        args=dict(revision='rev',params=dict(mode='blend',count=3,morph=True,fit=True,include_sources=True))
+        await self.tool.read({},self.guard)
+        with self.assertRaises(ValueError):
+            await self.tool.dispatch('arrange.plan',args,self.guard)
+        self.observed.update(fit_preview=[[[[0,0,0,0],[0,1,1,1],[1,0,1,0]]]],smart_output=True)
+        await self.tool.read({},self.guard)
+        self.assertEqual(len((await self.tool.dispatch('arrange.plan',args,self.guard))['items']),5)
+        args['params']['smart_object']=True
+        with self.assertRaises(ValueError):
+            await self.tool.dispatch('arrange.apply',args,self.guard)
+        await self.tool.dispatch('arrange.plan',args,self.guard)
+        result=await self.tool.dispatch('arrange.apply',args,self.guard)
+        self.assertIn('智能对象',result['message'])
+        payload=self.app.bridge.execute_arrangement.await_args.args[1]
+        self.assertTrue(payload['params']['fit'] and payload['params']['include_sources'] and payload['params']['smart_object'])
+        self.assertNotIn('fit_preview',payload)
+        self.observed['fit_preview'][0][0][0][0]=math.inf
+        with self.assertRaises(ValueError):
+            await self.tool.read({},self.guard)
+
     def setUp(self):
         from unittest.mock import AsyncMock, Mock
         from backend.arrangement import Arrangement

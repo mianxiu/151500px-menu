@@ -654,7 +654,7 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if(msg==WM_MOUSEMOVE && !selfTest && !gradientWindow){
         POINT at{short(LOWORD(lp)),short(HIWORD(lp))};
         if(!wp && hwnd==window && menuEpoch && pinned && holdMode && pieReady && !holdFinished &&
-           !taskBusy && !busyFeedback && !menuTools.active && !globalSettings.visible && !clipboardChoice.active &&
+           !taskBusy && !busyFeedback && !menuTools.active && !clipboardChoice.active &&
            !canvasShape.active() && !shapeEyedropActive && !shapePanelOpen && !gradientLaunching &&
            GetForegroundWindow()==hwnd && ClientToScreen(hwnd,&at))
             warp.observe(hwnd,menuEpoch,holdOrigin,at);
@@ -674,7 +674,7 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     if(!gradientWindow && msg==WM_SETCURSOR && LOWORD(lp)==HTCLIENT && shapeEditor.ready() &&
-       !pieAnimating && !gradientLaunching && !globalSettings.visible && !menuToolsVisible()){
+       !pieAnimating && !gradientLaunching && !menuToolsVisible()){
         POINT point{};GetCursorPos(&point);
         for(int i=0;i<int(shapeModeRows.size());++i){
             const auto& row=shapeModeRows[i];

@@ -21,7 +21,7 @@ static bool quickDividerAt(int i,POINT point) {
         (i!=collapseQuickIndex && i!=6 && (i!=2 || panelKind==2) && point.x>=quickRows[i].right-scale);
 }
 static int holdActionAt(POINT point) {
-    if(menuToolsVisible() || globalSettings.visible || clipboardChoice.active)return -1;
+    if(menuToolsVisible() || clipboardChoice.active)return -1;
     if (shapeEyedropActive || !holdMode || !pieReady || holdFinished || pieAnimating || (!canExecute() && !shapeEditor.ready())) return -1;
     if(PointerSeam::transient(point))return -1;
     float dx=point.x-pieCenter.x,dy=point.y-pieCenter.y;
@@ -66,7 +66,6 @@ static int holdActionAt(POINT point) {
 static void setHoldMode(bool enabled) {
     capsTrigger=false;
     gradientMapMenuEpoch=0;
-    globalSettings.visible=globalSettings.pending=globalSettings.saved=false;
     gradientInvitation.clear();gradientStyleRow=gradientStyleGroup={};
     gradientOffered=gradientLaunching=gradientOfferFailed=false;
     busyMenuWake=enabled && taskBusy && supportsBusyWake();

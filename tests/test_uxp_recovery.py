@@ -15,6 +15,28 @@ from tests.test_gradient_map import BASE as MAP_BASE, REVISION as MAP_REVISION
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_array_modifier_journal_distinguishes_create_from_update(self):
+        from backend.gradient_map import MODAL_EXIT
+        pending=self.bridge.transport.pending
+        target=dict(session='one',document_id=1,active_layer_id=2,layer_ids=[2])
+        for update in (False,True):
+            payload=dict(revision='one-arr-4',items=[dict(source=2)],replace_group=update,
+                         params=dict(mode='linear',group_sources=True))
+            request=dict(id=('a' if update else 'c')*32,session='one',operation='set_label',
+                         command='layer.arrange',target=target,arrangement=payload)
+            pending.begin(request,self.folder,'b'*32)
+            journal=PendingUxp(pending.path,pending.storage)
+            self.assertEqual(journal.value['arrangement']['managed'],'update' if update else 'create')
+            proof=dict(count=1,revision='one-arr-4',group_id=2 if update else 7,
+                       document_id=1,verified=True,group_sources=True)
+            for change in (dict(group_id=7 if update else 2),dict(group_sources=False),
+                           dict(group_id=True),dict(document_id=2)):
+                self.receipt(result={**proof,**change},probe_version='0.3.366',execution_exit=MODAL_EXIT)
+                self.assertIsNone(journal.read_result())
+            self.receipt(result=proof,probe_version='0.3.366',execution_exit=MODAL_EXIT)
+            self.assertEqual(journal.read_result()['result'],proof)
+            pending.clear()
+
     async def test_arrangement_recovery_requires_original_revision_document_count_group_and_exit(self):
         from backend.gradient_map import MODAL_EXIT
         pulse=self.folder/'probe-last.json'

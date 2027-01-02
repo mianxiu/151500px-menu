@@ -298,14 +298,6 @@ static void accept(const Json& event) {
             patternThumbnails::load(event.at("tiles"));
         return;
     }
-    if(type=="menu.settings.result"){
-        if(globalSettings.pending && menuEpoch==event.value("epoch",LPARAM(-1))){
-            globalSettings.pending=false;globalSettings.saved=event.value("ok",false);
-            if(globalSettings.saved)shapeDirectGradient=globalSettings.draft.at("gradient_direct_overlay").get<bool>();
-            else globalSettings.error=event.value("message","设置保存失败");
-        }
-        return;
-    }
     if(type=="gradient.offer.shared"){
         if(!gradientWindow)sharedGradientOffer.queueOffer(event);
         return;
@@ -432,7 +424,6 @@ static void accept(const Json& event) {
         if (!taskRecovery.empty()) {taskError.clear();taskFailed=false;requireText(taskRecovery);}
         document=ps.contains("document") && ps["document"].is_string()?ps["document"].get<std::string>():ps.value("message","Photoshop 未连接");
         const auto& settings=data.at("settings");rightHide=settings.value("right_click_hide",false);
-        globalSettings.receive(settings);
         const std::string nextMode=settings.value("render_mode",std::string("cpu"));
         if((nextMode=="auto" || nextMode=="gpu" || nextMode=="cpu") && nextMode!=renderMode){renderMode=nextMode;rendererDirty=true;}
         for (int i=0;i<4;++i) shortcuts[i]=shortcut(settings.at("shortcuts").value(actions[i],""));

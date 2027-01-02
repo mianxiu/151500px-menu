@@ -3474,10 +3474,11 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             shapePanelRight=right;numberFrame(ImGuiKey_None,false);
             const auto paint=shapeEditor.bounds,mask=shapeEditor.maskBounds,button=capsRows[10];
             const auto rail=shapeEditor.kindBounds;
+            const LONG nearEdge=right?rail.right:paint.right,farEdge=right?paint.left:rail.left;
             if(IsRectEmpty(&rail) || rail.left<ImGui::GetMainViewport()->Pos.x ||
-               std::abs(paint.left-rail.right-menuPanelGap*scale)>1 || rail.bottom>paint.bottom+1 ||
+               std::abs(farEdge-nearEdge-menuPanelGap*scale)>1 || rail.bottom>paint.bottom+1 ||
                rail.top<paint.top || !EqualRect(&shapeEditor.gradientKindBounds,&shapeTipRows[3]) ||
-               !shapeMenuSurface.hit({(rail.right+paint.left)/2,(rail.top+rail.bottom)/2}))
+               !shapeMenuSurface.hit({(nearEdge+farEdge)/2,(rail.top+rail.bottom)/2}))
                 throw std::runtime_error("Paint choices must stay beside the picker, inside the menu sampling guard");
             LONG nextTop=rail.top;
             for(int tip:{5,2,3,4}){
@@ -3504,6 +3505,21 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
                 throw std::runtime_error(std::string("Unexpected canvas dimensions or overlapping layer controls on ")+(right?"right":"left")+
                     " panel at "+size+" / "+std::to_string(height));
         }
+    }
+    {
+        auto solid=shapeFixture;solid["vector"]=false;solid.erase("mask");
+        shapeEditor.prepare(solid);expandCurrentShapeFill();
+        for(const char* size:{"small","medium","large"})for(int anchor:{200,310,650}){
+            uiFontSize=size;shapePanelRight=anchor==200;pieAnchorX=int(anchor*scale);
+            numberFrame(ImGuiKey_None,false);
+            const auto paint=shapeEditor.bounds,button=capsRows[10];
+            const POINT hit={(button.left+button.right)/2,(button.top+button.bottom)/2};
+            if(IsRectEmpty(&paint) || IsRectEmpty(&button) || IntersectRect(&panelOverlap,&paint,&button) ||
+               IntersectRect(&panelOverlap,&holdRows[1],&button) || holdActionAt(hit)!=50 || !shapeMenuSurface.hit(hit) ||
+               (anchor==650 && (button.left<paint.right+quickGroupGap*scale-1 || button.top!=holdRows[1].top)))
+                throw std::runtime_error("Solid fill occluded the Smart Object action");
+        }
+        shapeEditor.prepare(shapeFixture);expandCurrentShapeFill();
     }
     uiFontSize=maskFont;
     SetWindowPos(window,nullptr,0,0,int(920*scale),int(menuShapeWindowHeight*scale),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
@@ -5637,6 +5653,41 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
             throw std::runtime_error("Blend source lost endpoint");
         panel.receive("arrange.read",Json{{"revision","test:2"},{"layers",Json::array({a,b})},{"saved",params},{"vector_sources",true}});
         if(panel.params()!=params || !panel.morph || !panel.vectorSources)throw std::runtime_error("Reopening arrangement lost its source");
+        {
+            ArrangementPanel fitted;
+            auto preview=Json::parse(R"([[[[0,0,0,0],[1,0,1,0],[1,1,0.5,1],[0,1,0,0.5]]]])");
+            Json read={{"revision","fit"},{"layers",Json::array({a,b})},{"vector_sources",true},{"fit_preview",preview},{"smart_output",true}};
+            fitted.receive("arrange.read",read);
+            if(!fitted.fitting() || fitted.smartObject || !fitted.params().value("include_sources",false))
+                throw std::runtime_error("New shape selection did not fit into a group");
+            fitted.smartObject=true;read["saved"]=fitted.params();
+            fitted.receive("arrange.read",read);
+            fitted.sent=fitted.params();fitted.dirty=false;
+            fitted.receive("arrange.plan",Json{{"revision","fit"},{"items",Json::array({Json{{"source",1},{"fraction",.5}}})}});
+            if(!fitted.accepted.value("smart_object",false) || fitted.copyContours.at(0).at(0).at(2).x!=.5f ||
+                fitted.sourceContours.size()!=2)throw std::runtime_error("Fitted outline or output lost on reopen");
+            const auto square=Json::parse(R"([[0,0,0,0,0,0,0],[250000,1,0,1,0,1,0],[500000,1,1,1,1,1,1],[750000,0,1,0,1,0,1]])");
+            read["fit_guides"]=Json::array({Json::array({Json::array({square,square})})});
+            fitted.receive("arrange.read",read);
+            auto& editor=fitted.pins;
+            if(!editor.suggest() || editor.links.size()!=4 ||
+                editor.update({{0,0,0,0},{0,0,250000,750000},{0,0,750000,250000}}))
+                throw std::runtime_error("Invalid cyclic pin matching");
+            ContourPins::Plot plot;const auto& side=editor.guides.at(0).at(0).at(0);
+            plot.add(side);plot.fit({150,150},200,200);
+            if(plot.pick(side,{50,150},1,false,false)!=875000 || plot.pick(side,{54,54},1,false,false)!=0 ||
+                plot.pick(side,{150,150},1,false,false)!=-1)
+                throw std::runtime_error("Pin picking or snap failed");
+            if(!editor.update({{0,0,0,0},{0,0,500000,500000},{0,0,875000,812500}}))
+                throw std::runtime_error("Manual correspondence rejected");
+            const auto middle=editor.shape(0,0,.5);
+            if(!std::any_of(middle.begin(),middle.end(),[](ImVec2 v){return std::abs(v.x)<1e-6f && std::abs(v.y-.625f)<1e-6f;}))
+                throw std::runtime_error("Pinned intermediate missing");
+            read["saved"]=fitted.params();
+            fitted.receive("arrange.read",read);
+            if(fitted.params()!=read["saved"] || fitted.pins.links.size()!=3 || !fitted.pins.rotate)
+                throw std::runtime_error("Pair settings lost on reopen");
+        }
         panel.dirty=false;panel.sent=params;
         panel.receive("arrange.plan",Json{{"revision","test:1"},{"items",Json::array({a})}});
         if(!panel.items.empty())throw std::runtime_error("Old plan crossed target boundary");
@@ -5647,6 +5698,30 @@ static void runHostInteractionSelfTest(ImGuiIO& io,HostFontAtlas& fontAtlas) {
         if(curve.at("path").size()!=5)throw std::runtime_error("Spine insert failed");
         panel.receive("arrange.read",Json{{"revision","curve"},{"layers",Json::array({a,b})},{"saved",curve},{"vector_sources",true}});
         if(panel.params()!=curve)throw std::runtime_error("Lost spine points on reopen");
+        {
+            ArrangementPanel edit;
+            Json read={{"revision","edit"},{"layers",Json::array({a,b})},{"modifier",true}};
+            edit.receive("arrange.read",read);edit.useSpine=true;
+            edit.moveControl(1,{130,70},true);
+            const auto paired=edit.controls.at(1)[0];
+            edit.moveControl(1,{155,40},false);
+            if(edit.controls[1][0].x!=paired.x || edit.controls[1][0].y!=paired.y)
+                throw std::runtime_error("Split tangents should move independently");
+            edit.insertPoint();
+            read["saved"]=edit.params();read["edit_group_id"]=23;
+            edit.receive("arrange.read",read);
+            if(!edit.ownsSources() || edit.params()!=read["saved"] || edit.controls.size()!=3)
+                throw std::runtime_error("Cubic array modifier did not round-trip");
+            auto middle=a;middle["id"]=124;
+            read["layers"]=Json::array({a,middle,b});
+            read["relays"]=Json::array({Json{{"id",124},{"changed",true}}});
+            read["keys"]=Json::array({124});
+            edit.receive("arrange.read",read);
+            if(!edit.pathMode() || edit.params()!=read["saved"] || edit.keyLayers.size()!=1)
+                throw std::runtime_error("Key shape changed the saved spine");
+            edit.removePoint(0);
+            if(!edit.curved())throw std::runtime_error("Lost handles on anchor removal");
+        }
         for(int n=0;n<68;++n)panel.insertPoint();
         if(panel.params().at("path").size()!=64)throw std::runtime_error("Invalid spine budget");
         panel.useStep(Json{{"step",{200,75}},{"scale",150},{"scale_y",80},{"opacity",-10},{"hue",0}});

@@ -2,7 +2,7 @@
 const {app} = require('photoshop');
 const uxp = require('uxp');
 const token = require('./probe-config.js');
-const probeVersion = '0.3.363';
+const probeVersion = '0.3.368';
 let moveGuard=null;
 const smartPasteCommand = 'clipboard.smartPaste';
 const mapWriteCommand = 'gradient.mapDiagnostic';
@@ -717,6 +717,7 @@ async function updateLayerContext(folder,now,force=false,prepared=null,checkpoin
   groupObservation=null;
   let value;
   let error='';
+  let selectionChanged=false;
   let skipMiddle=previous?.generation===generation && previous.skipMiddle;
   try {
     const readCheckpoint=checkpoint && layerReadCheckpoint(checkpoint);
@@ -735,6 +736,7 @@ async function updateLayerContext(folder,now,force=false,prepared=null,checkpoin
     if(readCheckpoint)await readCheckpoint(true);
   }
   catch(e) {if(e.menuReadInterrupted){observation.background={interrupted:e.reason,elapsed_ms:Date.now()-now,completed_at_ms:Date.now()};return;}
+    selectionChanged=!force && e.selectionChanged===true;
     error=String(e).slice(0,200);value={session,document_id:null,layer_ids:[],kind:'unknown',mask:0};}
   // Throttle from read completion: if DOM work itself takes over 100ms,
   // measuring from its start would immediately launch another costly read.
@@ -743,7 +745,10 @@ async function updateLayerContext(folder,now,force=false,prepared=null,checkpoin
   // A large selection cannot use the cheap ID-only check. A notification
   // invalidates this delay immediately, even during the first interval.
   const expensive=listening && (nativeSelection || value?.layer_ids?.length>4);
-  contextInterval=Math.max(error?1000:empty?800:expensive?500:100,Math.min(1000,readDone-now));
+  // Rapid native edits can invalidate an otherwise healthy read. Publish
+  // unknown as usual, then use the normal cost-based interval for a fresh
+  // observation. Keep the longer backoff for host failures.
+  contextInterval=Math.max(error && !selectionChanged?1000:empty?800:expensive?500:100,Math.min(1000,readDone-now));
   observation.background={selection_ms:readDone-now,interval_ms:contextInterval,completed_at_ms:readDone,error};
   if(generation!==contextGeneration)return;
   labels.observeGroups?.(error?null:value,nativeSelection?null:labels.selectionMatches);
@@ -1278,7 +1283,7 @@ async function probe(reason) {
       else if(request.operation==='inspect'&&request.gradient_map_probe!==undefined)
         response.gradient_map_probe=await mapProbe().read(folder,request);
       else if(request.operation==='inspect'&&request.arrangement_inspect===true){
-        response.arrangement=await labels.inspectArrangement();
+        response.arrangement=await labels.inspectArrangement(request.arrangement_keys);
       }
       else if(request.operation==='inspect'&&request.dimension_inspect===true){
         response.dimension=await labels.inspectDimension();

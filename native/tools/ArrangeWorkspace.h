@@ -74,7 +74,8 @@ inline void MenuToolsPanel::drawArrangeCanvas(float scale,ImU32 pasteboard,bool 
     draw.PushClipRect(p,end,true);
     draw.AddRectFilled(p,end,pasteboard);
     const CanvasViewTransform upright({},0);
-    if(hasDoc)drawCanvasBackground(draw,upright.quad(top,documentEnd),backgroundMode,thumbnail!=nullptr);
+    const bool composite=hasDoc && backgroundMode==0 && thumbnail;
+    if(hasDoc)drawCanvasBackground(draw,upright.quad(top,documentEnd),backgroundMode,composite);
 
     const auto accent=ImGui::GetColorU32(ImGuiCol_NavCursor);
     const auto borderInk=ImGui::GetColorU32(ImGuiCol_Border);
@@ -88,16 +89,6 @@ inline void MenuToolsPanel::drawArrangeCanvas(float scale,ImU32 pasteboard,bool 
         const float r=std::hypot(sx-arrangement.center[0],sy-arrangement.center[1])*fit;
         if(r>2.f)draw.AddCircle(cPt,r,ImGui::GetColorU32(ImGuiCol_NavCursor,.45f),64,menuControlBorder*scale);
         draw.AddLine(cPt,toScreen(sx,sy),ImGui::GetColorU32(ImGuiCol_NavCursor,.55f),menuControlBorder*scale);
-    }else if(arrangement.pathMode()){
-        auto last=toScreen(sx,sy);
-        const auto lineCol=ImGui::GetColorU32(ImGuiCol_NavCursor,.75f);
-        for(size_t i=0;i<arrangement.bends.size();++i){
-            const auto at=toScreen(arrangement.bends[i].x,arrangement.bends[i].y);
-            draw.AddLine(last,at,lineCol,1.5f*scale);
-            last=at;
-        }
-        const auto ep=arrangement.endPoint();
-        draw.AddLine(last,toScreen(ep.x,ep.y),lineCol,1.5f*scale);
     }else if(arrangement.kind==0 || arrangement.kind==5){
         const auto& base=arrangement.kind==5?arrangement.source.back():arrangement.source.front();
         const float bx=base.at("x").get<float>(),by=base.at("y").get<float>();
@@ -120,10 +111,45 @@ inline void MenuToolsPanel::drawArrangeCanvas(float scale,ImU32 pasteboard,bool 
         };
         const auto a=corner(-1,-1),b=corner(1,-1),c=corner(1,1),d=corner(-1,1);
         const float alpha=item.at("opacity").get<float>()*.01f;
-        const float fillAlpha=isSource?(thumbnail?.18f*alpha:alpha):(thumbnail?.45f*alpha:.78f*alpha);
+        const float fillAlpha=isSource && composite?0.f:alpha;
         const auto fillCol=rgb.is_array()?MenuControls::previewRGB(rgb[0],rgb[1],rgb[2],fillAlpha):
-            ImGui::GetColorU32(isSource?ImGuiCol_CheckMark:ImGuiCol_ButtonHovered,fillAlpha);
-        draw.AddQuadFilled(a,b,c,d,fillCol);
+            ImGui::GetColorU32(ImGuiCol_ButtonHovered,.12f*fillAlpha);
+        // Read layer pixels once per selection. A guide must not tint the document.
+        const auto tex=arrangementImages.find(item.at(isSource?"id":"source").get<int>());
+        const bool textured=fillAlpha>0 && tex!=arrangementImages.end() && tex->second;
+        const auto tint=MenuControls::previewRGB(255,255,255,fillAlpha);
+        const auto& outlines=isSource?arrangement.sourceContours:arrangement.copyContours;
+        const size_t index=size_t(idx-1);
+        if(arrangement.fitting() && index<outlines.size() && !outlines[index].empty()){
+            std::vector<ImVec2> polygon;
+            for(const auto& loop:outlines[index]){
+                polygon.clear();
+                for(const auto& v:loop)polygon.push_back(corner(v.x,v.y));
+                if(polygon.size()<3)continue;
+                if(outlines[index].size()==1 && polygon.size()<=160){
+                    float area=0;
+                    for(size_t i=0,j=polygon.size()-1;i<polygon.size();j=i++)
+                        area+=polygon[j].x*polygon[i].y-polygon[i].x*polygon[j].y;
+                    if(area<0)std::reverse(polygon.begin(),polygon.end());
+                    if(textured){
+                        draw.PushTexture((ImTextureID)(intptr_t)tex->second);
+                        int start=draw.VtxBuffer.Size;
+                        draw.AddConcavePolyFilled(polygon.data(),int(polygon.size()),tint);
+                        for(int k=start;k<draw.VtxBuffer.Size;k++){
+                            auto& vert=draw.VtxBuffer[k];
+                            const float x=vert.pos.x-centerPt.x,y=vert.pos.y-centerPt.y;
+                            vert.uv={std::clamp(.5f+(cs*x+sn*y)/(2*hw),0.f,1.f),std::clamp(.5f+(cs*y-sn*x)/(2*hh),0.f,1.f)};
+                        }
+                        draw.PopTexture();
+                    }else draw.AddConcavePolyFilled(polygon.data(),int(polygon.size()),fillCol);
+                }
+                draw.AddPolyline(polygon.data(),int(polygon.size()),isSource?accent:copyOutline,
+                    ImDrawFlags_Closed,(isSource?2.f:menuControlBorder)*scale);
+            }
+            return;
+        }
+        if(textured)draw.AddImageQuad((ImTextureID)(intptr_t)tex->second,a,b,c,d,{0,0},{1,0},{1,1},{0,1},tint);
+        else draw.AddQuadFilled(a,b,c,d,fillCol);
         draw.AddQuad(a,b,c,d,isSource?accent:copyOutline,isSource?2.f*scale:menuControlBorder*scale);
         if(!isSource && hw*2>20*scale && hh*2>16*scale){
             char num[12];std::snprintf(num,sizeof(num),"%d",idx);
@@ -131,12 +157,25 @@ inline void MenuToolsPanel::drawArrangeCanvas(float scale,ImU32 pasteboard,bool 
             draw.AddText({centerPt.x-sz.x*.5f,centerPt.y-sz.y*.5f},textInk,num);
         }
     };
-    if(arrangement.items.is_array()){
+    if(arrangement.showCopies && arrangement.items.is_array()){
         int idx=1;
-        for(const auto& item:arrangement.items)drawItem(item,false,idx++);
+        for(const auto& item:arrangement.items){
+            if(!item.value("original",false))drawItem(item,false,idx);
+            ++idx;
+        }
     }
     if(arrangement.source.is_array()){
-        for(const auto& item:arrangement.source)drawItem(item,true,0);
+        int idx=1;
+        for(const auto& item:arrangement.source)drawItem(item,true,idx++);
+    }
+    if(arrangement.fitting() && arrangement.ownsSources() && !arrangement.relays.empty()){
+        const auto& relay=arrangement.relays.at(arrangement.relayIndex);
+        const auto pt=toScreen(relay.at("x").get<float>(),relay.at("y").get<float>());
+        const float radius=11.f*scale;
+        draw.AddCircleFilled(pt,radius,accent);
+        char text[12];std::snprintf(text,sizeof(text),"%d",arrangement.relayIndex+1);
+        const auto extent=ImGui::CalcTextSize(text);
+        draw.AddText({pt.x-extent.x*.5f,pt.y-extent.y*.5f},IM_COL32_WHITE,text);
     }
 
     // Interactive canvas handles (drag directly to tune step, grid spacing, center, or path!).
@@ -159,6 +198,16 @@ inline void MenuToolsPanel::drawArrangeCanvas(float scale,ImU32 pasteboard,bool 
         handles.push_back({4,toScreen(arrangement.center[0],arrangement.center[1]),"拖动调整环形圆心"});
     }
     if(arrangement.pathMode()){
+        const auto screen=[&](ImVec2 pt){return toScreen(pt.x,pt.y);};
+        const auto lineCol=ImGui::GetColorU32(ImGuiCol_NavCursor,.85f);
+        for(int i=0;i<=int(arrangement.bends.size());i++){
+            const auto a=screen(arrangement.node(i)),b=screen(arrangement.node(i+1));
+            if(!arrangement.curved()){draw.AddLine(a,b,lineCol,1.5f*scale);continue;}
+            const auto c=screen(arrangement.controls[i][0]),d=screen(arrangement.controls[i][1]);
+            draw.AddBezierCubic(a,c,d,b,lineCol,1.5f*scale);
+            draw.AddLine(a,c,copyOutline,scale);draw.AddLine(b,d,copyOutline,scale);
+            for(int j=0;j<2;j++)handles.push_back({200+2*i+j,j?d:c,"拖动贝塞尔手柄 · Alt 单独调一侧"});
+        }
         for(int i=0;i<int(arrangement.bends.size());++i)
             handles.push_back({100+i,toScreen(arrangement.bends[i].x,arrangement.bends[i].y),"拖动转折点 · 右键删除"});
         if(arrangement.kind==3)
@@ -167,8 +216,10 @@ inline void MenuToolsPanel::drawArrangeCanvas(float scale,ImU32 pasteboard,bool 
 
     int hoveredHandle=0;
     if(interactive && over && !arrangement.dragHandle){
+        float closest=hitR;
         for(const auto& h:handles){
-            if(std::hypot(mouse.x-h.screenPos.x,mouse.y-h.screenPos.y)<=hitR){hoveredHandle=h.id;break;}
+            const float distance=std::hypot(mouse.x-h.screenPos.x,mouse.y-h.screenPos.y);
+            if(distance<=closest){hoveredHandle=h.id;closest=distance;}
         }
         if(hoveredHandle){
             canvasCursor=ImGuiMouseCursor_ResizeAll;
@@ -176,12 +227,11 @@ inline void MenuToolsPanel::drawArrangeCanvas(float scale,ImU32 pasteboard,bool 
             for(const auto& h:handles)if(h.id==hoveredHandle)MenuControls::tip(h.tip,scale);
             if(ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
                 arrangement.dragHandle=hoveredHandle;
-                if(hoveredHandle>=100)arrangement.currentBend=hoveredHandle-100;
-            }else if(hoveredHandle>=100 && ImGui::IsMouseClicked(ImGuiMouseButton_Right)){
+                if(hoveredHandle>=100 && hoveredHandle<200)arrangement.currentBend=hoveredHandle-100;
+            }else if(hoveredHandle>=100 && hoveredHandle<200 && ImGui::IsMouseClicked(ImGuiMouseButton_Right)){
                 const int idx=hoveredHandle-100;
                 if(idx>=0 && idx<int(arrangement.bends.size())){
-                    arrangement.bends.erase(arrangement.bends.begin()+idx);
-                    arrangement.currentBend=std::max(0,std::min(arrangement.currentBend,int(arrangement.bends.size())-1));
+                    arrangement.removePoint(idx);
                     handleChanged=true;
                 }
             }
@@ -209,12 +259,17 @@ inline void MenuToolsPanel::drawArrangeCanvas(float scale,ImU32 pasteboard,bool 
                 arrangement.step[0]=clampCoord(docPt.x-sx);handleChanged=true;
             }else if(arrangement.dragHandle==3){
                 arrangement.step[1]=clampCoord(docPt.y-sy);handleChanged=true;
-            }else if(arrangement.dragHandle==4 || arrangement.dragHandle==5){
+            }else if(arrangement.dragHandle==5){
+                arrangement.moveNode(int(arrangement.bends.size())+1,{clampCoord(docPt.x),clampCoord(docPt.y)});handleChanged=true;
+            }else if(arrangement.dragHandle==4){
                 arrangement.center[0]=clampCoord(docPt.x);arrangement.center[1]=clampCoord(docPt.y);handleChanged=true;
+            }else if(arrangement.dragHandle>=200){
+                arrangement.moveControl(arrangement.dragHandle-200,{clampCoord(docPt.x),clampCoord(docPt.y)},!io.KeyAlt);
+                handleChanged=true;
             }else if(arrangement.dragHandle>=100){
                 const int idx=arrangement.dragHandle-100;
                 if(idx>=0 && idx<int(arrangement.bends.size())){
-                    arrangement.bends[idx]={clampCoord(docPt.x),clampCoord(docPt.y)};handleChanged=true;
+                    arrangement.moveNode(idx+1,{clampCoord(docPt.x),clampCoord(docPt.y)});handleChanged=true;
                 }
             }
         }
@@ -222,7 +277,7 @@ inline void MenuToolsPanel::drawArrangeCanvas(float scale,ImU32 pasteboard,bool 
     for(const auto& h:handles){
         const bool active=(arrangement.dragHandle==h.id || hoveredHandle==h.id ||
             (h.id>=100 && h.id-100==arrangement.currentBend));
-        const float r=active?handleR*1.25f:handleR;
+        const float r=(active?handleR*1.25f:handleR)*(h.id>=200?.72f:1.f);
         draw.AddCircleFilled(h.screenPos,r,ImGui::GetColorU32(ImGuiCol_WindowBg));
         draw.AddCircle(h.screenPos,r,active?accent:borderInk,20,2.f*scale);
         if(h.id==4){
@@ -341,6 +396,11 @@ inline void MenuToolsPanel::drawStandaloneArrange(float scale,float gap,float h,
     const bool editable=available && hostForeground && (!pending || pendingAction=="arrange.plan" || pendingAction=="text.canvas");
 
     ImGui::BeginChild("##standalone-arrange-canvas",{centerWidth,body.y},ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+    if(arrangement.fitting() && arrangement.pins.editing){
+        if(arrangement.pins.draw(arrangement.fitPreview,scale,editable && !composingText())){
+            arrangement.dirty=true;arrangement.accepted=Json();error.clear();
+        }
+    }else{
     if(canvasState==CanvasState::limited || canvasState==CanvasState::failed){
         ImGui::BeginDisabled(pending || !hostForeground);
         if(MenuControls::button("重试背景",scale))requestCanvas();
@@ -350,6 +410,7 @@ inline void MenuToolsPanel::drawStandaloneArrange(float scale,float gap,float h,
         MenuTextStyle st(MenuTextRole::Secondary);ImGui::TextUnformatted("正在读取画布背景…");
     }
     drawArrangeCanvas(scale,pasteboardColor,editable);
+    }
     ImGui::EndChild();ImGui::SameLine();
 
     const auto edge=ImGui::GetCursorScreenPos();
@@ -360,14 +421,21 @@ inline void MenuToolsPanel::drawStandaloneArrange(float scale,float gap,float h,
     const float tipLineH=menuFont(MenuTextRole::Secondary)->LegacySize;
     const float tipsBoxH=std::ceil(tipLineH*2.f+menuDenseGap*scale+6.f*scale);
     const float footerButtonH=std::max(h,ImGui::GetFrameHeight());
-    const bool canReplace=arrangement.editGroupId>0;
-    const float footerHeight=tipsBoxH+(canReplace?2.f:1.f)*footerButtonH+(canReplace?3.f:2.f)*footerGap+menuDenseGap*scale+4.f*scale;
+    const bool canReplace=arrangement.editGroupId>0 && !arrangement.smartObject;
+    const bool canSaveCopy=canReplace && !arrangement.ownsSources();
+    const float footerHeight=tipsBoxH+(canSaveCopy?2.f:1.f)*footerButtonH+(canSaveCopy?3.f:2.f)*footerGap+menuDenseGap*scale+4.f*scale;
 
     ImGui::BeginGroup();
     ImGui::BeginChild("##standalone-arrange-inspector",{inspector,std::max(h,body.y-footerHeight)},ImGuiChildFlags_None,ImGuiWindowFlags_AlwaysVerticalScrollbar);
     const bool changed=arrangement.drawInspector(scale,pending,editable && !composingText(),error);
+    if(!pending && arrangement.keyRequest.is_object()){
+        auto request=std::move(arrangement.keyRequest);
+        arrangement.keyRequest=Json();
+        arrangement.accepted=Json();arrangement.dirty=false;error.clear();
+        submit("arrange.read",request);
+    }
     if(changed){arrangement.dirty=true;error.clear();arrangement.accepted=Json();}
-    if(arrangement.dirty && !pending && ImGui::GetTime()>=arrangement.nextPlan){
+    if(arrangement.dirty && !pending && arrangement.pins.drag<0 && ImGui::GetTime()>=arrangement.nextPlan){
         arrangement.sent=arrangement.params();arrangement.dirty=false;arrangement.nextPlan=ImGui::GetTime()+.04;
         submit("arrange.plan",Json{{"revision",arrangement.revision},{"params",arrangement.sent}});
     }
@@ -387,9 +455,9 @@ inline void MenuToolsPanel::drawStandaloneArrange(float scale,float gap,float h,
             arrangement.byCount()?" · Ctrl+D +1":"");
     }
 
-    const bool readyToApply=!pending && !arrangement.dirty && arrangement.items.is_array() && !arrangement.items.empty() &&
+    const bool readyToApply=!pending && !arrangement.pins.incomplete() && !arrangement.dirty && arrangement.items.is_array() && !arrangement.items.empty() &&
         error.empty() && arrangement.accepted==arrangement.params();
-    const char* disabledReason=pending?"正在处理中":arrangement.dirty?"正在同步最新预览":
+    const char* disabledReason=pending?"正在处理中":arrangement.pins.incomplete()?"请完成或取消当前配对":arrangement.dirty?"正在同步最新预览":
         !error.empty()?error.c_str():"请先确认有效阵列参数";
     if(canReplace){
         if(MenuControls::primaryButton("更新当前阵列组",inspector,readyToApply,disabledReason)){
@@ -397,11 +465,11 @@ inline void MenuToolsPanel::drawStandaloneArrange(float scale,float gap,float h,
             submit("arrange.apply",Json{{"revision",arrangement.revision},{"params",std::move(p)}});
         }
         ImGui::BeginDisabled(!readyToApply);
-        if(MenuControls::button("另存为新组",scale))
+        if(canSaveCopy && MenuControls::button("另存为新组",scale))
             submit("arrange.apply",Json{{"revision",arrangement.revision},{"params",arrangement.accepted}});
         ImGui::EndDisabled();
     }else{
-        const char* label=arrangement.kind==4?"生成混合组":"生成阵列组";
+        const char* label=arrangement.smartObject?"生成智能对象":arrangement.kind==4?"生成混合组":"生成阵列组";
         if(MenuControls::primaryButton(label,inspector,readyToApply,disabledReason))
             submit("arrange.apply",Json{{"revision",arrangement.revision},{"params",arrangement.accepted}});
     }

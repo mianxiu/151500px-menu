@@ -51,6 +51,12 @@ module.exports = function createLabels(ps, session, options={}) {
   // metadata or membership: its exact ID must match in a NEW sibling collection
   // on every read. Reorder/delete/undo simply fall back to the original scan.
   const positionHints=new Map(),positionHintLimit=2048;
+  let lastSinglePosition=null;
+  function selectionChanged(){
+    const error=Error('Layer context changed during read');
+    error.selectionChanged=true;
+    return error;
+  }
   let nativeHintsRetryAt=0;
   // Modal creation and Caps transactions use topology by default. Cut move
   // can request names and locks. Section ends are structural records.
@@ -165,7 +171,7 @@ module.exports = function createLabels(ps, session, options={}) {
           return objects.get(index);
         };
         const prefix=doc.id+':'+(parent?read(parent,'id'):'root')+':';
-        siblingLists.set(parent,{length:count,at,original:!!eager,raw:eager,
+        siblingLists.set(parent,{prefix,length:count,at,original:!!eager,raw:eager,
           parentId:parent?read(parent,'id'):null,
           idAt(index) {
             const id=read(at(index),'id');rememberPosition(prefix+id,index);return id;
@@ -185,6 +191,12 @@ module.exports = function createLabels(ps, session, options={}) {
       if(!order.length)return -1;
       const hinted=order.hintedIndex(id);if(hinted>=0)return hinted;
       if(order.idAt(0)===id)return 0;
+      // Native make inserts above the selected layer. A new ID has no
+      // position hint yet, but often occupies the same index. Verify the
+      // candidate in this fresh collection before skipping the full lookup.
+      const prior=lastSinglePosition;
+      if(prior && prior.prefix===order.prefix &&
+          order.length>prior.count && order.idAt(prior.index)===id)return prior.index;
       const last=order.length-1,edge=order.at(last);
       if(order.idAt(last)===id)return last;
       if(last>0 && read(edge,'isBackgroundLayer') && order.idAt(last-1)===id)return last-1;
@@ -285,8 +297,13 @@ module.exports = function createLabels(ps, session, options={}) {
     }
     yield;
     if(host.app.activeDocument.id!==doc.id || Array.from(doc.activeLayers,l=>l.id).sort((a,b)=>a-b).join(',')!==ids.join(','))
-      throw Error('Layer context changed during read');
+      throw selectionChanged();
     const quickMask=selectionQuickMask(host.constants,doc.mode,doc.bitsPerChannel,ids,kinds,background,locked,parentLocked,sameParent);
+    if(host===ps && !quickOnly){
+      const order=siblingLists.get(parents[0]);
+      lastSinglePosition=order && !order.original && singleIndex>0?
+        {prefix:order.prefix,count:order.length,index:singleIndex}:null;
+    }
     return {session,document_id:doc.id,layer_ids:ids,selection_count:ids.length,
       kind:kinds.every(kind=>kind===kinds[0])?(kinds[0] || 'none'):'mixed',
       types:[...new Set(kinds)],background,locked,same_parent:sameParent,mask,quick_mask:quickMask,
@@ -340,7 +357,7 @@ module.exports = function createLabels(ps, session, options={}) {
     } catch(_) {nativeHintsRetryAt=Date.now()+5000;}
     // Async read completion may follow a user selection/document change.
     // Never refresh old capabilities or apply hints to a different identity.
-    if(!selectionMatches(missing))throw Error('Layer context changed during read');
+    if(!selectionMatches(missing))throw selectionChanged();
     const prefix=missing.document_id+':'+(missing.parent_id===null?'root':missing.parent_id)+':';
     for(const [id,index] of hints)rememberPosition(prefix+id,index);
     // Large lists can exceed the LRU capacity; retain selected hints last.

@@ -151,8 +151,6 @@ static void drawMenuRingOutline(ImDrawList* draw,ImVec2 center,float scale) {
 #include "PointerSeam.h"
 #include "ClipboardChoicePanel.h"
 static ClipboardChoicePanel clipboardChoice;
-#include "GlobalSettingsPanel.h"
-static GlobalSettingsPanel globalSettings;
 static void publishCapsMenuKeys(bool enabled) {
     static bool published=false;
     if(enabled==published)return;
@@ -161,7 +159,7 @@ static void publishCapsMenuKeys(bool enabled) {
 }
 static void updateCapsMenuKeys() {
     publishCapsMenuKeys(!gradientWindow && holdMode && !canvasShapeEditing() && !holdFinished && !clipboardChoice.waiting && !clipboardChoice.active &&
-        !globalSettings.visible && !shapeEyedropActive && !gradientLaunching && !shapeEditor.dirty &&
+        !shapeEyedropActive && !gradientLaunching && !shapeEditor.dirty &&
         !stabilityInspection && panelKind!=4 && canExecute() && GImGui &&
         !ImGui::IsAnyItemActive() && !GImGui->IO.WantTextInput && !GImGui->PlatformImeData.WantTextInput &&
         GImGui->OpenPopupStack.empty());

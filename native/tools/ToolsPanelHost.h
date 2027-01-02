@@ -24,6 +24,11 @@
 // The host owns the shared draft and request lifetime across text and table tools.
 struct MenuToolsPanel {
     ArrangementPanel arrangement;
+    std::map<int,ID3D11ShaderResourceView*> arrangementImages;
+    void clearArrangementImages(){
+        for(auto& [id,image]:arrangementImages)if(image)image->Release();
+        arrangementImages.clear();
+    }
     bool active=false,opening=false,ready=false,pending=false,focus=false,vectorObject=false,objectSplitSupported=false,splitTypographySupported=false;
     std::string mode,error,source,sourceDisplay,revision,layerName;
     Json plainConversion;
@@ -225,6 +230,7 @@ struct MenuToolsPanel {
     }
     bool canvasEditor()const{return active && mode=="typeset";}
     void interruptCanvasGesture(){
+        if(standaloneArrange){arrangement.dragHandle=0;arrangement.pins.finish();}
         if(standaloneDimension)interruptDimensionGesture();
         // Preserve draft content, selection and undo. A subsequent mouse-up
         // belongs to the other window, not to the interrupted canvas drag.
@@ -999,6 +1005,7 @@ struct MenuToolsPanel {
         fontSampleWork().trimIdle();
     }
     void reset(){
+        clearArrangementImages();
         editorColors.discard();closeFontSamples();clearPreview();clearProof();
         auto keepRaster=std::move(fontRaster);
         auto keepSamples=std::move(fontSamples);
@@ -1166,6 +1173,13 @@ struct MenuToolsPanel {
             else{
                 arrangement.receive(action,result);
                 if(action=="arrange.read"){
+                    clearArrangementImages();
+                    if(result.contains("images"))for(const auto& image:result.at("images")){
+                        const int w=image.value("width",0),h=image.value("height",0);
+                        if(w<1 || w>160 || h<1 || h>160 || image.at("pixels").size()!=size_t(w*h))continue;
+                        auto rgba=image.at("pixels").get<std::vector<unsigned>>();
+                        loadPixels(w,h,rgba.data(),&arrangementImages[image.at("id").get<int>()]);
+                    }
                     revision=arrangement.revision;
                     canvasAvailable=result.value("canvas_available",false);
                     if(canvasAvailable && !thumbnail && canvasState==CanvasState::idle)requestCanvas();
